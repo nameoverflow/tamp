@@ -12,6 +12,7 @@ extern "tamp_host_modifiers" def tampHostModifiers(): Int32
 /// Live modifier bitmask from the OS host:
 /// bit 0 = Alt/Option, bit 1 = Control, bit 2 = Command/Super, bit 3 = Shift.
 pub def hostAltHeld(): Bool = (i32ToInt(tampHostModifiers()) & 1) != 0
+pub def hostShiftHeld(): Bool = (i32ToInt(tampHostModifiers()) & 8) != 0
 pub def hostCtrlOnlyHeld(): Bool = {
     let m = i32ToInt(tampHostModifiers());
     (m & 2) != 0 && (m & 4) == 0
@@ -83,7 +84,7 @@ pub def cliFileArgs(): List String = {
     let rev = for (i = 1, acc: List String = Nil) {
         if (i < n) {
             let arg = tampHostArgAt(intToI32(i));
-            if (arg == "--smoke" || arg == "--vim" || arg == "--tail") {
+            if (arg == "--smoke" || arg == "--vim" || arg == "--tail" || arg == "--dark" || arg == "--light") {
                 continue(i + 1, acc)
             } else if (arg == "--shot" || arg == "--width" || arg == "--height" || arg == "--select" || arg == "--filter") {
                 continue(i + 2, acc)

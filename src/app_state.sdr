@@ -10,12 +10,14 @@ use std.vec.{Vec, vecNew, vecLen, vecGet}
 use std.path.pathBasename
 use std.str.{intToStr, parseInt, strTrim}
 use sys.fs.{fileExists, isDir}
-use carafe.async.{copyText, pasteText, openFilePathDialog, openFolderPathDialog, saveFilePathDialog}
+use carafe.async.{copyText, pasteText, openFilePathDialog, openFolderPathDialog, saveFilePathDialog, configureFontSlot}
+use carafe.text.{FontMono, defaultFontSlotConfig, fontSlotConfig}
 use carafe.app.blurActiveInput
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
 use carafe.view.{FocusController, focusController, focusInput}
 use carafe.overlay.{ToastController, toastController, showToastIn, ToastOptions, toastOptions, ToastNeutral, ToastSuccess, ToastDanger}
-use carafe_ui.theme.{theme, setDarkTheme}
+use carafe_ui.theme.theme
+use tamp.color_scheme.{applyColorScheme, normalizeColorSchemeId, resolveColorScheme}
 use tamp.buffer_kernel.wrapMatchIndex
 use tamp.buffer.{
     TextBuffer, bufFromString, bufOpenFile, bufSaveStreamingAtomic, bufLen, bufLineCount, bufSlice,
@@ -44,7 +46,7 @@ use tamp.json_tape.{
     vpSrcByteToDisplayLineCol, vpDisplayPointToSrcByte, bufSaveFormattedJsonStreamingAtomic
 }
 use tamp.editor_view.{
-    EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible,
+    EditorViewport, editorViewportNew, editorBumpPaint, editorResetCaretBlink, editorEnsureCaretVisible,
     editorEnsureCaretVisibleEx, editorEnsureCaretVisibleFull,
     editorRevealLineCentered, editorRevealByteCentered,
     editorViewportLineCount
@@ -64,8 +66,8 @@ use tamp.diff_view.diffScrollToRow
 use tamp.settings.{
     ThemePref, ThemeSystem, ThemeLight, ThemeDark, TampSettings,
     settingsNew, settingsClampFontSize, settingsClampLineHeightPct, settingsClampIndentSize,
-    settingsLineHeightPx, settingsResolveDark, settingsLoadFromDisk, settingsSaveToDisk,
-    settingsIndentUnit
+    settingsNormalizeFontFamily, settingsLineHeightPx, settingsResolveDark, settingsLoadFromDisk,
+    settingsSaveToDisk, settingsIndentUnit
 }
 use tamp.folder_tree.{
     FolderTreeState, folderTreeNew, folderOpenRoot, folderToggleDir, folderRefresh, folderToggleSidebar
@@ -86,6 +88,7 @@ pub def viewModeLabel(m: ViewMode): String = match m {
 
 pub data TabDoc {
     id: Int,
+    isSettingsTab: Bool,
     title: Signal String,
     filePath: Signal String,
     lang: Signal String,
@@ -139,10 +142,12 @@ pub data AppState {
     gotoQuery: Signal String,
     paletteOpen: Signal Bool,
     settingsOpen: Signal Bool,
+    fontFamilyInput: Signal String,
     splitRatio: Signal Float,
     toastCtrl: ToastController,
     imeGen: Cell Int,
     editorActive: Cell Bool,
+    windowFocused: Cell Bool,
     findFocus: FocusController,
     lensFocus: FocusController,
     diffLeftFocus: FocusController,
@@ -171,6 +176,7 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
     let lc = bufLineCount(buf);
     TabDoc {
         id: id,
+        isSettingsTab: false,
         title: signal(title),
         filePath: signal(path),
         lang: signal(lang),
@@ -190,6 +196,11 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
         byteSize: signal(bufLen(buf)),
         lineCount: signal(lc),
     }
+}
+
+def makeSettingsTabDoc(id: Int): TabDoc = {
+    let base = makeTabDocWithBuf(id, "Settings", "", bufFromString(""));
+    TabDoc { ..base, isSettingsTab: true }
 }
 
 def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc =
@@ -231,10 +242,12 @@ pub def appStateNew(): AppState = {
         gotoQuery: signal(""),
         paletteOpen: signal(false),
         settingsOpen: signal(false),
+        fontFamilyInput: signal(""),
         splitRatio: signal(0.54),
         toastCtrl: toastController(),
         imeGen: cell 1,
         editorActive: cell true,
+        windowFocused: cell true,
         findFocus: focusController(),
         lensFocus: focusController(),
         diffLeftFocus: focusController(),
@@ -252,10 +265,22 @@ def applySettingsToViewport(s: TampSettings, vp: EditorViewport): Void = {
     editorBumpPaint(vp)
 }
 
+def applyFontFamilySlot(rawFamily: String): Void = {
+    let norm = settingsNormalizeFontFamily(rawFamily);
+    if (strLen(norm) == 0) {
+        configureFontSlot(FontMono, defaultFontSlotConfig())
+    } else {
+        configureFontSlot(FontMono, fontSlotConfig(norm, 1.0, 0, 700))
+    }
+}
+
 pub def appSyncSettingsToTabs(app: AppState): Void = {
     let s = app.settings;
-    let wantDark = settingsResolveDark(peek(s.themePref), @(app.sysDark));
-    setDarkTheme(wantDark);
+    let schemeId = normalizeColorSchemeId(peek(s.colorScheme));
+    let _ = applyColorScheme(schemeId, @(app.sysDark));
+    let ff = settingsNormalizeFontFamily(peek(s.fontFamily));
+    let _ = setEq(app.fontFamilyInput, ff);
+    applyFontFamilySlot(ff);
     vimSetEnabled(app.vim, peek(s.vimEnabled));
     for tab in peek(app.tabs) {
         applySettingsToViewport(s, tab.vp)
@@ -270,17 +295,42 @@ pub def appLoadSettings(app: AppState, sysDark: Bool): Void = {
 
 pub def appApplySystemDark(app: AppState, sysDark: Bool): Void = {
     app.sysDark <- sysDark;
-    if (peek(app.settings.themePref) == ThemeSystem) {
-        setDarkTheme(sysDark);
+    if (normalizeColorSchemeId(peek(app.settings.colorScheme)) == "system") {
+        let _ = applyColorScheme("system", sysDark);
         for tab in peek(app.tabs) { editorBumpPaint(tab.vp) }
     }
 }
 
-pub def appSetThemePref(app: AppState, pref: ThemePref): Void = {
+pub def appSetColorScheme(app: AppState, schemeId: String): Void = {
+    let norm = normalizeColorSchemeId(schemeId);
+    let _ = setEq(app.settings.colorScheme, norm);
+    let pref = if (norm == "system") ThemeSystem
+               else if ((resolveColorScheme(norm, @(app.sysDark))).isDark) ThemeDark
+               else ThemeLight;
     let _ = setEq(app.settings.themePref, pref);
-    appSyncSettingsToTabs(app);
+    let _ = applyColorScheme(norm, @(app.sysDark));
+    for tab in peek(app.tabs) { editorBumpPaint(tab.vp) };
     let _ = settingsSaveToDisk(app.settings);
     ()
+}
+
+pub def appSetFontFamily(app: AppState, rawFamily: String): Void = {
+    let norm = settingsNormalizeFontFamily(rawFamily);
+    let _ = setEq(app.settings.fontFamily, norm);
+    let _ = setEq(app.fontFamilyInput, norm);
+    applyFontFamilySlot(norm);
+    for tab in peek(app.tabs) { editorBumpPaint(tab.vp) };
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetThemePref(app: AppState, pref: ThemePref): Void = {
+    let schemeId = match pref {
+        ThemeSystem -> "system",
+        ThemeLight -> "tamp-light",
+        ThemeDark -> "tamp-dark",
+    };
+    appSetColorScheme(app, schemeId)
 }
 
 pub def appSetFontSize(app: AppState, sz: Int): Void = {
@@ -327,14 +377,34 @@ pub def appSetShowLineNumbers(app: AppState, on: Bool): Void = {
 
 pub def appOpenSettings(app: AppState): Void = {
     set(app.paletteOpen, false);
+    set(app.diffSession, None);
+    let existingId = cell (-1);
+    for t in peek(app.tabs) {
+        if (t.isSettingsTab) { existingId <- t.id }
+    };
+    if (@existingId >= 0) {
+        set(app.activeTabId, @existingId)
+    } else {
+        let id = @(app.nextTabId);
+        app.nextTabId <- id + 1;
+        let stTab = makeSettingsTabDoc(id);
+        set(app.tabs, listAppend(peek(app.tabs), Cons(stTab, Nil)));
+        set(app.activeTabId, id)
+    };
     set(app.settingsOpen, true);
     app.editorActive <- false;
     blurActiveInput()
 }
 
 pub def appCloseSettings(app: AppState): Void = {
+    let stId = cell (-1);
+    for t in peek(app.tabs) {
+        if (t.isSettingsTab) { stId <- t.id }
+    };
     set(app.settingsOpen, false);
-    app.editorActive <- true;
+    if (@stId >= 0) {
+        appCloseTab(app, @stId)
+    };
     blurActiveInput()
 }
 
@@ -490,6 +560,7 @@ pub def appSyncTabMetrics(app: AppState, tab: TabDoc): Void = {
     let _ = setEq(app.cursorCount, bufSelectionCount(tab.buf));
     lensSyncAfterBufferEdits(tab.lens, tab.buf);
     app.imeGen <- @(app.imeGen) + 1;
+    editorResetCaretBlink(tab.vp);
     editorBumpPaint(tab.vp);
     if (peek(app.findOpen)) {
         appRunFind(app)
@@ -924,7 +995,7 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
                     applySettingsToViewport(app.settings, newTab.vp);
                     let curTabs = peek(app.tabs);
                     let nextTabs = match curTabs {
-                        Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
+                        Cons(only, Nil) if (!only.isSettingsTab && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
                             Cons(newTab, Nil),
                         _ -> listAppend(curTabs, Cons(newTab, Nil)),
                     };
@@ -946,7 +1017,7 @@ pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
     applySettingsToViewport(app.settings, newTab.vp);
     let curTabs = peek(app.tabs);
     let nextTabs = match curTabs {
-        Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
+        Cons(only, Nil) if (!only.isSettingsTab && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
             Cons(newTab, Nil),
         _ -> listAppend(curTabs, Cons(newTab, Nil)),
     };
@@ -960,8 +1031,16 @@ pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
 pub def appCloseTab(app: AppState, tabId: Int): Void = {
     let cur = peek(app.tabs);
     let rev = cell Nil;
+    let closedSettings = cell false;
     for t in cur {
-        if (t.id != tabId) { rev <- Cons(t, @rev) }
+        if (t.id == tabId) {
+            if (t.isSettingsTab) { closedSettings <- true }
+        } else {
+            rev <- Cons(t, @rev)
+        }
+    };
+    if (@closedSettings) {
+        set(app.settingsOpen, false)
     };
     let rem = listRev(@rev);
     match rem {
@@ -969,6 +1048,7 @@ pub def appCloseTab(app: AppState, tabId: Int): Void = {
             let id = @(app.nextTabId);
             app.nextTabId <- id + 1;
             let fresh = makeTabDoc(id, "Untitled", "", "");
+            applySettingsToViewport(app.settings, fresh.vp);
             set(app.tabs, Cons(fresh, Nil));
             set(app.activeTabId, id)
         },
@@ -979,8 +1059,20 @@ pub def appCloseTab(app: AppState, tabId: Int): Void = {
             }
         },
     };
-    let _ = setEq(app.cursorCount, match appActiveTab(app) { Some(t) -> bufSelectionCount(t.buf), None -> 1 });
-    app.editorActive <- true
+    match appActiveTab(app) {
+        Some(t) -> {
+            let _ = setEq(app.cursorCount, bufSelectionCount(t.buf));
+            app.editorActive <- !t.isSettingsTab;
+            if (!t.isSettingsTab) {
+                editorResetCaretBlink(t.vp);
+                editorBumpPaint(t.vp)
+            }
+        },
+        None -> {
+            let _ = setEq(app.cursorCount, 1);
+            app.editorActive <- true
+        },
+    }
 }
 
 pub def appSaveActiveAs(app: AppState, rawPath: String): Bool = {
@@ -1156,27 +1248,35 @@ pub def appOpenGoto(app: AppState): Void = {
     set(app.gotoOpen, true);
     set(app.gotoQuery, "");
     app.editorActive <- false;
+    match appActiveTab(app) {
+        Some(tab) -> editorBumpPaint(tab.vp),
+        None -> (),
+    };
     focusInput(app.gotoFocus)
 }
 
 pub def appCloseBars(app: AppState): Bool = {
     let anyOpen = peek(app.findOpen) || peek(app.gotoOpen) || peek(app.paletteOpen)
-        || peek(app.settingsOpen) || peek(app.diffDialogOpen) || peek(app.lensBarOpen);
+        || peek(app.diffDialogOpen) || peek(app.lensBarOpen);
     if (anyOpen) {
         set(app.findOpen, false);
         set(app.gotoOpen, false);
         set(app.paletteOpen, false);
-        set(app.settingsOpen, false);
         set(app.diffDialogOpen, false);
         if (peek(app.lensBarOpen)) { appExitFilterLens(app) };
         app.findMatches <- vecNew();
         let _ = setEq(app.findMatchCount, 0);
         let _ = setEq(app.findActiveIdx, -1);
-        app.editorActive <- true;
         blurActiveInput();
         match appActiveTab(app) {
-            Some(tab) -> editorBumpPaint(tab.vp),
-            None -> (),
+            Some(tab) -> {
+                app.editorActive <- !tab.isSettingsTab;
+                if (!tab.isSettingsTab) {
+                    editorResetCaretBlink(tab.vp);
+                    editorBumpPaint(tab.vp)
+                }
+            },
+            None -> { app.editorActive <- true },
         };
         true
     } else false
@@ -1369,6 +1469,8 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
         },
         None -> match appActiveTab(app) {
         None -> if (key == "Escape") appCloseBars(app) else false,
+        Some(tab) if (tab.isSettingsTab) ->
+            if (key == "Escape") appCloseBars(app) else false,
         Some(tab) -> {
             let buf = tab.buf;
             tab.vp.interacted <- true;
@@ -1568,7 +1670,7 @@ pub def appHandleEditorText(app: AppState, txt: String): Void = {
                 let _ = appHandleEditorKeyEx(app, txt, false, false, false);
                 ()
             } else match appActiveTab(app) {
-                Some(tab) -> {
+                Some(tab) if (!tab.isSettingsTab) -> {
                     tab.vp.interacted <- true;
                     tab.vp.highlightLine <- -1;
                     bufSetPreedit(tab.buf, "");
@@ -1577,7 +1679,7 @@ pub def appHandleEditorText(app: AppState, txt: String): Void = {
                     editorEnsureCaretVisibleFull(tab.buf, tab.vp, tab.vpPretty, tab.lens);
                     appSyncTabMetrics(app, tab)
                 },
-                None -> (),
+                _ -> (),
             },
         }
     }
@@ -1586,12 +1688,12 @@ pub def appHandleEditorText(app: AppState, txt: String): Void = {
 pub def appHandleEditorPreedit(app: AppState, pre: String): Void = {
     if (vimShouldAllowIme(app.vim)) {
         match appActiveTab(app) {
-            Some(tab) -> {
+            Some(tab) if (!tab.isSettingsTab) -> {
                 bufSetPreedit(tab.buf, pre);
                 app.imeGen <- @(app.imeGen) + 1;
                 editorBumpPaint(tab.vp)
             },
-            None -> (),
+            _ -> (),
         }
     }
 }
@@ -1603,7 +1705,7 @@ pub def appHandleEditorCommit(app: AppState, committed: String): Void = {
             ()
         }
     } else match appActiveTab(app) {
-        Some(tab) -> {
+        Some(tab) if (!tab.isSettingsTab) -> {
             bufSetPreedit(tab.buf, "");
             if (strLen(committed) > 0) {
                 tab.vp.interacted <- true;
@@ -1616,6 +1718,6 @@ pub def appHandleEditorCommit(app: AppState, committed: String): Void = {
                 editorBumpPaint(tab.vp)
             }
         },
-        None -> (),
+        _ -> (),
     }
 }

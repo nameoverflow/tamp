@@ -22,7 +22,9 @@ use sys.fs.{writeFile, writeFileBytes, removeFile, readFile, renameFile, mkdirAl
 use sys.time.monotonicNanos
 use carafe.signal.{peek, set}
 use carafe.tester.{
-    testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt,
+    testerNewDsl, testerStep, testerFrame, testerBounds, testerClickAt, testerDrag,
+    testerDoubleClickAt, testerTripleClickAt, testerClipboard,
+    testerClickTag, testerScrollAt,
     testerOpenPathRequests, testerSavePathRequests, testerDeliverPathDialog,
     testerDeliverOpenFilePath, testerKey, testerHasDrawnText, testerImeText, testerType
 }
@@ -32,7 +34,8 @@ use carafe_ui.syntax.{HlTok, HtComment, HtString, HtProp, HtKeyword}
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
     utf8ByteToCol, utf8ColToByte,
-    selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY
+    selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY,
+    editorRowTopY, editorScreenYToRow
 }
 use tamp.sumtree_kernel.{
     checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
@@ -77,7 +80,10 @@ use tamp.vim.{
     VimCallbacks, vimStateNew, vimSetEnabled, vimCurrentMode,
     vimHandleKey, vimRecordInsertText
 }
-use tamp.editor_view.{editorMinimapWidth, editorVisibleCursorRange}
+use tamp.editor_view.{
+    editorMinimapWidth, editorVisibleCursorRange, editorGutterWidth,
+    editorResetCaretBlink, editorToggleCaretBlink
+}
 use tamp.structured.{
     StructuredFormat, FmtJson, FmtYaml, FmtToml,
     detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes,
@@ -97,8 +103,10 @@ use tamp.app_state.{
     appSelectNextOccurrence, appSplitSelectionIntoLines,
     appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
     appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
-    appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings
+    appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings, appToggleSidebar,
+    appSetColorScheme, appSetFontFamily
 }
+use tamp.color_scheme.{peekColorScheme, colorSchemeIds}
 use tamp.settings.{
     ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
 }
@@ -677,7 +685,7 @@ def testHeadlessUiSmoke(): Void = {
     let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\nenv_backup: prod\n");
 
     let measureStub = (s: String, sz: Float) -> intToFloat(strLen(s)) * sz * 0.6;
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub, () -> false));
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub, () -> false, () -> false));
     let fb0 = testerFrame(t);
     check(fb0.opCount > 0, "initial UI frame emitted GPU ops");
 
@@ -1063,7 +1071,7 @@ def testWave2bJsonTapeVirtualPrettyAndStructured(): Void = {
     installCarafeThemeBridge();
     let app = appStateNew();
     let _ = appOpenVirtual(app, "minified.json", sample);
-    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
     let _ = testerStep(tUi);
     check(testerClickTag(tUi, "tamp-pretty-toggle"), "clicked Virtual Pretty toggle pill");
     let _ = testerStep(tUi);
@@ -1331,7 +1339,7 @@ def testWave2cSideBySideDiffAndFuzz(): Void = {
     let _ = appOpenVirtual(app, "app.log", "INFO a\nERROR b\nINFO c\nERROR d\n");
     set(app.lensQueryInput, "ERROR");
     check(appApplyFilterLens(app) == 2, "UI Filter Lens matched 2 lines");
-    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
     let _ = testerStep(tUi);
     let _ = appOpenDiffBuffers(app, "L.sdr", "L.sdr", lBuf, "R.sdr", "R.sdr", rBuf);
     let _ = testerStep(tUi);
@@ -1347,10 +1355,12 @@ def testWave2cSideBySideDiffAndFuzz(): Void = {
 }
 
 def testNativeDesktopFeatures(): Void = {
-    // 1. Settings JSON persistence round-trip
+    // 1. Settings JSON persistence round-trip (including colorScheme + fontFamily)
     let tmpCfg = "/tmp/tamp_test_settings_spec.json";
     let s1 = settingsNew();
     set(s1.themePref, ThemeDark);
+    set(s1.colorScheme, "tokyo-night");
+    set(s1.fontFamily, "JetBrains Mono");
     set(s1.fontSize, 16);
     set(s1.lineHeightPct, 175);
     set(s1.indentSize, 4);
@@ -1363,6 +1373,8 @@ def testNativeDesktopFeatures(): Void = {
     let s2 = settingsNew();
     check(settingsLoadFromPath(s2, tmpCfg), "load settings json");
     check(peek(s2.themePref) == ThemeDark, "restored themePref");
+    check(peek(s2.colorScheme) == "tokyo-night", "restored colorScheme");
+    check(peek(s2.fontFamily) == "JetBrains Mono", "restored fontFamily");
     check(peek(s2.fontSize) == 16, "restored fontSize");
     check(peek(s2.lineHeightPct) == 175, "restored lineHeightPct");
     check(peek(s2.indentSize) == 4, "restored indentSize");
@@ -1395,7 +1407,7 @@ def testNativeDesktopFeatures(): Void = {
     // 3. Native Open/Folder/Save path dialogs + onOpenFilePath + Command Palette focus & context filtering
     installCarafeThemeBridge();
     let app = appStateNew();
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
     onOpenFilePath(p -> { let _ = appOpenPathOrFolder(app, p); () });
     let _ = testerStep(t);
 
@@ -1472,16 +1484,199 @@ def testNativeDesktopFeatures(): Void = {
     let _ = appHandleEditorKey(app, "Escape", false, false);
     let _ = testerStep(t);
 
-    // Settings modal opens via Cmd+, and closes cleanly
+    // Settings opens as a dedicated Tab via Cmd+, (not a modal!), switches color scheme & font, and closes via Cmd+W
     let _ = appHandleEditorKey(app, ",", false, true);
     let _ = testerStep(t);
-    check(peek(app.settingsOpen), "Cmd+, opened Settings modal");
-    appCloseSettings(app);
+    check(peek(app.settingsOpen), "Cmd+, opened Settings tab");
+    match appActiveTab(app) {
+        Some(stTab) -> check(stTab.isSettingsTab && peek(stTab.title) == "Settings", "active tab is dedicated Settings tab"),
+        None -> check(false, "Settings tab active"),
+    };
+    check(testerClickTag(t, "tamp-scheme-tokyo-night"), "clicked Tokyo Night scheme card");
     let _ = testerStep(t);
-    check(!peek(app.settingsOpen), "Settings modal closed cleanly");
+    check((peekColorScheme()).id == "tokyo-night" && peek(app.settings.colorScheme) == "tokyo-night", "Tokyo Night scheme applied live");
+    check(testerClickTag(t, "tamp-font-Menlo"), "clicked Menlo font preset");
+    let _ = testerStep(t);
+    check(peek(app.settings.fontFamily) == "Menlo", "Menlo font applied live");
+    // Cmd+W closes Settings tab and returns focus to document tab
+    let _ = appHandleEditorKey(app, "w", false, true);
+    let _ = testerStep(t);
+    check(!peek(app.settingsOpen), "Cmd+W closed Settings tab");
+    match appActiveTab(app) {
+        Some(docTab) -> check(!docTab.isSettingsTab, "focus returned to document tab"),
+        None -> check(false, "doc tab active"),
+    };
+    // Restore default scheme & system mono after test
+    appSetColorScheme(app, "system");
+    appSetFontFamily(app, "");
 
     let _ = removeDirAll(dirRoot);
     ()
+}
+
+def testClickAlignmentAndCaretBlink(): Void = {
+    // 1. Verified single-source-of-truth row <-> screenY round-trip across originY, scrollY, lineH
+    for originY in Cons(0, Cons(52, Cons(92, Nil))) {
+        for scrollY in Cons(0, Cons(17, Cons(110, Nil))) {
+            for lineH in Cons(22, Cons(28, Nil)) {
+                for (r = 0) {
+                    if (r < 10) {
+                        let yTop = editorRowTopY(originY, 10, scrollY, lineH, r);
+                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop) == r, "row top exact inverse");
+                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH / 2) == r, "row mid exact inverse");
+                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH - 1) == r, "row bottom exact inverse");
+                        continue(r + 1)
+                    } else ()
+                }
+            }
+        }
+    };
+
+    // 2. End-to-end real window-coordinate clicks, CJK mixed X precision, drag selection,
+    //    Shift+Click, Double-Click word, Triple-Click line, Cmd+C/X/Backspace, edge auto-scroll & caret blink
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let shiftHeld = cell false;
+    let cjkMeasure = (s: String, _: Float) -> {
+        let n = strLen(s);
+        for (i = 0, w = 0.0) {
+            if (i < n) {
+                let b = strByteAt(s, i) & 255;
+                if (b < 128) continue(i + 1, w + 8.0)
+                else if (b >= 224) continue(i + 3, w + 16.0)
+                else if (b >= 192) continue(i + 2, w + 12.0)
+                else continue(i + 1, w + 8.0)
+            } else w
+        }
+    };
+    let sample = "Line 1: alpha beta\n中文AB测试 end\nLine 3: 120 Hz Metal GPU\nLine 4: delta\nLine 5: epsilon\nLine 6: zeta\n";
+    let _ = appOpenVirtual(app, "click_test.txt", sample);
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, cjkMeasure, () -> false, () -> @shiftHeld));
+    let _ = testerStep(t);
+
+    let cb = testerBounds(t, "tamp-editor-canvas");
+    check(cb.y >= 48.0, "editor canvas sits below 52px tab bar");
+
+    match appActiveTab(app) {
+        Some(tab) -> {
+            let lh = @(tab.vp.lineHeight);
+            let gw = editorGutterWidth(bufLineCount(tab.buf));
+            let codeLeft = cb.x + gw + 16.0;
+            let clickX = codeLeft + 40.0; // 5 ASCII chars into line
+
+            // Click Line 1 (row 0)
+            testerClickAt(t, clickX, cb.y + 10.0 + lh * 0.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 1, "clicking Line 1 places cursor on Line 1 (not Line 3!)");
+            check(peek(tab.cursorCol) == 6, "clicking col 5 places cursor at col 6");
+
+            // Click Line 2 (mixed CJK+ASCII: "中文AB测试 end", widths: 中=16, 文=16, A=8, B=8 -> 48px = after "中文AB")
+            testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 1.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 2 && peek(tab.cursorCol) == 5, "mixed CJK+ASCII click landed exactly after '中文AB'");
+
+            // Click Line 3 (row 2)
+            testerClickAt(t, clickX, cb.y + 10.0 + lh * 2.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 3, "clicking Line 3 places cursor on Line 3");
+
+            // Click Line 6 (row 5)
+            testerClickAt(t, clickX, cb.y + 10.0 + lh * 5.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 6, "clicking Line 6 places cursor on Line 6");
+
+            // 3. Forward & backward mouse drag selection + multi-line drag selection
+            let dragY = cb.y + 10.0 + lh * 2.5;
+            testerDrag(t, codeLeft, dragY, codeLeft + 48.0, dragY);
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "Line 3", "forward drag selected exact 'Line 3'");
+
+            // Backward drag from col 13 to col 8 on Line 1 -> "alpha"
+            let l1Y = cb.y + 10.0 + lh * 0.5;
+            testerDrag(t, codeLeft + 104.0, l1Y, codeLeft + 64.0, l1Y);
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "alpha", "backward drag selected exact 'alpha'");
+
+            // Multi-line drag from Line 1 col 8 ("alpha...") down to Line 2 after "中文" (32px)
+            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 32.0, cb.y + 10.0 + lh * 1.5);
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "alpha beta\n中文", "multi-line CJK drag selection exact");
+
+            // 4. Shift+Click extends selection cleanly
+            testerClickAt(t, codeLeft, cb.y + 10.0 + lh * 2.5); // start of Line 3
+            shiftHeld <- true;
+            testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 2.5); // after "Line 3"
+            shiftHeld <- false;
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "Line 3", "Shift+Click extended selection to 'Line 3'");
+
+            // 5. Double-Click word selection & Triple-Click full-line selection
+            testerDoubleClickAt(t, codeLeft + 80.0, l1Y); // inside "alpha"
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "alpha", "double-click selected word 'alpha'");
+
+            testerTripleClickAt(t, codeLeft + 24.0, cb.y + 10.0 + lh * 2.5); // Line 3
+            let _ = testerStep(t);
+            check(bufSelectedText(tab.buf) == "Line 3: 120 Hz Metal GPU\n", "triple-click selected full Line 3 with newline");
+
+            // 6. Selection editing: Cmd+C copy, Cmd+X cut, typing replacement, Backspace deletion
+            let _ = appHandleEditorKey(app, "c", false, true);
+            let _ = testerStep(t);
+            check(testerClipboard(t) == "Line 3: 120 Hz Metal GPU\n", "Cmd+C copied selected line");
+            let _ = appHandleEditorKey(app, "x", false, true);
+            let _ = testerStep(t);
+            check(!strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+X cut selected line");
+            let _ = appHandleEditorKey(app, "z", false, true); // undo restore
+            let _ = testerStep(t);
+            check(strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+Z restored cut line");
+
+            // Drag select "alpha" -> type "OMEGA" replaces selection -> select "OMEGA" -> Backspace deletes it
+            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
+            let _ = testerStep(t);
+            appHandleEditorText(app, "OMEGA");
+            check(strContains(bufText(tab.buf), "Line 1: OMEGA beta"), "typing replaced drag selection");
+            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
+            let _ = testerStep(t);
+            let _ = appHandleEditorKey(app, "Backspace", false, false);
+            check(strContains(bufText(tab.buf), "Line 1:  beta"), "Backspace deleted drag selection");
+            let _ = appHandleEditorKey(app, "z", false, true);
+            let _ = appHandleEditorKey(app, "z", false, true);
+            let _ = testerStep(t);
+
+            // 7. Open Sidebar (shifts canvas X by ~240px) AND Find bar (shifts canvas Y down ~40px)
+            appToggleSidebar(app);
+            appOpenFind(app);
+            let _ = testerStep(t);
+            let cb2 = testerBounds(t, "tamp-editor-canvas");
+            check(cb2.x >= 200.0 && cb2.y > cb.y + 20.0, "sidebar & find bar shifted canvas origin");
+
+            let clickX2 = cb2.x + gw + 16.0 + 32.0; // 4 chars into line
+            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 0.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 1 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 1 exact");
+
+            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 2.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 3 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 3 exact");
+
+            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 5.5);
+            let _ = testerStep(t);
+            check(peek(tab.cursorLine) == 6 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 6 exact");
+
+            // 8. Caret blink toggle & immediate solid-ON reset on activity
+            check(@(tab.vp.caretBlinkOn), "caret starts solid ON after click");
+            let gen0 = @(tab.vp.caretBlinkGen);
+            editorToggleCaretBlink(tab.vp);
+            check(!(@(tab.vp.caretBlinkOn)), "blink tick flips caret OFF");
+            editorToggleCaretBlink(tab.vp);
+            check(@(tab.vp.caretBlinkOn), "second blink tick flips caret back ON");
+            editorToggleCaretBlink(tab.vp);
+            check(!(@(tab.vp.caretBlinkOn)), "caret is OFF before keystroke");
+            appHandleEditorText(app, "x");
+            check(@(tab.vp.caretBlinkOn) && @(tab.vp.caretBlinkGen) > gen0, "typing immediately resets caret solid ON and bumps gen")
+        },
+        None -> check(false, "active tab exists"),
+    }
 }
 
 pub def main(): Void = {
@@ -1500,5 +1695,6 @@ pub def main(): Void = {
     testLargeFilePerformance();
     testHeadlessUiSmoke();
     testNativeDesktopFeatures();
+    testClickAlignmentAndCaretBlink();
     printLn("tamp tests: ALL PASS")
 }

@@ -48,18 +48,21 @@ use tamp.structured_view.structuredPanelView
 use tamp.diff_view.{diffToolbarView, diffCanvasView}
 use tamp.vim_kernel.{VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch}
 use tamp.vim.{vimModeBadge, vimShouldUseBlockCursor}
-use tamp.settings.{ThemePref, ThemeSystem, ThemeLight, ThemeDark}
+use tamp.settings.{ThemePref, ThemeSystem, ThemeLight, ThemeDark, fontFamilyPresets, settingsNormalizeFontFamily}
+use tamp.color_scheme.{
+    EditorScheme, colorSchemeIds, colorSchemeLabel, resolveColorScheme, activeColorScheme
+}
 use tamp.folder_tree.{folderToggleDir, folderRefresh}
 use tamp.app_state.{
     ViewMode, ModeSource, ModeStructured, ModeSplit,
     TabDoc, AppState, formatByteSize,
-    appActiveTab, appActiveTabReactive, appNewScratchTab, appOpenPath,
+    appActiveTab, appActiveTabReactive, appSyncTabMetrics, appNewScratchTab, appOpenPath,
     appCloseTab, appSaveActive, appSaveFormattedJson,
     appPromptOpenFile, appPromptOpenFolder, appPromptSaveAs,
     appSetViewMode, appSetStructuredFormat,
     appToggleTheme, appToggleVimMode, appToggleMinimap, appToggleSidebar,
-    appSetThemePref, appSetFontSize, appSetLineHeightPct, appSetIndentSize,
-    appSetUseTabs, appSetWordWrap, appSetShowLineNumbers,
+    appSetThemePref, appSetColorScheme, appSetFontFamily, appSetFontSize, appSetLineHeightPct,
+    appSetIndentSize, appSetUseTabs, appSetWordWrap, appSetShowLineNumbers,
     appOpenSettings, appCloseSettings,
     appTabIsJson, appTabIsStructured,
     appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
@@ -132,13 +135,17 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                 for tab in peek(app.tabs) {
                     let isActive = () -> get(app.activeTabId) == tab.id;
                     let tabView = row([
-                        when(() -> get(tab.dirty), () ->
-                            emptyBox()
-                                |> width(5.5)
-                                |> height(5.5)
-                                |> radius(3.0)
-                                |> bg(T.accent)
-                        ),
+                        if (tab.isSettingsTab) {
+                            icon(iconSettings()) |> iconSize(12.0) |> ink(() -> if (isActive()) theme().accent else theme().inkMuted)
+                        } else {
+                            when(() -> get(tab.dirty), () ->
+                                emptyBox()
+                                    |> width(5.5)
+                                    |> height(5.5)
+                                    |> radius(3.0)
+                                    |> bg(T.accent)
+                            )
+                        },
                         text(() -> get(tab.title))
                             |> size(12.5)
                             |> weight(500)
@@ -167,10 +174,11 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                         |> hoverBg(() -> if (isActive()) theme().canvas else theme().surfaceHover)
                         |> border(1.0, () -> if (isActive()) theme().border else transparent())
                         |> cursor(CursorPointer)
-                        |> testId("tamp-tab-" + intToStr(tab.id))
+                        |> testId(if (tab.isSettingsTab) "tamp-tab-settings" else "tamp-tab-" + intToStr(tab.id))
                         |> onClick(() -> {
                             set(app.activeTabId, tab.id);
-                            app.editorActive <- true
+                            app.editorActive <- !tab.isSettingsTab;
+                            if (!tab.isSettingsTab) { appSyncTabMetrics(app, tab) }
                         });
                     views <- Cons(tabView, @views)
                 };
@@ -455,8 +463,8 @@ def sidebarView(app: AppState): View / {Build, Env} = {
                 |> cursor(CursorColResize)
                 |> onDrag(
                     (_, _) -> { dragStartW <- peek(ft.sidebarWidth) },
-                    (_, _, dx, _) -> {
-                        set(ft.sidebarWidth, clampFloat(@dragStartW + dx, 170.0, 420.0))
+                    (sx, _, cx, _) -> {
+                        set(ft.sidebarWidth, clampFloat(@dragStartW + (cx - sx), 170.0, 420.0))
                     }
                 ),
         ]) |> fillH
@@ -809,49 +817,53 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                     |> testId("tamp-multicursor-badge")
             ),
 
-            row([
-                text(() -> match appActiveTabReactive(app) {
-                    Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
-                    None -> "Ln 1, Col 1",
-                })
-                    |> size(12.0)
-                    |> tabularNums
-                    |> ink(T.inkMuted),
-            ])
-                |> height(22.0)
-                |> padXY(6.0, 0.0)
-                |> alignMid
-                |> radius(5.0)
-                |> hoverBg(T.surfaceHover)
-                |> cursor(CursorPointer)
-                |> onClick(() -> appOpenGoto(app)),
+            when(() -> match appActiveTabReactive(app) { Some(t) -> !t.isSettingsTab, None -> true }, () ->
+                row([
+                    row([
+                        text(() -> match appActiveTabReactive(app) {
+                            Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
+                            None -> "Ln 1, Col 1",
+                        })
+                            |> size(12.0)
+                            |> tabularNums
+                            |> ink(T.inkMuted),
+                    ])
+                        |> height(22.0)
+                        |> padXY(6.0, 0.0)
+                        |> alignMid
+                        |> radius(5.0)
+                        |> hoverBg(T.surfaceHover)
+                        |> cursor(CursorPointer)
+                        |> onClick(() -> appOpenGoto(app)),
 
-            text(() -> match appActiveTabReactive(app) {
-                Some(tab) -> formatByteSize(get(tab.byteSize)),
-                None -> "0 B",
-            })
-                |> size(12.0)
-                |> tabularNums
-                |> ink(T.inkSubtle),
+                    text(() -> match appActiveTabReactive(app) {
+                        Some(tab) -> formatByteSize(get(tab.byteSize)),
+                        None -> "0 B",
+                    })
+                        |> size(12.0)
+                        |> tabularNums
+                        |> ink(T.inkSubtle),
 
-            row([
-                text(() -> match appActiveTabReactive(app) {
-                    Some(tab) -> languageDisplayName(get(tab.lang)),
-                    None -> "Plain Text",
-                })
-                    |> size(12.0)
-                    |> ink(T.inkMuted),
-            ])
-                |> height(22.0)
-                |> padXY(6.0, 0.0)
-                |> alignMid
-                |> radius(5.0)
-                |> hoverBg(T.surfaceHover)
-                |> cursor(CursorPointer)
-                |> onClick(() -> {
-                    set(app.paletteOpen, true);
-                    app.editorActive <- false
-                }),
+                    row([
+                        text(() -> match appActiveTabReactive(app) {
+                            Some(tab) -> languageDisplayName(get(tab.lang)),
+                            None -> "Plain Text",
+                        })
+                            |> size(12.0)
+                            |> ink(T.inkMuted),
+                    ])
+                        |> height(22.0)
+                        |> padXY(6.0, 0.0)
+                        |> alignMid
+                        |> radius(5.0)
+                        |> hoverBg(T.surfaceHover)
+                        |> cursor(CursorPointer)
+                        |> onClick(() -> {
+                            set(app.paletteOpen, true);
+                            app.editorActive <- false
+                        }),
+                ]) |> gap(10.0) |> alignMid
+            ),
 
             row([
                 text("Map")
@@ -1067,88 +1079,307 @@ def segOption(label: String, isActive: () -> Bool, onPick: () -> Void): View / {
         |> onClick(onPick)
 }
 
-/// Minimalist flat Settings modal (`Cmd+,` / `Tamp -> Settings…`).
-def settingsDialogView(app: AppState): View / {Build, Env} = {
+/// Clean flat section header for the full-page Settings tab.
+def settingsSectionHeader(title: String, desc: String): View / {Build, Env} = {
+    col([
+        text(title) |> size(14.5) |> weight(600) |> ink(T.ink),
+        text(desc) |> size(12.0) |> ink(T.inkSubtle),
+    ]) |> fillW |> padTRBL(24.0, 0.0, 10.0, 0.0) |> gap(3.0)
+}
+
+/// Color scheme swatch card (minimal flat preview with 4 palette dots + crisp active ring).
+def colorSchemeCard(app: AppState, schemeId: String): View / {Build, Env} = {
     let s = app.settings;
-    dialogOn(
-        () -> get(app.settingsOpen),
-        () -> appCloseSettings(app),
-        "Settings"
-    )
-        |> dialogWidth(500.0)
-        |> dialogBody(() -> col([
-            // Theme
-            settingsRow("Appearance", "Follow system or choose Light / Dark", row([
-                segOption("System", () -> get(s.themePref) == ThemeSystem, () -> appSetThemePref(app, ThemeSystem)),
-                segOption("Light", () -> get(s.themePref) == ThemeLight, () -> appSetThemePref(app, ThemeLight)),
-                segOption("Dark", () -> get(s.themePref) == ThemeDark, () -> appSetThemePref(app, ThemeDark)),
-            ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
+    let isPicked = () -> get(s.colorScheme) == schemeId;
+    let preview = resolveColorScheme(schemeId, @(app.sysDark));
+    let label = colorSchemeLabel(schemeId);
+    row([
+        // Mini 4-swatch palette preview inside editor canvas pill
+        row([
+            emptyBox() |> width(8.0) |> height(8.0) |> radius(4.0) |> bg(preview.ui.accent),
+            emptyBox() |> width(8.0) |> height(8.0) |> radius(4.0) |> bg(preview.syntax.keyword),
+            emptyBox() |> width(8.0) |> height(8.0) |> radius(4.0) |> bg(preview.syntax.str),
+            emptyBox() |> width(8.0) |> height(8.0) |> radius(4.0) |> bg(preview.syntax.num),
+        ])
+            |> height(22.0)
+            |> padXY(7.0, 0.0)
+            |> gap(4.0)
+            |> alignMid
+            |> radius(5.0)
+            |> bg(preview.editorBg)
+            |> border(1.0, preview.hairline),
 
-            // Font Size (12..22pt)
-            settingsRow("Font Size", "Editor monospace size (12–22 pt)", row([
-                row([icon(iconMinus()) |> iconSize(12.0) |> ink(T.inkMuted)])
-                    |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
-                    |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
-                    |> cursor(CursorPointer)
-                    |> onClick(() -> appSetFontSize(app, peek(s.fontSize) - 1)),
-                text(() -> intToStr(get(s.fontSize)) + " pt")
-                    |> size(12.5) |> tabularNums |> weight(500) |> ink(T.ink) |> minWidth(42.0),
-                row([icon(iconPlus()) |> iconSize(12.0) |> ink(T.inkMuted)])
-                    |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
-                    |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
-                    |> cursor(CursorPointer)
-                    |> onClick(() -> appSetFontSize(app, peek(s.fontSize) + 1)),
-            ]) |> gap(8.0) |> alignMid),
+        text(label)
+            |> size(12.5)
+            |> weight(500)
+            |> ink(() -> if (isPicked()) theme().ink else theme().inkMuted)
+            |> noWrap
+            |> maxLines(1)
+            |> growW(1.0),
+    ])
+        |> growW(1.0)
+        |> height(40.0)
+        |> padXY(10.0, 0.0)
+        |> gap(10.0)
+        |> alignMid
+        |> radius(8.0)
+        |> bg(() -> if (isPicked()) theme().surface else transparent())
+        |> hoverBg(T.surfaceHover)
+        |> border(1.0, () -> if (isPicked()) theme().accent else theme().border)
+        |> cursor(CursorPointer)
+        |> testId("tamp-scheme-" + schemeId)
+        |> onClick(() -> appSetColorScheme(app, schemeId))
+}
 
-            // Line Height
-            settingsRow("Line Height", "Vertical rhythm ratio", row([
-                segOption("1.4", () -> get(s.lineHeightPct) == 140, () -> appSetLineHeightPct(app, 140)),
-                segOption("1.6", () -> get(s.lineHeightPct) == 160, () -> appSetLineHeightPct(app, 160)),
-                segOption("1.75", () -> get(s.lineHeightPct) == 175, () -> appSetLineHeightPct(app, 175)),
-                segOption("1.9", () -> get(s.lineHeightPct) == 190, () -> appSetLineHeightPct(app, 190)),
-            ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
+/// Clean keybinding row for the Settings Keybindings section.
+def keybindRow(actionLabel: String, shortcut: String): View / {Build, Env} = {
+    row([
+        text(actionLabel) |> size(12.5) |> ink(T.inkMuted) |> growW(1.0),
+        row([
+            text(shortcut) |> size(11.5) |> mono |> weight(500) |> ink(T.ink),
+        ])
+            |> height(22.0)
+            |> padXY(8.0, 0.0)
+            |> alignMid
+            |> radius(5.0)
+            |> bg(T.surface)
+            |> border(1.0, T.lineSubtle),
+    ])
+        |> fillW
+        |> padXY(0.0, 7.0)
+        |> alignMid
+        |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+}
 
-            // Indentation
-            settingsRow("Indentation", "Tab width and character", row([
+/// Dedicated full-page Settings Tab (`Cmd+,` / `Tamp -> Settings…` / status bar gear).
+/// Minimalist flat editorial hierarchy: Appearance (Color Schemes), Typography (Font Family + Preview),
+/// Editor preferences, and Keybindings.
+def settingsTabView(app: AppState): View / {Build, Env} = {
+    let s = app.settings;
+    let sc = if (hostOs() == "macos") "⌘" else "Ctrl+";
+
+    // Build 2-column scheme card rows from `colorSchemeIds()`
+    let schemeRow1 = row([
+        colorSchemeCard(app, "system"),
+        colorSchemeCard(app, "tamp-dark"),
+        colorSchemeCard(app, "tamp-light"),
+    ]) |> fillW |> gap(8.0) |> alignMid;
+    let schemeRow2 = row([
+        colorSchemeCard(app, "one-dark"),
+        colorSchemeCard(app, "tokyo-night"),
+        colorSchemeCard(app, "catppuccin-mocha"),
+    ]) |> fillW |> gap(8.0) |> alignMid;
+    let schemeRow3 = row([
+        colorSchemeCard(app, "catppuccin-latte"),
+        colorSchemeCard(app, "github-dark"),
+        colorSchemeCard(app, "github-light"),
+    ]) |> fillW |> gap(8.0) |> alignMid;
+    let schemeRow4 = row([
+        colorSchemeCard(app, "nord"),
+        emptyBox() |> growW(1.0) |> height(40.0),
+        emptyBox() |> growW(1.0) |> height(40.0),
+    ]) |> fillW |> gap(8.0) |> alignMid;
+
+    // Build Font Family preset chips
+    let presetChips = cell Nil;
+    for (famVal, famLabel) in fontFamilyPresets() {
+        let isPicked = () -> settingsNormalizeFontFamily(get(s.fontFamily)) == famVal;
+        let chip = row([
+            text(famLabel)
+                |> size(12.0)
+                |> weight(500)
+                |> ink(() -> if (isPicked()) theme().accent else theme().inkMuted),
+        ])
+            |> height(28.0)
+            |> padXY(10.0, 0.0)
+            |> alignMid
+            |> radius(6.0)
+            |> bg(() -> if (isPicked()) theme().accentSoft else transparent())
+            |> hoverBg(() -> if (isPicked()) theme().accentSoft else theme().surfaceHover)
+            |> border(1.0, () -> if (isPicked()) theme().accent else theme().border)
+            |> cursor(CursorPointer)
+            |> testId("tamp-font-" + (if (strLen(famVal) == 0) "system" else famVal))
+            |> onClick(() -> appSetFontFamily(app, famVal));
+        presetChips <- Cons(chip, @presetChips)
+    };
+
+    scrollBox([
+        row([
+            col([
+                // Page Title
                 row([
-                    segOption("2", () -> get(s.indentSize) == 2, () -> appSetIndentSize(app, 2)),
-                    segOption("4", () -> get(s.indentSize) == 4, () -> appSetIndentSize(app, 4)),
-                    segOption("8", () -> get(s.indentSize) == 8, () -> appSetIndentSize(app, 8)),
-                ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
-                row([
-                    segOption("Spaces", () -> !get(s.useTabs), () -> appSetUseTabs(app, false)),
-                    segOption("Tabs", () -> get(s.useTabs), () -> appSetUseTabs(app, true)),
-                ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
-            ]) |> gap(6.0) |> alignMid),
+                    col([
+                        text("Settings") |> size(20.0) |> weight(600) |> ink(T.ink),
+                        text("Applied live and saved automatically to ~/.config/tamp/settings.json")
+                            |> size(12.0)
+                            |> ink(T.inkSubtle),
+                    ]) |> growW(1.0) |> gap(4.0),
+                    row([
+                        text(sc + "W to close") |> size(11.5) |> mono |> ink(T.inkSubtle),
+                    ]) |> height(24.0) |> padXY(8.0, 0.0) |> alignMid |> radius(5.0) |> bg(T.surface) |> border(1.0, T.lineSubtle),
+                ])
+                    |> fillW
+                    |> padTRBL(0.0, 0.0, 16.0, 0.0)
+                    |> alignMid
+                    |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
 
-            // Word Wrap
-            settingsRow("Word Wrap", "Wrap long lines within viewport",
-                settingsSwitchControl(() -> get(s.wordWrap), () -> appSetWordWrap(app, !peek(s.wordWrap)), "tamp-set-wrap")),
-
-            // Line Numbers
-            settingsRow("Line Numbers", "Show line number gutter",
-                settingsSwitchControl(() -> get(s.showLineNumbers), () -> appSetShowLineNumbers(app, !peek(s.showLineNumbers)), "tamp-set-linenums")),
-
-            // Minimap
-            settingsRow("Code Minimap", "Frameless floating code overview",
-                settingsSwitchControl(() -> get(s.showMinimap), () -> appToggleMinimap(app), "tamp-set-minimap")),
-
-            // Vim Mode
-            row([
+                // Section 1: Appearance & Color Schemes
+                settingsSectionHeader("Appearance", "Choose a curated light or dark color scheme for the editor, syntax, and chrome"),
                 col([
-                    text("Vim Mode") |> size(13.0) |> weight(500) |> ink(T.ink),
-                    text("Modal navigation, text objects, and command line") |> size(11.5) |> ink(T.inkSubtle),
-                ]) |> growW(1.0) |> gap(2.0),
-                settingsSwitchControl(() -> get(app.vim.enabled), () -> appToggleVimMode(app), "tamp-set-vim"),
-            ]) |> fillW |> padXY(0.0, 10.0) |> gap(12.0) |> alignMid,
+                    schemeRow1,
+                    schemeRow2,
+                    schemeRow3,
+                    schemeRow4,
+                ]) |> fillW |> gap(8.0) |> padTRBL(0.0, 0.0, 8.0, 0.0),
 
-            text("Saved automatically to ~/.config/tamp/settings.json")
-                |> size(11.0)
-                |> mono
-                |> ink(T.inkSubtle),
-        ]) |> fillW |> gap(2.0))
-        |> dialogPrimary("Done", () -> appCloseSettings(app))
-        |> intoView
+                // Section 2: Typography (Font Family + Custom Font + Size + Line Height + Live Preview)
+                settingsSectionHeader("Typography", "Configure monospace typeface, size, and vertical rhythm"),
+
+                col([
+                    text("Font Family") |> size(13.0) |> weight(500) |> ink(T.ink),
+                    row(listRev(@presetChips)) |> fillW |> gap(6.0) |> alignMid,
+                    row([
+                        textField(app.fontFamilyInput, "Custom installed font name (e.g. Maple Mono, Hack, Cascadia Code)…")
+                            |> fieldStyle(FieldSubtle)
+                            |> fieldHeight(30.0)
+                            |> fieldFontSize(12.5)
+                            |> fieldMono
+                            |> fieldSubmitOnEnter
+                            |> fieldOnSubmit(val -> appSetFontFamily(app, val))
+                            |> intoView
+                            |> growW(1.0)
+                            |> testId("tamp-font-custom-input"),
+                        button("Apply", () -> appSetFontFamily(app, peek(app.fontFamilyInput)))
+                            |> subtle
+                            |> sm
+                            |> btnMetrics(30.0, 14.0, 12.0)
+                            |> intoView
+                            |> testId("tamp-font-custom-apply"),
+                    ]) |> fillW |> gap(8.0) |> alignMid,
+                ])
+                    |> fillW
+                    |> padXY(0.0, 10.0)
+                    |> gap(10.0)
+                    |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+
+                // Font Size (12..22pt)
+                settingsRow("Font Size", "Editor monospace size (12–22 pt)", row([
+                    row([icon(iconMinus()) |> iconSize(12.0) |> ink(T.inkMuted)])
+                        |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
+                        |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
+                        |> cursor(CursorPointer)
+                        |> onClick(() -> appSetFontSize(app, peek(s.fontSize) - 1)),
+                    text(() -> intToStr(get(s.fontSize)) + " pt")
+                        |> size(12.5) |> tabularNums |> weight(500) |> ink(T.ink) |> minWidth(44.0),
+                    row([icon(iconPlus()) |> iconSize(12.0) |> ink(T.inkMuted)])
+                        |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
+                        |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
+                        |> cursor(CursorPointer)
+                        |> onClick(() -> appSetFontSize(app, peek(s.fontSize) + 1)),
+                ]) |> gap(8.0) |> alignMid),
+
+                // Line Height
+                settingsRow("Line Height", "Vertical spacing multiplier", row([
+                    segOption("1.4×", () -> get(s.lineHeightPct) == 140, () -> appSetLineHeightPct(app, 140)),
+                    segOption("1.6×", () -> get(s.lineHeightPct) == 160, () -> appSetLineHeightPct(app, 160)),
+                    segOption("1.75×", () -> get(s.lineHeightPct) == 175, () -> appSetLineHeightPct(app, 175)),
+                    segOption("1.9×", () -> get(s.lineHeightPct) == 190, () -> appSetLineHeightPct(app, 190)),
+                ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
+
+                // Live Typography & Color Scheme Preview
+                col([
+                    row([
+                        text("1") |> size(12.0) |> mono |> ink(() -> (activeColorScheme()).gutterInk) |> minWidth(24.0),
+                        text("// ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.comment),
+                        text("Live preview — ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.comment),
+                        text(() -> {
+                            let f = settingsNormalizeFontFamily(get(s.fontFamily));
+                            (if (strLen(f) == 0) "System Mono" else f) + " · " + (activeColorScheme()).name
+                        }) |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.comment),
+                    ]) |> gap(2.0) |> alignMid,
+                    row([
+                        text("2") |> size(12.0) |> mono |> ink(() -> (activeColorScheme()).gutterActiveInk) |> minWidth(24.0),
+                        text("pub def ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.keyword),
+                        text("renderFrame") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).fnColor),
+                        text("(hz: ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.plain),
+                        text("Int") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.typ),
+                        text(") = ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.plain),
+                        text("\"120fps\"") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.str),
+                    ]) |> gap(0.0) |> alignMid,
+                    row([
+                        text("3") |> size(12.0) |> mono |> ink(() -> (activeColorScheme()).gutterInk) |> minWidth(24.0),
+                        text("let ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.keyword),
+                        text("latencyMs = ") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.plain),
+                        text("0.42") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.num),
+                        text("  // 中英文排版对齐检查") |> size(() -> intToFloat(get(s.fontSize))) |> mono |> ink(() -> (activeColorScheme()).syntax.comment),
+                    ]) |> gap(0.0) |> alignMid,
+                ])
+                    |> fillW
+                    |> padXY(16.0, 14.0)
+                    |> gap(6.0)
+                    |> radius(8.0)
+                    |> bg(() -> (activeColorScheme()).editorBg)
+                    |> border(1.0, () -> (activeColorScheme()).hairline),
+
+                // Section 3: Editor
+                settingsSectionHeader("Editor", "Indentation, layout, minimap, and modal editing"),
+
+                settingsRow("Indentation", "Tab width and character", row([
+                    row([
+                        segOption("2", () -> get(s.indentSize) == 2, () -> appSetIndentSize(app, 2)),
+                        segOption("4", () -> get(s.indentSize) == 4, () -> appSetIndentSize(app, 4)),
+                        segOption("8", () -> get(s.indentSize) == 8, () -> appSetIndentSize(app, 8)),
+                    ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
+                    row([
+                        segOption("Spaces", () -> !get(s.useTabs), () -> appSetUseTabs(app, false)),
+                        segOption("Tabs", () -> get(s.useTabs), () -> appSetUseTabs(app, true)),
+                    ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
+                ]) |> gap(6.0) |> alignMid),
+
+                settingsRow("Line Numbers", "Show line number gutter on the left",
+                    settingsSwitchControl(() -> get(s.showLineNumbers), () -> appSetShowLineNumbers(app, !peek(s.showLineNumbers)), "tamp-set-linenums")),
+
+                settingsRow("Code Minimap", "Frameless transparent overview rail on the right",
+                    settingsSwitchControl(() -> get(s.showMinimap), () -> appToggleMinimap(app), "tamp-set-minimap")),
+
+                settingsRow("Word Wrap", "Wrap long lines within the editor viewport",
+                    settingsSwitchControl(() -> get(s.wordWrap), () -> appSetWordWrap(app, !peek(s.wordWrap)), "tamp-set-wrap")),
+
+                settingsRow("Vim Mode", "Modal motions, text objects, and Ex command line",
+                    settingsSwitchControl(() -> get(app.vim.enabled), () -> appToggleVimMode(app), "tamp-set-vim")),
+
+                // Section 4: Keybindings
+                settingsSectionHeader("Keybindings", "Essential keyboard shortcuts"),
+                row([
+                    col([
+                        keybindRow("Open File", sc + "O"),
+                        keybindRow("Open Folder", sc + "⇧O"),
+                        keybindRow("Save / Save As", sc + "S / " + sc + "⇧S"),
+                        keybindRow("New / Close Tab", sc + "N / " + sc + "W"),
+                        keybindRow("Toggle Sidebar", sc + "B"),
+                        keybindRow("Open Settings", sc + ","),
+                    ]) |> growW(1.0),
+                    col([
+                        keybindRow("Command Palette", sc + "P"),
+                        keybindRow("Find & Replace", sc + "F"),
+                        keybindRow("Live Filter Lens", sc + "⇧F"),
+                        keybindRow("Go to Line", sc + "G"),
+                        keybindRow("Select Next Occurrence", sc + "D"),
+                        keybindRow("Switch Theme", sc + "⇧T"),
+                    ]) |> growW(1.0),
+                ]) |> fillW |> gap(28.0),
+            ])
+                |> growW(1.0)
+                |> maxWidth(740.0)
+                |> padTRBL(28.0, 36.0, 56.0, 36.0)
+                |> gap(4.0),
+        ])
+            |> fillW
+            |> justifyMid,
+    ])
+        |> fill
+        |> bg(T.canvas)
+        |> testId("tamp-settings-page")
 }
 
 /// Side-by-Side Diff two-file picker dialog with native OS `Choose…` buttons.
@@ -1219,7 +1450,8 @@ def diffDialogView(app: AppState): View / {Build, Env} = {
 pub def tampAppView(
     app: AppState,
     measureFn: (String, Float) -> Float,
-    altHeldFn: () -> Bool
+    altHeldFn: () -> Bool,
+    shiftHeldFn: () -> Bool
 ): View / {Build, Env} = {
     let vpSig = viewportSignal();
     let splitDragStartW = cell 1000.0;
@@ -1235,7 +1467,7 @@ pub def tampAppView(
             () -> get(tab.lang),
             () -> @(app.findMatches),
             () -> get(app.findActiveIdx),
-            () -> @(app.editorActive),
+            () -> @(app.editorActive) && @(app.windowFocused),
             () -> {
                 let _ = get(app.vim.enabled);
                 let _ = get(app.vim.mode);
@@ -1243,10 +1475,12 @@ pub def tampAppView(
             },
             () -> get(app.showMinimap),
             altHeldFn,
+            shiftHeldFn,
             measureFn,
             () -> {
                 app.editorActive <- true;
-                blurActiveInput()
+                blurActiveInput();
+                appSyncTabMetrics(app, tab)
             }
         );
     let renderStructuredFor = (tab: TabDoc) ->
@@ -1277,12 +1511,13 @@ pub def tampAppView(
                         Some(_) -> -1,
                         None -> match appActiveTabReactive(app) {
                             Some(tab) -> {
-                                let mCode = match get(tab.viewMode) {
-                                    ModeSource -> 0,
-                                    ModeStructured -> 1,
-                                    ModeSplit -> 2,
-                                };
-                                tab.id * 4 + mCode
+                                let mCode = if (tab.isSettingsTab) 4
+                                            else match get(tab.viewMode) {
+                                                ModeSource -> 0,
+                                                ModeStructured -> 1,
+                                                ModeSplit -> 2,
+                                            };
+                                tab.id * 8 + mCode
                             },
                             None -> 0,
                         },
@@ -1308,6 +1543,7 @@ pub def tampAppView(
                         }
                     } else match appActiveTab(app) {
                         None -> emptyBox() |> fill,
+                        Some(tab) if (tab.isSettingsTab) -> settingsTabView(app),
                         Some(tab) -> match peek(tab.viewMode) {
                             ModeSource -> renderEditorFor(tab),
                             ModeStructured -> renderStructuredFor(tab),
@@ -1331,8 +1567,8 @@ pub def tampAppView(
                                             splitDragStartRatio <- peek(app.splitRatio);
                                             splitDragStartW <- maxFloat((peek(vpSig)).width, 400.0)
                                         },
-                                        (_, _, dx, _) -> {
-                                            let next = clampFloat(@splitDragStartRatio + dx / @splitDragStartW, 0.24, 0.78);
+                                        (sx, _, cx, _) -> {
+                                            let next = clampFloat(@splitDragStartRatio + (cx - sx) / @splitDragStartW, 0.24, 0.78);
                                             set(app.splitRatio, next)
                                         }
                                     ),
@@ -1380,7 +1616,6 @@ pub def tampAppView(
                     |> intoView
             }
         ),
-        settingsDialogView(app),
         diffDialogView(app),
         themedToastHost(app.toastCtrl, None),
     ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm))

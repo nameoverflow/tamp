@@ -22,8 +22,9 @@ use carafe.color.{Color, hex}
 use carafe_ui.theme.Theme
 use carafe_ui.syntax.{
     HlTok, HtPlain, HtComment, HtKeyword, HtType, HtFn, HtString, HtNumber, HtOp, HtProp, HtDiffAdd, HtDiffDel,
-    SyntaxPalette, syntaxPaletteForTheme
+    SyntaxPalette
 }
+use tamp.color_scheme.peekColorScheme
 use tamp.sumtree_kernel.{
     checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
     packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth
@@ -1232,13 +1233,13 @@ pub def highlightVisibleLine(
     }
 }
 
-/// Map a syntax token to a refined, minimalist color derived from `Theme` + `SyntaxPalette`.
-pub def tokenColor(tok: HlTok, pal: SyntaxPalette, isDark: Bool): Color = match tok {
+/// Map a syntax token to a color from the active `EditorScheme` & `SyntaxPalette`.
+pub def tokenColor(tok: HlTok, pal: SyntaxPalette, _isDark: Bool): Color = match tok {
     HtPlain -> pal.plain,
     HtComment -> pal.comment,
     HtKeyword -> pal.keyword,
     HtType -> pal.typ,
-    HtFn -> if (isDark) hex(0x7DD3FC) else hex(0x0369A1),
+    HtFn -> (peekColorScheme()).fnColor,
     HtString -> pal.str,
     HtNumber -> pal.num,
     HtOp -> pal.op,
@@ -1247,4 +1248,4 @@ pub def tokenColor(tok: HlTok, pal: SyntaxPalette, isDark: Bool): Color = match 
     HtDiffDel -> pal.diffDel,
 }
 
-pub def editorSyntaxPalette(th: Theme): SyntaxPalette = syntaxPaletteForTheme(th)
+pub def editorSyntaxPalette(_th: Theme): SyntaxPalette = (peekColorScheme()).syntax

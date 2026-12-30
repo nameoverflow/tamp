@@ -314,3 +314,52 @@ pub verified def minimapClickToScrollY(
         if (raw < 0) 0 else if (raw > maxScroll) maxScroll else raw
     }
 }
+
+// ============================================================================
+// Single-Source-of-Truth Row <-> Screen-Y Coordinate Mapping Verified Kernels
+// ============================================================================
+
+/// Screen-space top Y coordinate of 0-based visual row `rowIdx`.
+/// Shared directly by GPU row painting and pointer hit-testing.
+pub verified def editorRowTopY(
+    originY: Int,
+    topPad: Int,
+    scrollY: Int,
+    lineH: Int,
+    rowIdx: Int
+): Int
+    requires lineH >= 1 && lineH <= 200
+    requires rowIdx >= 0 && rowIdx <= 10000000
+    requires originY >= 0 && originY <= 100000
+    requires topPad >= 0 && topPad <= 1000
+    requires scrollY >= 0 && scrollY <= 2000000000
+    ensures y -> y == originY + topPad + rowIdx * lineH - scrollY
+= originY + topPad + rowIdx * lineH - scrollY
+
+/// Exact inverse of `editorRowTopY`: map window/screen Y coordinate `screenY` to clamped 0-based row index.
+/// Provably satisfies `editorScreenYToRow(..., editorRowTopY(..., k) + dy) == k` for every `0 <= k < lineCount`
+/// and `0 <= dy < lineH`, invariant to titlebar height, open toolbars, sidebar, font size, or scroll position.
+pub verified def editorScreenYToRow(
+    originY: Int,
+    topPad: Int,
+    scrollY: Int,
+    lineH: Int,
+    lineCount: Int,
+    screenY: Int
+): Int
+    requires lineH >= 1 && lineH <= 200
+    requires lineCount >= 1 && lineCount <= 10000000
+    requires originY >= 0 && originY <= 100000
+    requires topPad >= 0 && topPad <= 1000
+    requires scrollY >= 0 && scrollY <= 2000000000
+    requires screenY >= -1000000 && screenY <= 10000000
+    ensures r -> r >= 0 && r < lineCount
+        && (screenY < originY + topPad - scrollY ==> r == 0)
+        && (screenY >= originY + topPad - scrollY
+            && (screenY - originY - topPad + scrollY) / lineH < lineCount
+            ==> r == (screenY - originY - topPad + scrollY) / lineH)
+= {
+    let rel = screenY - originY - topPad + scrollY;
+    let raw = if (rel <= 0) 0 else rel / lineH;
+    clampLineIndex(raw, lineCount)
+}

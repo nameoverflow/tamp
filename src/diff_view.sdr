@@ -27,25 +27,48 @@ use carafe_ui.syntax.SyntaxPalette
 use carafe_ui.icon.{icon, iconSize, iconChevronUp, iconChevronDown, iconClose, iconColumns}
 use carafe_ui.ui.{IntoView, intoView, iconButton, iconBtnDim, iconBtnIconSize}
 use tamp.buffer_kernel.{
-    clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, utf8AlignFloor
+    clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, utf8AlignFloor,
+    editorRowTopY, editorScreenYToRow
 }
 use tamp.buffer.{
     TextBuffer, Selection, bufLen, bufLineCount, bufLineRange, bufSlice, sliceViewportWindow,
     bufByteToLine, bufLineColToOffset, bufCursor, bufSelectionsVec, bufSetSelection
 }
-use tamp.highlight.{LineHighlightCache, highlightViewportWindow, tokenColor, editorSyntaxPalette}
+use tamp.highlight.{LineHighlightCache, highlightViewportWindow, tokenColor}
+use tamp.color_scheme.{activeColorScheme, peekColorScheme}
 use tamp.diff_engine.{
     DiffSession, DiffVisualRow, diffResolveDisplayRow, diffComputeIntraLine,
     diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId, diffSyncAfterEdit
 }
 
+def diffLineHeightInt(): Int = 22
 def diffLineHeight(): Float = 22.0
 def diffFontSize(): Float = 13.5
+def diffGutterFontSize(): Float = 12.0
+def diffTopPadInt(): Int = 8
 def diffTopPad(): Float = 8.0
 def diffCodeLeftPad(): Float = 12.0
 
 def diffCenteredTextY(rowY: Float, lh: Float, fontSz: Float): Float =
     rowY + (lh - (fontSz * 1.44 + 2.0)) * 0.5
+
+def diffGutterAlignedTextY(rowY: Float, lh: Float, codeFs: Float, gutterFs: Float): Float =
+    diffCenteredTextY(rowY, lh, gutterFs) + (codeFs - gutterFs) * 0.358
+
+def diffClampOriginY(y: Float): Int = {
+    let v = roundInt(y);
+    if (v < 0) 0 else if (v > 100000) 100000 else v
+}
+
+def diffClampScrollY(sy: Float): Int = {
+    let v = roundInt(sy);
+    if (v < 0) 0 else if (v > 2000000000) 2000000000 else v
+}
+
+def diffClampScreenY(y: Float): Int = {
+    let v = roundInt(floor(y));
+    if (v < -1000000) -1000000 else if (v > 10000000) 10000000 else v
+}
 
 def diffGutterW(lineCount: Int): Float = {
     let digits = if (lineCount >= 10000000) 8
@@ -201,9 +224,11 @@ def paintDiffPaneRow(
     let codeAreaW = maxFloat(paneW - gutterW - 2.0, 0.0);
     let codeRightX = paneX + paneW - 6.0;
     let monoFont = fontMono(fs);
-    let gutterFont = fontSansTabular(11.0);
+    let gutterFs = diffGutterFontSize();
+    let gutterFont = fontMono(gutterFs);
+    let gutterCharW = charW * (gutterFs / maxFloat(fs, 1.0));
     let textY = diffCenteredTextY(rowY, lh, fs);
-    let gutterY = diffCenteredTextY(rowY, lh, 11.0);
+    let gutterY = diffGutterAlignedTextY(rowY, lh, fs, gutterFs);
 
     // 1. Row background tint (or subtle filler tint when lineIdx < 0)
     match rowBg {
@@ -221,9 +246,9 @@ def paintDiffPaneRow(
         let cur = bufCursor(buf);
         let caretLine = bufByteToLine(buf, cur);
 
-        // 2. Right-aligned muted tabularNums line number
+        // 2. Right-aligned baseline-locked monospace line number
         let numStr = intToStr(lineIdx + 1);
-        let numW = intToFloat(strLen(numStr)) * 6.8;
+        let numW = intToFloat(strLen(numStr)) * gutterCharW;
         let numX = paneX + gutterW - 10.0 - numW;
         let numCol = if (isSideFocused && lineIdx == caretLine) gutterActiveInk else gutterInk;
         drawTextRunEx(p, numX, gutterY, gutterW, gutterFont, numCol, numStr, false);
@@ -333,10 +358,16 @@ pub def diffCanvasView(
         let b = @lastBounds;
         let halfW = b.w * 0.5;
         let side = if (lx < halfW) 0 else 1;
-        let lh = diffLineHeight();
         let totalRows = peek(s.totalDisplayRows);
-        let rawRow = roundInt(floor((ly + @(s.scrollY) - diffTopPad()) / lh));
-        let dispRow = if (rawRow < 0) 0 else if (rawRow >= totalRows) totalRows - 1 else rawRow;
+        let totalClamped = if (totalRows < 1) 1 else if (totalRows > 10000000) 10000000 else totalRows;
+        let dispRow = editorScreenYToRow(
+            diffClampOriginY(b.y),
+            diffTopPadInt(),
+            diffClampScrollY(@(s.scrollY)),
+            diffLineHeightInt(),
+            totalClamped,
+            diffClampScreenY(b.y + ly)
+        );
         let segs = @(s.segments);
         let vrow = diffResolveDisplayRow(segs, dispRow, bufLineCount(s.leftBuf), bufLineCount(s.rightBuf));
         if (vrow.rowKind == 1) {
@@ -361,9 +392,9 @@ pub def diffCanvasView(
     let cv = canvas((p, bounds) -> {
         lastBounds <- bounds;
         let _ = diffSyncAfterEdit(s);
-        let th = peekTheme();
-        let isDark = th.colors.isDark;
-        let pal = editorSyntaxPalette(th);
+        let sc = peekColorScheme();
+        let isDark = sc.isDark;
+        let pal = sc.syntax;
 
         let fs = diffFontSize();
         let lh = diffLineHeight();
@@ -373,18 +404,18 @@ pub def diffCanvasView(
             measuredM
         } else @charWCell;
 
-        let editorBg = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
-        let gutterInk = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
-        let gutterActiveInk = if (isDark) hex(0xB4BCCB) else hex(0x3B4252);
-        let hairlineCol = if (isDark) hex(0x1D212A) else hex(0xE6E9F0);
+        let editorBg = sc.editorBg;
+        let gutterInk = sc.gutterInk;
+        let gutterActiveInk = sc.gutterActiveInk;
+        let hairlineCol = sc.hairline;
         let delRowBg = if (isDark) rgba(239, 68, 68, 28) else rgba(239, 68, 68, 18);
         let insRowBg = if (isDark) rgba(34, 197, 94, 28) else rgba(34, 197, 94, 18);
         let delIntraBg = if (isDark) rgba(239, 68, 68, 72) else rgba(239, 68, 68, 48);
         let insIntraBg = if (isDark) rgba(34, 197, 94, 72) else rgba(34, 197, 94, 48);
         let foldBg = if (isDark) rgba(148, 163, 184, 16) else rgba(15, 23, 42, 9);
-        let foldInk = if (isDark) hex(0x8892A6) else hex(0x64748B);
-        let selBg = if (isDark) rgba(96, 165, 250, 62) else rgba(37, 99, 235, 40);
-        let caretCol = th.colors.accent;
+        let foldInk = sc.ui.inkMuted;
+        let selBg = sc.selectionBg;
+        let caretCol = sc.caret;
 
         let halfW = bounds.w * 0.5;
         let midX = bounds.x + halfW;
@@ -401,7 +432,9 @@ pub def diffCanvasView(
         let totalRows = peek(s.totalDisplayRows);
         let sy = @(s.scrollY);
         let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
-        let lhInt = roundInt(lh);
+        let lhInt = diffLineHeightInt();
+        let originYInt = diffClampOriginY(bounds.y);
+        let scrollYInt = diffClampScrollY(sy);
         let syInt = roundInt(maxFloat(sy - diffTopPad(), 0.0));
         let (firstRow, endRow) = visibleLineRange(syInt, vpHInt, lhInt, totalRows, 2);
 
@@ -415,7 +448,8 @@ pub def diffCanvasView(
 
         for (dispRow = firstRow) {
             if (dispRow < endRow) {
-                let rowY = bounds.y + diffTopPad() + intToFloat(dispRow) * lh - sy;
+                let rowIdxClamped = if (dispRow < 0) 0 else if (dispRow > 10000000) 10000000 else dispRow;
+                let rowY = intToFloat(editorRowTopY(originYInt, diffTopPadInt(), scrollYInt, lhInt, rowIdxClamped));
                 let vrow = diffResolveDisplayRow(segs, dispRow, lTotal, rTotal);
 
                 if (vrow.rowKind == 1) {
@@ -477,6 +511,7 @@ pub def diffCanvasView(
                 let _ = get(s.focusedSide);
                 let _ = get(s.collapseContext);
                 let _ = get(s.activeHunkIdx);
+                let _ = activeColorScheme();
                 let _ = theme();
                 markNodePaintDirty(cv.tree, cv.id)
             })
@@ -486,8 +521,11 @@ pub def diffCanvasView(
         |> cursor(CursorText)
         |> testId("tamp-diff-canvas")
         |> onDrag(
-            (lx, ly) -> {
+            (wx, wy) -> {
                 onInteract();
+                let b = @lastBounds;
+                let lx = wx - b.x;
+                let ly = wy - b.y;
                 let (side, off, cid) = hitPoint(lx, ly);
                 if (cid > 0) {
                     dragging <- false;
@@ -506,9 +544,10 @@ pub def diffCanvasView(
                     }
                 }
             },
-            (lx, ly, _, _) -> {
+            (_, _, curWx, curWy) -> {
                 if (@dragging) {
-                    let (side, off, _) = hitPoint(lx, ly);
+                    let b = @lastBounds;
+                    let (side, off, _) = hitPoint(curWx - b.x, curWy - b.y);
                     if (side == @dragSide && off >= 0) {
                         let buf = if (side == 0) s.leftBuf else s.rightBuf;
                         bufSetSelection(buf, @dragAnchor, off);

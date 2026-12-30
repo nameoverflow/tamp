@@ -25,11 +25,13 @@ use carafe_ui.overlay.installCarafeThemeBridge
 use std.vec.{vecLen, vecGet}
 use tamp.platform.{
     cliFileArgs, cliHasVimFlag, cliSelectPattern, cliDiffPaths, cliFilterPattern, cliHasTailFlag,
-    hostAltHeld, hostCtrlOnlyHeld
+    hostAltHeld, hostShiftHeld, hostCtrlOnlyHeld
 }
-use tamp.buffer.{Selection, bufFindAll, bufSetSelections}
+use tamp.buffer.{Selection, bufFindAll, bufSetSelections, bufAnchor, bufCursor}
 use tamp.vim.{vimSetEnabled, vimShouldAllowIme}
-use tamp.editor_view.editorCaretScreenRectEx
+use tamp.editor_view.{
+    editorCaretScreenRectEx, editorResetCaretBlink, editorToggleCaretBlink, editorBumpPaint
+}
 use tamp.app_state.{
     AppState, appStateNew, appActiveTab, appOpenPathOrFolder, appSyncTabMetrics,
     appLoadSettings, appApplySystemDark,
@@ -43,11 +45,42 @@ use tamp.app_ui.tampAppView
 
 def appRt: Cell (Option Runtime) = cell None
 def appSt: Cell (Option AppState) = cell None
+def caretBlinkLastGen: Cell Int = cell (-1)
 
 def hostMeasureMono(txt: String, sizePx: Float): Float =
     f32ToFloat(carafeHostMeasureText(txt, 1i32, floatToF32(sizePx), 400i32))
 
 def isCarafeInputFocused(rt: Runtime): Bool = runtimeImeInfo(rt, 0) == 1
+
+def scheduleCaretBlinkLoop(): Void = {
+    let _ = scheduleRuntimeTimer(530, () -> {
+        match (@appRt, @appSt) {
+            (Some(rt), Some(app)) -> {
+                if (@(app.editorActive) && @(app.windowFocused) && !isCarafeInputFocused(rt)) {
+                    match appActiveTab(app) {
+                        Some(tab) -> {
+                            let hasSel = bufAnchor(tab.buf) != bufCursor(tab.buf);
+                            let g = @(tab.vp.caretBlinkGen);
+                            if (hasSel || g != @caretBlinkLastGen) {
+                                caretBlinkLastGen <- g;
+                                if (!(@(tab.vp.caretBlinkOn))) {
+                                    tab.vp.caretBlinkOn <- true;
+                                    editorBumpPaint(tab.vp)
+                                }
+                            } else {
+                                editorToggleCaretBlink(tab.vp)
+                            }
+                        },
+                        None -> (),
+                    }
+                };
+                scheduleCaretBlinkLoop()
+            },
+            _ -> (),
+        }
+    });
+    ()
+}
 
 def scheduleTailPollLoop(): Void = {
     let _ = scheduleRuntimeTimer(250, () -> {
@@ -127,7 +160,7 @@ pub def carafe_init(w: Float, h: Float): Void = {
         }
     };
     appSt <- Some(app);
-    let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono, hostAltHeld));
+    let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono, hostAltHeld, hostShiftHeld));
     appRt <- Some(rt);
     // Register OS file/folder open hook (Finder "Open With", Dock drop, window drag-and-drop)
     onOpenFilePath(path -> {
@@ -138,6 +171,7 @@ pub def carafe_init(w: Float, h: Float): Void = {
     registerNativeMenus(app);
     let _ = runtimeStepFrame(rt, w, h);
     scheduleTailPollLoop();
+    scheduleCaretBlinkLoop();
     ()
 }
 
@@ -357,9 +391,25 @@ pub def carafe_window_hit_test(x: Float, y: Float): Int32 = match @appRt {
     None -> 0i32,
 }
 
-pub def carafe_on_lifecycle(fg: Int32): Void = match @appRt {
-    Some(rt) -> runtimeOnLifecycle(rt, fg != 0i32),
-    None -> (),
+pub def carafe_on_lifecycle(fg: Int32): Void = {
+    let isFg = fg != 0i32;
+    match @appSt {
+        Some(app) -> {
+            app.windowFocused <- isFg;
+            match appActiveTab(app) {
+                Some(tab) -> {
+                    if (isFg) { editorResetCaretBlink(tab.vp) };
+                    editorBumpPaint(tab.vp)
+                },
+                None -> (),
+            }
+        },
+        None -> (),
+    };
+    match @appRt {
+        Some(rt) -> runtimeOnLifecycle(rt, isFg),
+        None -> (),
+    }
 }
 
 pub def carafe_on_http_response(reqId: Int32, status: Int32, body: String): Void = match @appRt {

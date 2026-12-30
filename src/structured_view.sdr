@@ -33,9 +33,10 @@ use carafe_ui.theme.{T, theme, peekTheme}
 use carafe_ui.icon.{icon, iconSize, iconCopy, iconChevronsUpDown, iconChevronsDownUp, iconAlertCircle, iconArrowUpRight}
 use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, clearable, iconButton, iconBtnDim, iconBtnIconSize}
 use carafe_ui.theme.FieldSubtle
-use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex}
+use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex, editorRowTopY, editorScreenYToRow}
 use tamp.buffer.{TextBuffer, bufLen, bufText, bufLineCount, bufOffsetToLineCol}
 use tamp.highlight.LineHighlightCache
+use tamp.color_scheme.{EditorScheme, activeColorScheme, peekColorScheme}
 use tamp.json_tape.{
     JsonTape, VirtualPrettyState, vpSyncTape, vpLastError, tapeLen, tapeCollectChildrenVec,
     tapeTagAt, tapeIsContainerOpenTag
@@ -263,33 +264,41 @@ def formatCompactByteTag(off: Int): String = {
     }
 }
 
-def valKindColor(kind: SValKind, isDark: Bool): Color = match kind {
-    SKObj(_) -> if (isDark) hex(0x8B93A7) else hex(0x64748B),
-    SKArr(_) -> if (isDark) hex(0x8B93A7) else hex(0x64748B),
-    SKStr(_) -> if (isDark) hex(0x86EFAC) else hex(0x15803D),
-    SKNum(_) -> if (isDark) hex(0xFDBA74) else hex(0xC2410C),
-    SKBool(_) -> if (isDark) hex(0xC4B5FD) else hex(0x7C3AED),
-    SKNull -> if (isDark) hex(0xF87171) else hex(0xDC2626),
+def valKindColor(kind: SValKind, sc: EditorScheme): Color = match kind {
+    SKObj(_) -> sc.ui.inkMuted,
+    SKArr(_) -> sc.ui.inkMuted,
+    SKStr(_) -> sc.syntax.str,
+    SKNum(_) -> sc.syntax.num,
+    SKBool(_) -> sc.syntax.keyword,
+    SKNull -> sc.ui.danger,
 }
 
 def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: TextBuffer): Void = {
     st.lastRect <- bounds;
-    let th = peekTheme();
-    let isDark = th.colors.isDark;
-    let bgCol = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
-    let selBg = if (isDark) rgba(96, 165, 250, 34) else rgba(37, 99, 235, 22);
-    let keyCol = if (isDark) hex(0x93C5FD) else hex(0x1D4ED8);
-    let idxCol = if (isDark) hex(0x94A3B8) else hex(0x64748B);
-    let colonCol = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
-    let lineTagCol = if (isDark) hex(0x4B5364) else hex(0x94A3B8);
-    let guideCol = if (isDark) rgba(255, 255, 255, 16) else rgba(15, 23, 42, 14);
-    let chevCol = if (isDark) hex(0x6E7688) else hex(0x64748B);
+    let sc = peekColorScheme();
+    let isDark = sc.isDark;
+    let bgCol = sc.editorBg;
+    let selBg = sc.activeLineBg;
+    let keyCol = sc.syntax.attr;
+    let idxCol = sc.ui.inkMuted;
+    let colonCol = sc.gutterInk;
+    let lineTagCol = sc.gutterInk;
+    let guideCol = sc.guide;
+    let chevCol = sc.gutterActiveInk;
 
     drawFillRect(p, bounds, bgCol);
 
     let rowH = 26.0;
     let rowHInt = 26;
     let sy = @(st.scrollY);
+    let originYInt = {
+        let v = roundInt(bounds.y);
+        if (v < 0) 0 else if (v > 100000) 100000 else v
+    };
+    let scrollYInt = {
+        let v = roundInt(sy);
+        if (v < 0) 0 else if (v > 2000000000) 2000000000 else v
+    };
     let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
     let selId = peek(st.selectedNodeId);
     let keyFont = fontMono(12.5);
@@ -311,7 +320,8 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                     if (i < endRow) {
                         match vecGet(rows, i) {
                             Some(r) -> {
-                                let y = bounds.y + 6.0 + intToFloat(i) * rowH - sy;
+                                let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
+                                let y = intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped));
                                 if (r.rowId == selId) {
                                     drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
                                 };
@@ -340,7 +350,7 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
 
                                 let valX = sepX + 12.0;
                                 let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
-                                let vc = valKindColor(kind, isDark);
+                                let vc = valKindColor(kind, sc);
                                 let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
                                 drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
@@ -369,7 +379,8 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
             if (i < endRow) {
                 match vecGet(rows, i) {
                     Some(r) -> {
-                        let y = bounds.y + 6.0 + intToFloat(i) * rowH - sy;
+                        let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
+                        let y = intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped));
                         if (r.nodeId == selId) {
                             drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
                         };
@@ -396,7 +407,7 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
 
                     let valX = sepX + 12.0;
                     let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
-                    let vc = valKindColor(r.kind, isDark);
+                    let vc = valKindColor(r.kind, sc);
                     let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
                     drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
@@ -544,6 +555,7 @@ pub def structuredPanelView(
                             let _ = get(st.paintTick);
                             let _ = get(st.selectedNodeId);
                             let _ = get(st.filterQuery);
+                            let _ = activeColorScheme();
                             let _ = theme();
                             markNodePaintDirty(cv.tree, cv.id)
                         })
@@ -553,15 +565,29 @@ pub def structuredPanelView(
                     |> cursor(CursorPointer)
                     |> testId("tamp-structured-canvas")
                     |> onDrag(
-                        (lx, ly) -> {
+                        (wx, wy) -> {
                             let st = stFn();
                             let buf = bufFn();
+                            let rectB = @(st.lastRect);
+                            let lx = wx - rectB.x;
+                            let originY = {
+                                let v = roundInt(rectB.y);
+                                if (v < 0) 0 else if (v > 100000) 100000 else v
+                            };
+                            let scrollY = {
+                                let v = roundInt(@(st.scrollY));
+                                if (v < 0) 0 else if (v > 2000000000) 2000000000 else v
+                            };
+                            let screenY = {
+                                let v = roundInt(floor(wy));
+                                if (v < -1000000) -1000000 else if (v > 10000000) 10000000 else v
+                            };
                             if (@(st.isTapeMode)) {
                                 let rows = @(st.tapeRows);
                                 let n = vecLen(rows);
                                 if (n > 0) {
-                                    let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                                    let idx = clampLineIndex(rawIdx, n);
+                                    let nClamped = if (n > 10000000) 10000000 else n;
+                                    let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
                                     match (vecGet(rows, idx), @(st.activeTape)) {
                                         (Some(r), Some(tape)) -> {
                                             set(st.selectedNodeId, r.rowId);
@@ -587,8 +613,8 @@ pub def structuredPanelView(
                                 let rows = @(st.flatRows);
                                 let n = vecLen(rows);
                                 if (n > 0) {
-                                    let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                                    let idx = clampLineIndex(rawIdx, n);
+                                    let nClamped = if (n > 10000000) 10000000 else n;
+                                    let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
                                     match vecGet(rows, idx) {
                                         Some(r) -> {
                                             set(st.selectedNodeId, r.nodeId);
@@ -613,12 +639,25 @@ pub def structuredPanelView(
                     |> onDoubleTap((_, ly) -> {
                         let st = stFn();
                         let buf = bufFn();
+                        let rectB = @(st.lastRect);
+                        let originY = {
+                            let v = roundInt(rectB.y);
+                            if (v < 0) 0 else if (v > 100000) 100000 else v
+                        };
+                        let scrollY = {
+                            let v = roundInt(@(st.scrollY));
+                            if (v < 0) 0 else if (v > 2000000000) 2000000000 else v
+                        };
+                        let screenY = {
+                            let v = roundInt(floor(rectB.y + ly));
+                            if (v < -1000000) -1000000 else if (v > 10000000) 10000000 else v
+                        };
                         if (@(st.isTapeMode)) {
                             let rows = @(st.tapeRows);
                             let n = vecLen(rows);
                             if (n > 0) {
-                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                                let idx = clampLineIndex(rawIdx, n);
+                                let nClamped = if (n > 10000000) 10000000 else n;
+                                let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
                                 match vecGet(rows, idx) {
                                     Some(r) -> toggleTapeNodeExpand(st, buf, r),
                                     None -> (),
@@ -628,8 +667,8 @@ pub def structuredPanelView(
                             let rows = @(st.flatRows);
                             let n = vecLen(rows);
                             if (n > 0) {
-                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                                let idx = clampLineIndex(rawIdx, n);
+                                let nClamped = if (n > 10000000) 10000000 else n;
+                                let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
                                 match vecGet(rows, idx) {
                                     Some(r) -> toggleFlatNodeExpand(st, buf, r),
                                     None -> (),

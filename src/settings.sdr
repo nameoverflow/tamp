@@ -1,16 +1,20 @@
 // `tamp` Persistent User Settings (`src/settings.sdr`)
 // 100% pure Sidra, zero `while` loops:
-// Stores appearance and editor preferences atomically at `~/.config/tamp/settings.json`.
+// Stores appearance (Color Scheme), typography (Font Family, Font Size, Line Height),
+// and editor preferences atomically at `~/.config/tamp/settings.json`.
 
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
+use std.bytes.{bytesNew, bytesPushByte, bytesPushStr, bytesToString}
 use std.codec.{Value, VObj, VStr, VInt, VFloat, VBool}
 use std.path.{pathJoin, pathDirname}
-use std.str.intToStr
-use sys.env.{getEnv, hostOs}
+use std.str.{intToStr, strTrim}
+use sys.env.getEnv
 use sys.fs.{fileExists, readFile, mkdirAll, writeFileAtomic}
 use json.parse as parseJson
-use carafe.signal.{Signal, signal, set, peek, setEq}
+use carafe.signal.{Signal, signal, peek, setEq}
+use carafe.geom.roundInt
+use tamp.color_scheme.normalizeColorSchemeId
 
 pub data ThemePref {
     ThemeSystem,
@@ -20,6 +24,8 @@ pub data ThemePref {
 
 pub data TampSettings {
     themePref: Signal ThemePref,
+    colorScheme: Signal String,
+    fontFamily: Signal String,
     fontSize: Signal Int,
     lineHeightPct: Signal Int,
     indentSize: Signal Int,
@@ -28,6 +34,21 @@ pub data TampSettings {
     showMinimap: Signal Bool,
     vimEnabled: Signal Bool,
     showLineNumbers: Signal Bool,
+}
+
+pub def fontFamilyPresets(): List (String, String) = [
+    ("", "System Mono"),
+    ("SF Mono", "SF Mono"),
+    ("Menlo", "Menlo"),
+    ("JetBrains Mono", "JetBrains Mono"),
+    ("Fira Code", "Fira Code"),
+    ("Iosevka", "Iosevka"),
+    ("Monaco", "Monaco"),
+]
+
+pub def settingsNormalizeFontFamily(raw: String): String = {
+    let t = strTrim(raw);
+    if (t == "System Mono" || t == "system" || t == "default") "" else t
 }
 
 pub def settingsClampFontSize(sz: Int): Int =
@@ -42,12 +63,14 @@ pub def settingsClampIndentSize(n: Int): Int =
 pub def settingsLineHeightPx(fontSize: Int, pct: Int): Float = {
     let fs = intToFloat(settingsClampFontSize(fontSize));
     let p = intToFloat(settingsClampLineHeightPct(pct)) / 100.0;
-    let raw = fs * p;
-    if (raw < 18.0) 18.0 else raw
+    let raw = roundInt(fs * p);
+    intToFloat(if (raw < 18) 18 else if (raw > 80) 80 else raw)
 }
 
 pub def settingsNew(): TampSettings = TampSettings {
     themePref: signal(ThemeSystem),
+    colorScheme: signal("system"),
+    fontFamily: signal(""),
     fontSize: signal(14),
     lineHeightPct: signal(160),
     indentSize: signal(2),
@@ -89,9 +112,29 @@ pub def settingsConfigPath(): String = {
 
 def boolToJsonStr(b: Bool): String = if (b) "true" else "false"
 
+def jsonEscapeStr(s: String): String = {
+    let n = strLen(s);
+    let b = bytesNew();
+    for (i = 0) {
+        if (i < n) {
+            let ch = strByteAt(s, i) & 255;
+            if (ch == 34) { bytesPushStr(b, "\\\"") }
+            else if (ch == 92) { bytesPushStr(b, "\\\\") }
+            else if (ch == 10) { bytesPushStr(b, "\\n") }
+            else if (ch == 13) { bytesPushStr(b, "\\r") }
+            else if (ch == 9) { bytesPushStr(b, "\\t") }
+            else { bytesPushByte(b, ch) };
+            continue(i + 1)
+        } else ()
+    };
+    bytesToString(b)
+}
+
 pub def settingsSerializeJson(s: TampSettings): String =
     "{\n"
     + "  \"theme\": \"" + themePrefToString(peek(s.themePref)) + "\",\n"
+    + "  \"colorScheme\": \"" + jsonEscapeStr(normalizeColorSchemeId(peek(s.colorScheme))) + "\",\n"
+    + "  \"fontFamily\": \"" + jsonEscapeStr(settingsNormalizeFontFamily(peek(s.fontFamily))) + "\",\n"
     + "  \"fontSize\": " + intToStr(settingsClampFontSize(peek(s.fontSize))) + ",\n"
     + "  \"lineHeightPct\": " + intToStr(settingsClampLineHeightPct(peek(s.lineHeightPct))) + ",\n"
     + "  \"indentSize\": " + intToStr(settingsClampIndentSize(peek(s.indentSize))) + ",\n"
@@ -105,10 +148,35 @@ pub def settingsSerializeJson(s: TampSettings): String =
 pub def settingsApplyJson(s: TampSettings, raw: String): Bool = {
     match parseJson(raw) {
         Ok(VObj(pairs)) -> {
+            let sawScheme = cell false;
             for (k, v) in pairs {
-                if (k == "theme") {
+                if (k == "colorScheme") {
                     match v {
-                        VStr(ts) -> { let _ = setEq(s.themePref, themePrefFromString(ts)); () },
+                        VStr(cs) -> {
+                            sawScheme <- true;
+                            let _ = setEq(s.colorScheme, normalizeColorSchemeId(cs));
+                            ()
+                        },
+                        _ -> (),
+                    }
+                } else if (k == "fontFamily") {
+                    match v {
+                        VStr(ff) -> {
+                            let _ = setEq(s.fontFamily, settingsNormalizeFontFamily(ff));
+                            ()
+                        },
+                        _ -> (),
+                    }
+                } else if (k == "theme") {
+                    match v {
+                        VStr(ts) -> {
+                            let pref = themePrefFromString(ts);
+                            let _ = setEq(s.themePref, pref);
+                            if (!(@sawScheme)) {
+                                let _ = setEq(s.colorScheme, normalizeColorSchemeId(ts));
+                                ()
+                            }
+                        },
                         _ -> (),
                     }
                 } else if (k == "fontSize") {

@@ -2036,6 +2036,14 @@ pub def bufSelectWordAt(buf: TextBuffer, rawOff: Int): Void = {
     bufSetSelection(buf, lo, hi)
 }
 
+/// Select the full line containing `rawOff` (including trailing newline if present) and return `(lo, hi)`.
+pub def bufSelectLineAt(buf: TextBuffer, rawOff: Int): (Int, Int) = {
+    let ln = bufByteToLine(buf, rawOff);
+    let (lo, hi) = bufLineFullRange(buf, ln);
+    bufSetSelection(buf, lo, hi);
+    (lo, hi)
+}
+
 /// `Alt/Option + Click`: add a cursor at `rawOff`, or remove an existing cursor at `rawOff` if >1 exist.
 pub def bufToggleCursorAt(buf: TextBuffer, rawOff: Int): Void = {
     let total = bufLen(buf);
