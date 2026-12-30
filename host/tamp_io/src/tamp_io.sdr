@@ -1,0 +1,222 @@
+// `tamp_io` Thin Cross-Platform Large-File `mmap`, SIMD & Streaming Save Bridge (`host/tamp_io/src/tamp_io.sdr`)
+// Self-contained non-`owns_main` native library package so both `sidra test` and `sidra build`
+// link `tamp_io.c` cleanly across macOS (ARM64 NEON), Linux (NEON/AVX2/SSE2), and Windows.
+
+use std.option.{Option, Some, None}
+use std.result.{Result, Ok, Err}
+use std.str.intToStr
+use std.bytes.{Bytes, bytesNew, bytesWithPtr, bytesFillFrom, bytesReadI64Le, bytesToString, bytesPushBytes}
+use sys.ffi.{foreignNew, fnPtrRaw, fnPtrTyped, withForeign}
+
+extern "tamp_mmap_open" def cMmapOpen(path: String, outLen: Cell Int, outErr: Cell Int32): Option Ptr
+extern "tamp_mmap_free" def cMmapFree(raw: Ptr): Void
+extern "tamp_mmap_len" def cMmapLen(raw: local Ptr): Int
+extern "tamp_mmap_byte_at" def cMmapByteAt(raw: local Ptr, off: Int): Int32
+extern "tamp_mmap_copy_out" def cMmapCopyOut(raw: local Ptr, off: Int, count: Int, dst: local Ptr): Int
+extern "tamp_mmap_scan_chunks" def cMmapScanChunks(
+    raw: local Ptr,
+    chunkSize: Int,
+    outNl: local Ptr,
+    outU16: local Ptr,
+    maxChunks: Int
+): Int
+extern "tamp_mmap_count_nl_u16" def cMmapCountNlU16(raw: local Ptr, off: Int, count: Int, outU16: Cell Int): Int
+extern "tamp_mmap_find_nth_nl" def cMmapFindNthNl(raw: local Ptr, off: Int, count: Int, nth: Int): Int
+extern "tamp_mmap_utf16_to_byte" def cMmapUtf16ToByte(raw: local Ptr, off: Int, count: Int, targetU16: Int): Int
+
+extern "tamp_ptr_count_nl_u16" def cPtrCountNlU16(p: local Ptr, off: Int, count: Int, outU16: Cell Int): Int
+extern "tamp_ptr_find_nth_nl" def cPtrFindNthNl(p: local Ptr, off: Int, count: Int, nth: Int): Int
+extern "tamp_ptr_utf16_to_byte" def cPtrUtf16ToByte(p: local Ptr, off: Int, count: Int, targetU16: Int): Int
+
+extern "tamp_str_count_nl_u16" def cStrCountNlU16(s: String, off: Int, count: Int, outU16: Cell Int): Int
+extern "tamp_str_find_nth_nl" def cStrFindNthNl(s: String, off: Int, count: Int, nth: Int): Int
+extern "tamp_str_utf16_to_byte" def cStrUtf16ToByte(s: String, off: Int, count: Int, targetU16: Int): Int
+
+extern "tamp_save_open" def cSaveOpen(path: String, outErr: Cell Int32): Option Ptr
+extern "tamp_save_write_mmap" def cSaveWriteMmap(writer: Ptr, mmapRaw: local Ptr, off: Int, count: Int): Int32
+extern "tamp_save_write_ptr" def cSaveWritePtr(writer: Ptr, p: local Ptr, off: Int, count: Int): Int32
+extern "tamp_save_write_str" def cSaveWriteStr(writer: Ptr, s: String, off: Int, count: Int): Int32
+extern "tamp_save_commit" def cSaveCommit(writer: Ptr): Int32
+extern "tamp_save_abort" def cSaveAbort(writer: Ptr): Void
+
+extern "tamp_rss_bytes" def cRssBytes(): Int
+
+/// Read-only zero-copy memory-mapped file backing store managed by a GC-finalized `ForeignPtr`.
+pub data MmapFile {
+    handle: ForeignPtr,
+    byteLen: Int,
+}
+
+pub def mmapFileOpen(path: String): Result MmapFile String = {
+    let outLen = cell 0;
+    let outErr = cell 0i32;
+    match cMmapOpen(path, outLen, outErr) {
+        None -> Err("mmap open failed (errno=" + intToStr(i32ToInt(@outErr)) + ") for " + path),
+        Some(raw) -> {
+            let fin = fnPtrRaw(fnPtrTyped(cMmapFree));
+            let fp = foreignNew(raw, fin, 0);
+            Ok(MmapFile { handle: fp, byteLen: @outLen })
+        },
+    }
+}
+
+pub def mmapFileLen(mf: MmapFile): Int = mf.byteLen
+
+pub def mmapFileByteAt(mf: MmapFile, off: Int): Int =
+    withForeign(mf.handle, p -> i32ToInt(cMmapByteAt(p, off)))
+
+pub def mmapFileSliceToString(mf: MmapFile, off: Int, count: Int): String = {
+    if (count <= 0 || off < 0 || off >= mf.byteLen) ""
+    else {
+        let avail = mf.byteLen - off;
+        let n = if (count < avail) count else avail;
+        let tmp = bytesNew();
+        let _ = bytesFillFrom(tmp, n, (dst, cap) -> {
+            let take = if (n < cap) n else cap;
+            withForeign(mf.handle, p -> cMmapCopyOut(p, off, take, dst))
+        });
+        bytesToString(tmp)
+    }
+}
+
+pub def mmapFileCopyIntoBytes(mf: MmapFile, off: Int, count: Int, dstBytes: Bytes): Void = {
+    if (count > 0 && off >= 0 && off < mf.byteLen) {
+        let avail = mf.byteLen - off;
+        let n = if (count < avail) count else avail;
+        let tmp = bytesNew();
+        let _ = bytesFillFrom(tmp, n, (dst, cap) -> {
+            let take = if (n < cap) n else cap;
+            withForeign(mf.handle, p -> cMmapCopyOut(p, off, take, dst))
+        });
+        bytesPushBytes(dstBytes, tmp)
+    }
+}
+
+/// Bulk SIMD scan all `chunkSize` chunks of `mf` in ONE native NEON/AVX2/SSE2 pass.
+pub def mmapFileScanChunksSimd(mf: MmapFile, chunkSize: Int): (Int, Bytes, Bytes) = {
+    let total = mf.byteLen;
+    if (total <= 0 || chunkSize <= 0) (0, bytesNew(), bytesNew())
+    else {
+        let maxChunks = (total + chunkSize - 1) / chunkSize;
+        let bufBytes = maxChunks * 8;
+        let nlBuf = bytesNew();
+        let u16Buf = bytesNew();
+        let scanned = cell 0;
+        let _ = bytesFillFrom(nlBuf, bufBytes, (nlPtr, _) -> {
+            let _ = bytesFillFrom(u16Buf, bufBytes, (u16Ptr, _) -> {
+                let c = withForeign(mf.handle, mp -> cMmapScanChunks(mp, chunkSize, nlPtr, u16Ptr, maxChunks));
+                scanned <- c;
+                c * 8
+            });
+            @scanned * 8
+        });
+        (@scanned, nlBuf, u16Buf)
+    }
+}
+
+pub def mmapFileReadChunkStat(buf: Bytes, chunkIdx: Int): Int =
+    bytesReadI64Le(buf, chunkIdx * 8)
+
+pub def mmapFileCountNlU16(mf: MmapFile, off: Int, count: Int): (Int, Int) = {
+    if (count <= 0 || off < 0 || off >= mf.byteLen) (0, 0)
+    else {
+        let u16 = cell 0;
+        let nl = withForeign(mf.handle, p -> cMmapCountNlU16(p, off, count, u16));
+        (nl, @u16)
+    }
+}
+
+pub def mmapFileFindNthNl(mf: MmapFile, off: Int, count: Int, nth: Int): Int =
+    withForeign(mf.handle, p -> cMmapFindNthNl(p, off, count, nth))
+
+pub def mmapFileUtf16ToByte(mf: MmapFile, off: Int, count: Int, targetU16: Int): Int =
+    withForeign(mf.handle, p -> cMmapUtf16ToByte(p, off, count, targetU16))
+
+pub def simdStrCountNlU16(s: String, off: Int, count: Int): (Int, Int) = {
+    if (count <= 0) (0, 0)
+    else {
+        let u16 = cell 0;
+        let nl = cStrCountNlU16(s, off, count, u16);
+        (nl, @u16)
+    }
+}
+
+pub def simdStrFindNthNl(s: String, off: Int, count: Int, nth: Int): Int =
+    cStrFindNthNl(s, off, count, nth)
+
+pub def simdStrUtf16ToByte(s: String, off: Int, count: Int, targetU16: Int): Int =
+    cStrUtf16ToByte(s, off, count, targetU16)
+
+pub def simdBytesCountNlU16(b: Bytes, off: Int, count: Int): (Int, Int) = {
+    if (count <= 0) (0, 0)
+    else {
+        let u16 = cell 0;
+        let nl = bytesWithPtr(b, (p, _) -> cPtrCountNlU16(p, off, count, u16));
+        (nl, @u16)
+    }
+}
+
+pub def simdBytesFindNthNl(b: Bytes, off: Int, count: Int, nth: Int): Int =
+    bytesWithPtr(b, (p, _) -> cPtrFindNthNl(p, off, count, nth))
+
+pub def simdBytesUtf16ToByte(b: Bytes, off: Int, count: Int, targetU16: Int): Int =
+    bytesWithPtr(b, (p, _) -> cPtrUtf16ToByte(p, off, count, targetU16))
+
+pub data StreamSaveWriter {
+    raw: Ptr,
+    closed: Cell Bool,
+}
+
+pub def streamSaveOpen(path: String): Result StreamSaveWriter String = {
+    let outErr = cell 0i32;
+    match cSaveOpen(path, outErr) {
+        None -> Err("save open failed (errno=" + intToStr(i32ToInt(@outErr)) + ") for " + path),
+        Some(w) -> Ok(StreamSaveWriter { raw: w, closed: cell false }),
+    }
+}
+
+pub def streamSaveWriteMmap(w: StreamSaveWriter, mf: MmapFile, off: Int, count: Int): Result Void String = {
+    if (@(w.closed)) Err("writer already closed")
+    else if (count <= 0) Ok(())
+    else {
+        let rc = withForeign(mf.handle, mp -> cSaveWriteMmap(w.raw, mp, off, count));
+        if (rc == 0i32) Ok(()) else Err("streaming mmap write failed")
+    }
+}
+
+pub def streamSaveWriteBytes(w: StreamSaveWriter, b: Bytes, off: Int, count: Int): Result Void String = {
+    if (@(w.closed)) Err("writer already closed")
+    else if (count <= 0) Ok(())
+    else {
+        let rc = bytesWithPtr(b, (p, _) -> cSaveWritePtr(w.raw, p, off, count));
+        if (rc == 0i32) Ok(()) else Err("streaming bytes write failed")
+    }
+}
+
+pub def streamSaveWriteStr(w: StreamSaveWriter, s: String, off: Int, count: Int): Result Void String = {
+    if (@(w.closed)) Err("writer already closed")
+    else if (count <= 0) Ok(())
+    else {
+        let rc = cSaveWriteStr(w.raw, s, off, count);
+        if (rc == 0i32) Ok(()) else Err("streaming string write failed")
+    }
+}
+
+pub def streamSaveCommit(w: StreamSaveWriter): Result Void String = {
+    if (@(w.closed)) Err("writer already closed")
+    else {
+        w.closed <- true;
+        let rc = cSaveCommit(w.raw);
+        if (rc == 0i32) Ok(()) else Err("atomic save commit failed (errno=" + intToStr(i32ToInt(rc)) + ")")
+    }
+}
+
+pub def streamSaveAbort(w: StreamSaveWriter): Void = {
+    if (!(@(w.closed))) {
+        w.closed <- true;
+        cSaveAbort(w.raw)
+    }
+}
+
+/// Current process memory footprint in bytes (macOS `phys_footprint`, Linux RSS, Windows WorkingSet).
+pub def hostProcessMemoryBytes(): Int = cRssBytes()

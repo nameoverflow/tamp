@@ -18,23 +18,32 @@ use std.vec.{Vec, vecLen, vecGet}
 use std.control.len
 use std.map.mapNew
 use std.str.{intToStr, strContains}
+use sys.fs.{writeFile, removeFile, readFile}
 use sys.time.monotonicNanos
 use carafe.signal.{peek, set}
 use carafe.tester.{testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt}
 use carafe_ui.overlay.installCarafeThemeBridge
+use carafe_ui.syntax.{HlTok, HtComment, HtString, HtProp, HtKeyword}
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
     utf8ByteToCol, utf8ColToByte,
     selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY
 }
+use tamp.sumtree_kernel.{
+    checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
+    packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth,
+    advanceMultiCursorOffset, clampCursorWindow
+}
 use tamp.buffer.{
-    Selection, bufFromString, bufText, bufLen, bufLineCount, bufGetLine, bufSlice,
+    Selection, bufFromString, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
+    bufText, bufLen, bufUtf16Len, bufLineCount, bufPieceCount, bufTreeHeight,
+    bufGetLine, bufLineRange, bufSlice, sliceViewportWindow, bufByteAt, bufLineStartByte, bufByteToLine,
     bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
     bufInsertText, bufPasteText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
-    bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSelectedText,
-    bufSelections, bufSelectionCount, bufCollapseToPrimary, bufToggleCursorAt,
+    bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSetSelectionsVec, bufSelectedText,
+    bufSelections, bufSelectionsVec, bufSelectionCount, bufCollapseToPrimary, bufToggleCursorAt,
     bufSelectNextOccurrence, bufSkipAndSelectNextOccurrence, bufSplitSelectionIntoLines,
-    sortAndMergeSelections,
+    bufSelectAllOccurrences, sortAndMergeSelections,
     bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
     bufSelectAll, bufSelectWordAt, bufGotoLine, bufOffsetToLineCol, bufLineColToOffset,
     bufFindAll, bufReplaceAll
@@ -47,12 +56,15 @@ use tamp.vim.{
     VimCallbacks, vimStateNew, vimSetEnabled, vimCurrentMode,
     vimHandleKey, vimRecordInsertText
 }
-use tamp.editor_view.editorMinimapWidth
+use tamp.editor_view.{editorMinimapWidth, editorVisibleCursorRange}
 use tamp.structured.{
     StructuredFormat, FmtJson, FmtYaml, FmtToml,
     detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
 }
-use tamp.highlight.{detectLanguage, lineHighlightCacheNew, highlightVisibleLine}
+use tamp.highlight.{
+    detectLanguage, lineHighlightCacheNew, highlightVisibleLine, highlightViewportWindow,
+    hlCacheEarlyStops, hlCacheByteCheckpointCount, hlCacheCachedLineCount
+}
 use tamp.app_state.{
     ModeSource, ModeStructured, ModeSplit,
     appStateNew, appActiveTab, appOpenVirtual, appSetViewMode, appHandleEditorText,
@@ -667,6 +679,172 @@ def testHeadlessUiSmoke(): Void = {
     let _ = testerStep(t)
 }
 
+def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
+    // 1. SumTree typing coalescing & structural-sharing O(1) Undo/Redo & UTF-16 summary
+    let buf = bufFromString("start 🚀 end");
+    // "start " (6) + "🚀" (4B, 2 UTF-16) + " end" (4) = 14 bytes, 12 UTF-16 units
+    check(bufLen(buf) == 14, "emoji byte len 14");
+    check(bufUtf16Len(buf) == 12, "emoji utf16 len 12");
+
+    bufSetSelection(buf, bufLen(buf), bufLen(buf));
+    let piecesBefore = bufPieceCount(buf);
+    let k = cell 0;
+    while (@k < 200) {
+        bufInsertText(buf, "a");
+        k <- @k + 1
+    };
+    // Continuous typing coalesces into at most 1 extra SrcAdd piece (NOT 200 pieces!)
+    check(bufPieceCount(buf) <= piecesBefore + 1, "continuous typing coalesced into <= 1 add piece");
+    check(bufLen(buf) == 214, "len after 200 coalesced chars");
+
+    // 2. Zero-line-materialization `sliceViewportWindow` on a 128KB single-line buffer
+    let megaB = bytesNew();
+    let mi = cell 0;
+    while (@mi < 2048) {
+        bytesPushStr(megaB, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); // 64B
+        mi <- @mi + 1
+    };
+    let megaBuf = bufFromString(bytesToString(megaB));
+    check(bufLineCount(megaBuf) == 1, "mega single line has 1 line");
+    let (ws, we, wtxt) = sliceViewportWindow(megaBuf, 0, 65536, 32);
+    check(ws == 65536 && we == 65568, "viewport window exact byte span at 64KB");
+    check(wtxt == "0123456789abcdef0123456789abcdef", "viewport window exact content");
+
+    // 3. Real `mmap` + SIMD 64KB chunk open + 1-byte edit + streaming atomic save (cross-platform path)
+    let tmpPath = "tamp_spec_mmap_save_test.log";
+    let sb = bytesNew();
+    let si = cell 0;
+    while (@si < 3000) {
+        bytesPushStr(sb, "line_" + intToStr(@si) + "_payload_0123456789abcdef\n");
+        si <- @si + 1
+    };
+    let origStr = bytesToString(sb);
+    match writeFile(tmpPath, origStr) {
+        Err(e) -> panic("failed writing tmp mmap file: " + e),
+        Ok(_) -> (),
+    };
+    match bufOpenMmap(tmpPath) {
+        Err(e) -> panic("bufOpenMmap failed: " + e),
+        Ok(mbuf) -> {
+            check(bufIsMmapBacked(mbuf), "buffer is mmap backed");
+            check(bufLen(mbuf) == strLen(origStr), "mmap len matches file");
+            check(bufLineCount(mbuf) == 3001, "SIMD newline scan counted 3001 lines");
+            check(bufGetLine(mbuf, 1500) == "line_1500_payload_0123456789abcdef", "O(log N) line 1500 read");
+            let midPos = bufLineStartByte(mbuf, 1500);
+            bufSetSelection(mbuf, midPos, midPos + 4);
+            bufInsertText(mbuf, "LINE");
+            match bufSaveStreamingAtomic(mbuf, tmpPath) {
+                Err(e) -> panic("streaming atomic save failed: " + e),
+                Ok(_) -> (),
+            };
+            check(!bufIsDirty(mbuf), "clean after streaming atomic save");
+            match readFile(tmpPath) {
+                Err(e) -> panic("readback failed: " + e),
+                Ok(savedStr) -> {
+                    check(strLen(savedStr) == strLen(origStr), "saved length matches");
+                    check(strContains(savedStr, "LINE_1500_payload_0123456789abcdef"), "saved 4-byte edit persisted")
+                },
+            }
+        },
+    };
+    let _ = removeFile(tmpPath);
+
+    // 4. Dual-Checkpoint Incremental Highlighting:
+    //    (a) 64-line sparse checkpoints + multi-line block comment + localized Early-Stop
+    let cb = bytesNew();
+    bytesPushStr(cb, "let head = 1;\n");
+    let li = cell 0;
+    while (@li < 90) {
+        bytesPushStr(cb, "let v_" + intToStr(@li) + " = " + intToStr(@li) + ";\n");
+        li <- @li + 1
+    };
+    let codeBuf = bufFromString(bytesToString(cb));
+    let hlCache = lineHighlightCacheNew();
+    // Warm up line 80 (crosses 64-line sparse checkpoint!)
+    let (l80s, l80e) = bufLineRange(codeBuf, 80);
+    let toksBefore = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s, l80e);
+    let sawKwBefore = cell false;
+    for (tk, _) in toksBefore { if (tk == HtKeyword) { sawKwBefore <- true } };
+    check(@sawKwBefore, "line 80 initially highlighted with HtKeyword");
+
+    // Edit line 5 in a state-preserving way (`let` -> `pub`) -> MUST trigger Early-Stop!
+    let (l5s, l5e) = bufLineRange(codeBuf, 5);
+    let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
+    let stopsBefore = hlCacheEarlyStops(hlCache);
+    bufSetSelection(codeBuf, l5s, l5s + 3);
+    bufInsertText(codeBuf, "pub");
+    let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
+    check(hlCacheEarlyStops(hlCache) > stopsBefore, "localized edit triggered Early-Stop");
+    check(hlCacheCachedLineCount(hlCache) >= 2, "untouched cached line 80 survived without full mapClear");
+
+    // Now open an unclosed block comment `/*` on line 5 -> line 80 MUST become HtComment!
+    bufSetSelection(codeBuf, l5s, l5s);
+    bufInsertText(codeBuf, "/* ");
+    let (l80s2, l80e2) = bufLineRange(codeBuf, 80);
+    let toksComment = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s2, l80e2);
+    let allComment = cell true;
+    for (tk, _) in toksComment { if (tk != HtComment) { allComment <- false } };
+    check(@allComment, "line 80 became HtComment across 64-line checkpoint after opening /*");
+
+    //    (b) 4KB Byte Checkpoints on single-line file:
+    //        - Escaped quote `\"` straddling exact byte 4095/4096 boundary stays HtString!
+    //        - JSON `"my_key"   :` with `:` beyond V_end (in lookahead) highlights as HtProp!
+    let jBufB = bytesNew();
+    bytesPushStr(jBufB, "{\"prefix\": \""); // 12 bytes
+    // Pad up to byte 4095 with 'x' (4095 - 12 = 4083 'x's)
+    let px = cell 0;
+    while (@px < 4083) { bytesPushStr(jBufB, "x"); px <- @px + 1 };
+    // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
+    bytesPushStr(jBufB, "\\\"still_in_string_after_4k\", \"target_key\"   : 42}");
+    let jBuf = bufFromString(bytesToString(jBufB));
+    let jCache = lineHighlightCacheNew();
+    // Inspect [4097 .. 4120) -> MUST be HtString (proving FLAG_ESCAPE crossed 4096 boundary!)
+    let escToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4097, 4120);
+    let allStrAfter4k = cell true;
+    for (tk, _) in escToks { if (tk != HtString) { allStrAfter4k <- false } };
+    check(@allStrAfter4k, "escaped quote at 4095/4096 boundary stayed HtString");
+    check(hlCacheByteCheckpointCount(jCache) >= 2, "4KB byte checkpoint table populated");
+    // Inspect strictly "\"target_key\"" (ending BEFORE the spaces and `:`) -> lookahead MUST classify HtProp!
+    // 4095 + 2 (`\"`) + 24 (`still_in_string_after_4k`) + 3 (`", `) = 4124 .. 4136 (`"target_key"`)
+    let keyToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4124, 4136);
+    let sawProp = cell false;
+    for (tk, sl) in keyToks { if (tk == HtProp && strContains(sl, "target_key")) { sawProp <- true } };
+    check(@sawProp, "JSON key lookahead classified HtProp even when ':' lies past V_end");
+
+    // 5. Vectorized 10,000-cursor simultaneous edit + O(1) Undo + O(log K) viewport cursor clipping
+    let mcb = bytesNew();
+    let ci = cell 0;
+    while (@ci < 10000) {
+        bytesPushStr(mcb, "item=foo\n");
+        ci <- @ci + 1
+    };
+    let mcBuf = bufFromString(bytesToString(mcb));
+    let matched = bufSelectAllOccurrences(mcBuf, "foo", true);
+    check(matched == 10000 && bufSelectionCount(mcBuf) == 10000, "selected 10,000 cursors");
+    // Clip to lines 5000..5040 -> MUST return strictly 40 cursors in O(log K)
+    let vStart = bufLineStartByte(mcBuf, 5000);
+    let vEnd = bufLineStartByte(mcBuf, 5040) - 1;
+    let (cLo, cHi) = editorVisibleCursorRange(bufSelectionsVec(mcBuf), vStart, vEnd, bufLen(mcBuf));
+    check(cHi - cLo == 40, "viewport cursor clipping narrowed 10,000 cursors to 40");
+    // Simultaneous insert across all 10,000 cursors in ONE O(P + K) pass!
+    bufInsertText(mcBuf, "BAR!");
+    check(bufSelectionCount(mcBuf) == 10000, "still 10,000 cursors after insert");
+    check(bufGetLine(mcBuf, 0) == "item=BAR!", "line 0 updated");
+    check(bufGetLine(mcBuf, 9999) == "item=BAR!", "line 9999 updated");
+    // Single O(1) structural-sharing Undo restores all 10,000 occurrences!
+    check(bufUndo(mcBuf), "1-step O(1) undo of 10,000 cursors");
+    check(bufGetLine(mcBuf, 0) == "item=foo", "line 0 restored");
+    check(bufGetLine(mcBuf, 9999) == "item=foo", "line 9999 restored");
+
+    // 6. Verify SumTree kernel sanity directly
+    let (cpI, cpS) = checkpointBlockAlign4K(50001234);
+    check(cpI * 4096 == cpS && 50001234 - cpS < 4096, "4K checkpoint align");
+    let st = packLexerState(4, 5, 3);
+    check(lexerStateMode(st) == 4 && lexerStateFlags(st) == 5 && lexerStateDepth(st) == 3, "LexerState bitpack round-trip");
+    let (nc, nd) = advanceMultiCursorOffset(100, 103, 10, 5);
+    check(nc == 115 && nd == 12, "advanceMultiCursorOffset exact")
+}
+
 pub def main(): Void = {
     testPieceTableCore();
     testUndoRedo();
@@ -676,6 +854,7 @@ pub def main(): Void = {
     testVimModeGoldenCore();
     testCodeMinimapGeometry();
     testStructuredJsonYamlToml();
+    testWave2aSumTreeMmapCheckpointsMultiCursor();
     testLargeFilePerformance();
     testHeadlessUiSmoke();
     printLn("tamp tests: ALL PASS")

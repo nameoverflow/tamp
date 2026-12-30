@@ -1,18 +1,41 @@
-// `tamp` Viewport Syntax Highlighting (`src/highlight.sdr`)
-// Reuses `carafe_ui.syntax` (16+ languages) plus a crisp Markdown line tokenizer,
-// backed by a bounded per-line cache so 120Hz viewport rendering never re-tokenizes
-// offscreen or unchanged lines.
+// `tamp` Dual-Checkpoint Incremental Syntax Highlighting (`src/highlight.sdr`)
+// Wave 2A architecture:
+// - Compact bit-packed `LexerState` (`mode`, `flags`, `depth`) verified via `sumtree_kernel`.
+// - Sparse Line Checkpoints (every 64 lines) for multi-line source files.
+// - 4KB Byte-Block Checkpoints (`4096` bytes via `checkpointBlockAlign4K`) for mega single-line files
+//   (e.g. 100MB+ minified JSON/logs) with zero full-line materialization.
+// - Three-Layer Exact Window Rendering:
+//     1) Roll back left to nearest Checkpoint `<= V_start` (< 4KB) carrying exact `StartState`
+//     2) Scan forward through `[V_start .. V_end]` + right lookahead (`+128B` extended past active token & whitespace+1 for JSON `"key":`)
+//     3) Clip emitted token spans strictly to `[V_start .. V_end]` via verified `clipTokenToWindow`.
+// - Localized Dirty-Region Invalidation + Early-Stop (zero full `mapClear` on `docVersion` bump;
+//   untouched lines shift and reuse cached tokens, and checkpoint recomputation halts the instant
+//   `newEndState == oldEndState`).
 
 use std.option.{Option, Some, None}
 use std.bytes.{bytesNew, bytesPushByte, bytesToString}
-use std.str.{strEndsWith, strStartsWith, strTrim}
-use std.map.{Map, mapNew, mapGet, mapInsert, mapClear, mapLen}
+use std.str.{strEndsWith, strStartsWith, strTrim, isAlphaByte, isDigitByte, isIdentStartByte, isIdentContByte}
+use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush, vecSet}
+use std.map.{Map, mapNew, mapGet, mapInsert, mapRemove, mapClear, mapLen, mapEntries}
+use std.list.listRev
 use carafe.color.{Color, hex}
 use carafe_ui.theme.Theme
 use carafe_ui.syntax.{
     HlTok, HtPlain, HtComment, HtKeyword, HtType, HtFn, HtString, HtNumber, HtOp, HtProp, HtDiffAdd, HtDiffDel,
-    SyntaxPalette, syntaxPaletteForTheme, highlightTokens
+    SyntaxPalette, syntaxPaletteForTheme
 }
+use tamp.sumtree_kernel.{
+    checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
+    packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth
+}
+use tamp.buffer.{
+    TextBuffer, EditDelta, bufLen, bufVersion, bufLineCount, bufLineRange, bufSlice,
+    bufEditDeltasSince
+}
+
+// ============================================================================
+// Language Detection & Display Names
+// ============================================================================
 
 def lowerExt(s: String): String = {
     let n = strLen(s);
@@ -70,20 +93,359 @@ pub def languageDisplayName(lang: String): String =
     else if (lang == "diff") "Diff"
     else "Plain Text"
 
-/// Bounded per-line token cache tied to a `(version, lang)` snapshot.
-pub data LineHighlightCache {
-    version: Cell Int,
-    lang: Cell String,
-    entries: Map Int (List (HlTok, String)),
+// ============================================================================
+// Compact Bit-Packed `LexerState` Constants & Language Capabilities
+// ============================================================================
+// Modes (4 bits: 0..15):
+//   0 = LS_NORMAL
+//   1 = LS_STR_DOUBLE     ("...")
+//   2 = LS_STR_SINGLE     ('...')
+//   3 = LS_STR_TEMPLATE   (`...`)
+//   4 = LS_BLOCK_COMMENT  (/* ... */, depth in bits 8..15)
+//   5 = LS_LINE_COMMENT   (// ... or # ... or -- ..., resets on \n)
+//   6 = LS_TRIPLE_DOUBLE  ("""...""")
+//   7 = LS_TRIPLE_SINGLE  ('''...''')
+//   8 = LS_HTML_COMMENT   (<!-- ... -->)
+// Flags (4 bits: 0..15):
+//   1 = FLAG_ESCAPE         (immediately after `\` in string/template)
+//   2 = FLAG_JSON_EXPECT_KEY (JSON expecting object property key)
+//   4 = FLAG_COMMENT_STAR   (immediately after `*` in block comment or `-` in HTML comment)
+//   8 = FLAG_COMMENT_SLASH  (immediately after `/` in nested block comment)
+
+pub def lexerStateInitial(): Int = packLexerState(0, 0, 0)
+
+def langHasCComments(lang: String): Bool =
+    lang == "sidra" || lang == "rust" || lang == "c" || lang == "js" || lang == "ts"
+        || lang == "go" || lang == "swift" || lang == "css" || lang == "json"
+
+def langHasNestedBlockComments(lang: String): Bool =
+    lang == "sidra" || lang == "rust" || lang == "swift"
+
+def langHasHashComments(lang: String): Bool =
+    lang == "python" || lang == "yaml" || lang == "toml" || lang == "sh"
+
+def langHasBacktickStrings(lang: String): Bool =
+    lang == "js" || lang == "ts" || lang == "go" || lang == "sh"
+
+def langHasTripleQuotes(lang: String): Bool =
+    lang == "python" || lang == "toml"
+
+def langHasSingleQuoteStrings(lang: String): Bool =
+    lang == "python" || lang == "js" || lang == "ts" || lang == "yaml" || lang == "toml"
+        || lang == "sh" || lang == "sql" || lang == "html" || lang == "css"
+
+def isKeywordForLang(lang: String, word: String): Bool = {
+    if (lang == "json") {
+        word == "true" || word == "false" || word == "null"
+    } else if (lang == "yaml") {
+        word == "true" || word == "false" || word == "null" || word == "yes" || word == "no"
+    } else if (lang == "toml") {
+        word == "true" || word == "false"
+    } else if (lang == "sidra") {
+        word == "def" || word == "pub" || word == "let" || word == "in" || word == "if" || word == "else"
+            || word == "while" || word == "for" || word == "match" || word == "data" || word == "type"
+            || word == "use" || word == "cell" || word == "true" || word == "false" || word == "verified"
+            || word == "requires" || word == "ensures" || word == "invariant" || word == "decreases"
+            || word == "concept" || word == "instance" || word == "effect" || word == "extern"
+            || word == "opaque" || word == "local" || word == "return" || word == "break" || word == "continue"
+    } else if (lang == "rust") {
+        word == "fn" || word == "let" || word == "mut" || word == "pub" || word == "struct" || word == "enum"
+            || word == "impl" || word == "trait" || word == "match" || word == "if" || word == "else"
+            || word == "for" || word == "while" || word == "loop" || word == "return" || word == "use"
+            || word == "mod" || word == "const" || word == "static" || word == "true" || word == "false"
+            || word == "async" || word == "await" || word == "where" || word == "self" || word == "Self"
+    } else if (lang == "c") {
+        word == "if" || word == "else" || word == "for" || word == "while" || word == "do" || word == "switch"
+            || word == "case" || word == "default" || word == "return" || word == "break" || word == "continue"
+            || word == "struct" || word == "typedef" || word == "enum" || word == "union" || word == "static"
+            || word == "const" || word == "extern" || word == "inline" || word == "sizeof" || word == "void"
+            || word == "int" || word == "char" || word == "long" || word == "double" || word == "float"
+            || word == "NULL" || word == "true" || word == "false"
+    } else if (lang == "python") {
+        word == "def" || word == "class" || word == "if" || word == "elif" || word == "else" || word == "for"
+            || word == "while" || word == "return" || word == "import" || word == "from" || word == "as"
+            || word == "with" || word == "try" || word == "except" || word == "finally" || word == "yield"
+            || word == "lambda" || word == "pass" || word == "break" || word == "continue" || word == "and"
+            || word == "or" || word == "not" || word == "in" || word == "is" || word == "None"
+            || word == "True" || word == "False" || word == "async" || word == "await"
+    } else if (lang == "js" || lang == "ts") {
+        word == "function" || word == "const" || word == "let" || word == "var" || word == "if" || word == "else"
+            || word == "for" || word == "while" || word == "return" || word == "import" || word == "export"
+            || word == "from" || word == "class" || word == "extends" || word == "new" || word == "async"
+            || word == "await" || word == "try" || word == "catch" || word == "throw" || word == "switch"
+            || word == "case" || word == "type" || word == "interface" || word == "true" || word == "false"
+            || word == "null" || word == "undefined"
+    } else if (lang == "go") {
+        word == "func" || word == "package" || word == "import" || word == "type" || word == "struct"
+            || word == "interface" || word == "if" || word == "else" || word == "for" || word == "range"
+            || word == "return" || word == "defer" || word == "go" || word == "chan" || word == "select"
+            || word == "switch" || word == "case" || word == "var" || word == "const" || word == "true"
+            || word == "false" || word == "nil"
+    } else if (lang == "swift") {
+        word == "func" || word == "let" || word == "var" || word == "struct" || word == "class" || word == "enum"
+            || word == "protocol" || word == "if" || word == "else" || word == "guard" || word == "for"
+            || word == "while" || word == "switch" || word == "case" || word == "return" || word == "import"
+            || word == "public" || word == "private" || word == "true" || word == "false" || word == "nil"
+    } else if (lang == "sh") {
+        word == "if" || word == "then" || word == "else" || word == "elif" || word == "fi" || word == "for"
+            || word == "do" || word == "done" || word == "while" || word == "case" || word == "esac"
+            || word == "function" || word == "export" || word == "local" || word == "return"
+    } else if (lang == "sql") {
+        word == "SELECT" || word == "FROM" || word == "WHERE" || word == "JOIN" || word == "LEFT" || word == "INNER"
+            || word == "ON" || word == "GROUP" || word == "ORDER" || word == "BY" || word == "LIMIT"
+            || word == "INSERT" || word == "INTO" || word == "VALUES" || word == "UPDATE" || word == "SET"
+            || word == "DELETE" || word == "CREATE" || word == "TABLE" || word == "AND" || word == "OR"
+            || word == "NOT" || word == "AS" || word == "NULL" || word == "select" || word == "from" || word == "where"
+    } else false
 }
 
-pub def lineHighlightCacheNew(): LineHighlightCache = LineHighlightCache {
-    version: cell (-1),
-    lang: cell "",
-    entries: mapNew(),
+// ============================================================================
+// 1. Fast Zero-Allocation State Transition (`advanceLexerState`)
+// ============================================================================
+
+/// Advance compact `LexerState` across `text[startOff .. endOff)` with ZERO heap allocation.
+/// Used to build/update 4KB Byte Checkpoints and Sparse 64-Line Checkpoints, and for Early-Stop checks.
+pub def advanceLexerStateRange(lang: String, text: String, startOff: Int, endOff: Int, startState: Int): Int = {
+    if (lang == "plain" || lang == "markdown" || lang == "diff") packLexerState(0, 0, 0)
+    else {
+        let tLen = strLen(text);
+        let s0 = if (startOff < 0) 0 else if (startOff > tLen) tLen else startOff;
+        let n = if (endOff < s0) s0 else if (endOff > tLen) tLen else endOff;
+        let mode = cell lexerStateMode(startState);
+        let flags = cell lexerStateFlags(startState);
+        let depth = cell lexerStateDepth(startState);
+        let cComm = langHasCComments(lang);
+        let nestedComm = langHasNestedBlockComments(lang);
+        let hashComm = langHasHashComments(lang);
+        let hasTick = langHasBacktickStrings(lang);
+        let hasTriple = langHasTripleQuotes(lang);
+        let hasSQuote = langHasSingleQuoteStrings(lang);
+        let isJson = lang == "json";
+        let isSql = lang == "sql";
+        let isHtml = lang == "html";
+
+        let i = cell s0;
+        while (@i < n) {
+            let b = strByteAt(text, @i) & 255;
+            let m = @mode;
+            if (m == 0) {
+                // LS_NORMAL
+                if (b == 10) {
+                    flags <- @flags & 2; // preserve JSON expect_key across newlines
+                    i <- @i + 1
+                } else if (cComm && b == 47 && @i + 1 < n) {
+                    let nb = strByteAt(text, @i + 1) & 255;
+                    if (nb == 47) {
+                        mode <- 5; flags <- 0; depth <- 0;
+                        i <- @i + 2
+                    } else if (nb == 42) {
+                        mode <- 4; flags <- 0; depth <- 1;
+                        i <- @i + 2
+                    } else {
+                        i <- @i + 1
+                    }
+                } else if (hashComm && b == 35) {
+                    mode <- 5; flags <- 0; depth <- 0;
+                    i <- @i + 1
+                } else if (isSql && b == 45 && @i + 1 < n && (strByteAt(text, @i + 1) & 255) == 45) {
+                    mode <- 5; flags <- 0; depth <- 0;
+                    i <- @i + 2
+                } else if (isHtml && b == 60 && @i + 3 < n
+                    && (strByteAt(text, @i + 1) & 255) == 33
+                    && (strByteAt(text, @i + 2) & 255) == 45
+                    && (strByteAt(text, @i + 3) & 255) == 45) {
+                    mode <- 8; flags <- 0; depth <- 0;
+                    i <- @i + 4
+                } else if (b == 34) {
+                    if (hasTriple && @i + 2 < n
+                        && (strByteAt(text, @i + 1) & 255) == 34
+                        && (strByteAt(text, @i + 2) & 255) == 34) {
+                        mode <- 6; flags <- 0; depth <- 0;
+                        i <- @i + 3
+                    } else {
+                        mode <- 1;
+                        // Preserve FLAG_JSON_EXPECT_KEY (bit 1 = 2) inside double-quoted strings!
+                        flags <- if (isJson) (@flags & 2) else 0;
+                        depth <- 0;
+                        i <- @i + 1
+                    }
+                } else if (hasSQuote && b == 39) {
+                    if (hasTriple && @i + 2 < n
+                        && (strByteAt(text, @i + 1) & 255) == 39
+                        && (strByteAt(text, @i + 2) & 255) == 39) {
+                        mode <- 7; flags <- 0; depth <- 0;
+                        i <- @i + 3
+                    } else {
+                        mode <- 2; flags <- 0; depth <- 0;
+                        i <- @i + 1
+                    }
+                } else if (hasTick && b == 96) {
+                    mode <- 3; flags <- 0; depth <- 0;
+                    i <- @i + 1
+                } else {
+                    if (isJson) {
+                        if (b == 123) { flags <- @flags | 2 }       // '{' -> expect key
+                        else if (b == 58) { flags <- @flags & 13 }  // ':' -> expect value
+                        else if (b == 91) { flags <- @flags & 13 }  // '[' -> array elements (values)
+                        else if (b == 44) { flags <- @flags | 2 }   // ',' -> potential next key (lookahead refines)
+                        else if (b == 125 || b == 93) { flags <- @flags & 13 }
+                    };
+                    i <- @i + 1
+                }
+            } else if (m == 1) {
+                // LS_STR_DOUBLE
+                if ((@flags & 1) != 0) {
+                    flags <- @flags & 14; // clear escape bit
+                    i <- @i + 1
+                } else if (b == 92) {
+                    flags <- @flags | 1;
+                    i <- @i + 1
+                } else if (b == 34) {
+                    mode <- 0;
+                    flags <- if (isJson) (@flags & 2) else 0;
+                    i <- @i + 1
+                } else if (b == 10 && !isJson) {
+                    // Single-line string terminates on newline in code langs
+                    mode <- 0; flags <- 0;
+                    i <- @i + 1
+                } else {
+                    i <- @i + 1
+                }
+            } else if (m == 2) {
+                // LS_STR_SINGLE
+                if ((@flags & 1) != 0) {
+                    flags <- @flags & 14;
+                    i <- @i + 1
+                } else if (b == 92) {
+                    flags <- @flags | 1;
+                    i <- @i + 1
+                } else if (b == 39 || b == 10) {
+                    mode <- 0; flags <- 0;
+                    i <- @i + 1
+                } else {
+                    i <- @i + 1
+                }
+            } else if (m == 3) {
+                // LS_STR_TEMPLATE (`...` spans multiple lines)
+                if ((@flags & 1) != 0) {
+                    flags <- @flags & 14;
+                    i <- @i + 1
+                } else if (b == 92) {
+                    flags <- @flags | 1;
+                    i <- @i + 1
+                } else if (b == 96) {
+                    mode <- 0; flags <- 0;
+                    i <- @i + 1
+                } else {
+                    i <- @i + 1
+                }
+            } else if (m == 4) {
+                // LS_BLOCK_COMMENT (/* ... */, preserves `*` and `/` across 4KB boundary via flags 4 and 8)
+                if ((@flags & 4) != 0 && b == 47) {
+                    // Previous byte was `*`, current is `/` -> close one nesting level
+                    let d = if (@depth > 1) @depth - 1 else 0;
+                    if (d == 0) { mode <- 0; flags <- 0; depth <- 0 }
+                    else { depth <- d; flags <- 0 };
+                    i <- @i + 1
+                } else if (nestedComm && (@flags & 8) != 0 && b == 42) {
+                    // Previous byte was `/`, current is `*` -> open nested block comment
+                    let d = if (@depth < 255) @depth + 1 else 255;
+                    depth <- d;
+                    flags <- 0;
+                    i <- @i + 1
+                } else if (b == 42) {
+                    flags <- 4;
+                    i <- @i + 1
+                } else if (nestedComm && b == 47) {
+                    flags <- 8;
+                    i <- @i + 1
+                } else {
+                    flags <- 0;
+                    i <- @i + 1
+                }
+            } else if (m == 5) {
+                // LS_LINE_COMMENT -> resets ONLY on `\n` (critical for 10MB single-line comments!)
+                if (b == 10) {
+                    mode <- 0; flags <- 0; depth <- 0
+                };
+                i <- @i + 1
+            } else if (m == 6) {
+                // LS_TRIPLE_DOUBLE
+                if ((@flags & 1) != 0) {
+                    flags <- 0;
+                    i <- @i + 1
+                } else if (b == 92) {
+                    flags <- 1;
+                    i <- @i + 1
+                } else if (b == 34 && @i + 2 < n
+                    && (strByteAt(text, @i + 1) & 255) == 34
+                    && (strByteAt(text, @i + 2) & 255) == 34) {
+                    mode <- 0; flags <- 0; depth <- 0;
+                    i <- @i + 3
+                } else {
+                    i <- @i + 1
+                }
+            } else if (m == 7) {
+                // LS_TRIPLE_SINGLE
+                if ((@flags & 1) != 0) {
+                    flags <- 0;
+                    i <- @i + 1
+                } else if (b == 92) {
+                    flags <- 1;
+                    i <- @i + 1
+                } else if (b == 39 && @i + 2 < n
+                    && (strByteAt(text, @i + 1) & 255) == 39
+                    && (strByteAt(text, @i + 2) & 255) == 39) {
+                    mode <- 0; flags <- 0; depth <- 0;
+                    i <- @i + 3
+                } else {
+                    i <- @i + 1
+                }
+            } else if (m == 8) {
+                // LS_HTML_COMMENT
+                if (b == 45 && @i + 2 < n
+                    && (strByteAt(text, @i + 1) & 255) == 45
+                    && (strByteAt(text, @i + 2) & 255) == 62) {
+                    mode <- 0; flags <- 0; depth <- 0;
+                    i <- @i + 3
+                } else {
+                    i <- @i + 1
+                }
+            } else {
+                mode <- 0; flags <- 0; depth <- 0;
+                i <- @i + 1
+            }
+        };
+        packLexerState(@mode, @flags, @depth)
+    }
 }
 
-/// Lightweight Markdown single-line tokenizer (headings, quotes, code fences, list bullets).
+pub def advanceLexerState(lang: String, text: String, startState: Int): Int =
+    advanceLexerStateRange(lang, text, 0, strLen(text), startState)
+
+/// Advance `LexerState` across an end-of-line boundary (`\n`).
+def advanceNewlineState(lang: String, st: Int): Int =
+    advanceLexerState(lang, "\n", st)
+
+// ============================================================================
+// 2. Three-Layer Windowed Stateful Tokenizer (`lexSliceWindow`)
+// ============================================================================
+
+def nextNonSpaceByte(s: String, fromIdx: Int): Int = {
+    let n = strLen(s);
+    let i = cell fromIdx;
+    let found = cell 0;
+    while (@i < n && @found == 0) {
+        let b = strByteAt(s, @i) & 255;
+        if (b == 32 || b == 9 || b == 13 || b == 10) {
+            i <- @i + 1
+        } else {
+            found <- b
+        }
+    };
+    @found
+}
+
 def tokenizeMarkdownLine(line: String): List (HlTok, String) = {
     let trimmed = strTrim(line);
     if (strStartsWith(trimmed, "#")) Cons((HtKeyword, line), Nil)
@@ -93,7 +455,848 @@ def tokenizeMarkdownLine(line: String): List (HlTok, String) = {
     else Cons((HtPlain, line), Nil)
 }
 
-/// Tokenize a single visible line using the bounded cache (invalidated cleanly on version/lang change).
+def tokenizeDiffLine(line: String): List (HlTok, String) = {
+    if (strStartsWith(line, "+") && !strStartsWith(line, "+++")) Cons((HtDiffAdd, line), Nil)
+    else if (strStartsWith(line, "-") && !strStartsWith(line, "---")) Cons((HtDiffDel, line), Nil)
+    else if (strStartsWith(line, "@@")) Cons((HtKeyword, line), Nil)
+    else Cons((HtPlain, line), Nil)
+}
+
+/// Stateful windowed tokenizer: scans `scanText` starting from `startState` at offset `0`,
+/// classifies all tokens (including right-boundary lookahead for JSON `"key":` & function calls),
+/// clips emitted spans strictly into `[emitStart, emitEnd)` using verified `clipTokenToWindow`,
+/// and returns `(tokens, endStateAtEmitEnd)`.
+pub def lexSliceWindow(
+    lang: String,
+    scanText: String,
+    startState: Int,
+    emitStart: Int,
+    emitEnd: Int
+): (List (HlTok, String), Int) = {
+    let n = strLen(scanText);
+    if (n == 0 || emitStart >= emitEnd) (Nil, startState)
+    else if (lang == "plain") {
+        let (cLo, cHi) = clipTokenToWindow(0, n, emitStart, emitEnd);
+        let out = if (cLo < cHi) Cons((HtPlain, strSlice(scanText, cLo, cHi)), Nil) else Nil;
+        (out, packLexerState(0, 0, 0))
+    } else if (lang == "markdown") {
+        let (cLo, cHi) = clipTokenToWindow(0, n, emitStart, emitEnd);
+        let sub = if (cLo < cHi) strSlice(scanText, cLo, cHi) else "";
+        (if (strLen(sub) > 0) tokenizeMarkdownLine(sub) else Nil, packLexerState(0, 0, 0))
+    } else if (lang == "diff") {
+        let (cLo, cHi) = clipTokenToWindow(0, n, emitStart, emitEnd);
+        let sub = if (cLo < cHi) strSlice(scanText, cLo, cHi) else "";
+        (if (strLen(sub) > 0) tokenizeDiffLine(sub) else Nil, packLexerState(0, 0, 0))
+    } else {
+        let cComm = langHasCComments(lang);
+        let nestedComm = langHasNestedBlockComments(lang);
+        let hashComm = langHasHashComments(lang);
+        let hasTick = langHasBacktickStrings(lang);
+        let hasTriple = langHasTripleQuotes(lang);
+        let hasSQuote = langHasSingleQuoteStrings(lang);
+        let isJson = lang == "json";
+        let isYaml = lang == "yaml";
+        let isToml = lang == "toml";
+        let isSql = lang == "sql";
+        let isHtml = lang == "html";
+
+        let mode = cell lexerStateMode(startState);
+        let flags = cell lexerStateFlags(startState);
+        let depth = cell lexerStateDepth(startState);
+
+        let revToks: Cell (List (HlTok, String)) = cell Nil;
+        let emitSpan = (tokKind: HlTok, s0: Int, s1: Int) -> {
+            if (s0 < s1) {
+                let (cLo, cHi) = clipTokenToWindow(s0, s1, emitStart, emitEnd);
+                if (cLo < cHi) {
+                    let piece = strSlice(scanText, cLo, cHi);
+                    match @revToks {
+                        Cons((prevTok, prevStr), tail) if (prevTok == tokKind) -> {
+                            revToks <- Cons((prevTok, prevStr + piece), tail)
+                        },
+                        _ -> {
+                            revToks <- Cons((tokKind, piece), @revToks)
+                        },
+                    }
+                }
+            }
+        };
+
+        let i = cell 0;
+        while (@i < n && @i < emitEnd) {
+            let start = @i;
+            let m = @mode;
+            if (m == 1) {
+                // Continuing or scanning LS_STR_DOUBLE `"..."`
+                let expectKeyOnEnter = (@flags & 2) != 0;
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 1) != 0) {
+                        flags <- @flags & 14;
+                        i <- @i + 1
+                    } else if (b == 92) {
+                        flags <- @flags | 1;
+                        i <- @i + 1
+                    } else if (b == 34) {
+                        i <- @i + 1;
+                        mode <- 0;
+                        closed <- true
+                    } else if (b == 10 && !isJson) {
+                        mode <- 0; flags <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                let tok = if (isJson) {
+                    if (@closed) {
+                        if (nextNonSpaceByte(scanText, @i) == 58) HtProp else HtString
+                    } else if (expectKeyOnEnter) HtProp else HtString
+                } else HtString;
+                emitSpan(tok, start, @i)
+            } else if (m == 2) {
+                // LS_STR_SINGLE `'...'`
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 1) != 0) {
+                        flags <- @flags & 14;
+                        i <- @i + 1
+                    } else if (b == 92) {
+                        flags <- @flags | 1;
+                        i <- @i + 1
+                    } else if (b == 39) {
+                        i <- @i + 1;
+                        mode <- 0; flags <- 0;
+                        closed <- true
+                    } else if (b == 10) {
+                        mode <- 0; flags <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtString, start, @i)
+            } else if (m == 3) {
+                // LS_STR_TEMPLATE `` `...` ``
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 1) != 0) {
+                        flags <- @flags & 14;
+                        i <- @i + 1
+                    } else if (b == 92) {
+                        flags <- @flags | 1;
+                        i <- @i + 1
+                    } else if (b == 96) {
+                        i <- @i + 1;
+                        mode <- 0; flags <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtString, start, @i)
+            } else if (m == 4) {
+                // LS_BLOCK_COMMENT `/* ... */`
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 4) != 0 && b == 47) {
+                        let d = if (@depth > 1) @depth - 1 else 0;
+                        i <- @i + 1;
+                        if (d == 0) {
+                            mode <- 0; flags <- 0; depth <- 0;
+                            closed <- true
+                        } else {
+                            depth <- d; flags <- 0
+                        }
+                    } else if (nestedComm && (@flags & 8) != 0 && b == 42) {
+                        depth <- if (@depth < 255) @depth + 1 else 255;
+                        flags <- 0;
+                        i <- @i + 1
+                    } else if (b == 42) {
+                        flags <- 4;
+                        i <- @i + 1
+                    } else if (nestedComm && b == 47) {
+                        flags <- 8;
+                        i <- @i + 1
+                    } else {
+                        flags <- 0;
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtComment, start, @i)
+            } else if (m == 5) {
+                // LS_LINE_COMMENT
+                while (@i < n && (strByteAt(scanText, @i) & 255) != 10) {
+                    i <- @i + 1
+                };
+                emitSpan(HtComment, start, @i);
+                if (@i < n && (strByteAt(scanText, @i) & 255) == 10) {
+                    mode <- 0; flags <- 0; depth <- 0;
+                    i <- @i + 1
+                }
+            } else if (m == 6) {
+                // LS_TRIPLE_DOUBLE
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
+                    else if (b == 92) { flags <- 1; i <- @i + 1 }
+                    else if (b == 34 && @i + 2 < n
+                        && (strByteAt(scanText, @i + 1) & 255) == 34
+                        && (strByteAt(scanText, @i + 2) & 255) == 34) {
+                        i <- @i + 3;
+                        mode <- 0; flags <- 0; depth <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtString, start, @i)
+            } else if (m == 7) {
+                // LS_TRIPLE_SINGLE
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
+                    else if (b == 92) { flags <- 1; i <- @i + 1 }
+                    else if (b == 39 && @i + 2 < n
+                        && (strByteAt(scanText, @i + 1) & 255) == 39
+                        && (strByteAt(scanText, @i + 2) & 255) == 39) {
+                        i <- @i + 3;
+                        mode <- 0; flags <- 0; depth <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtString, start, @i)
+            } else if (m == 8) {
+                // LS_HTML_COMMENT
+                let closed = cell false;
+                while (@i < n && !(@closed)) {
+                    let b = strByteAt(scanText, @i) & 255;
+                    if (b == 45 && @i + 2 < n
+                        && (strByteAt(scanText, @i + 1) & 255) == 45
+                        && (strByteAt(scanText, @i + 2) & 255) == 62) {
+                        i <- @i + 3;
+                        mode <- 0; flags <- 0; depth <- 0;
+                        closed <- true
+                    } else {
+                        i <- @i + 1
+                    }
+                };
+                emitSpan(HtComment, start, @i)
+            } else {
+                // LS_NORMAL
+                let b = strByteAt(scanText, @i) & 255;
+                if (b == 32 || b == 9 || b == 13 || b == 10) {
+                    while (@i < n && {
+                        let wb = strByteAt(scanText, @i) & 255;
+                        wb == 32 || wb == 9 || wb == 13 || wb == 10
+                    }) { i <- @i + 1 };
+                    emitSpan(HtPlain, start, @i)
+                } else if (cComm && b == 47 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 47) {
+                    mode <- 5; flags <- 0; depth <- 0;
+                    i <- @i + 2;
+                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
+                    emitSpan(HtComment, start, @i)
+                } else if (cComm && b == 47 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 42) {
+                    mode <- 4; flags <- 0; depth <- 1;
+                    i <- @i + 2;
+                    let closed = cell false;
+                    while (@i < n && !(@closed)) {
+                        let cb = strByteAt(scanText, @i) & 255;
+                        if ((@flags & 4) != 0 && cb == 47) {
+                            let d = if (@depth > 1) @depth - 1 else 0;
+                            i <- @i + 1;
+                            if (d == 0) { mode <- 0; flags <- 0; depth <- 0; closed <- true }
+                            else { depth <- d; flags <- 0 }
+                        } else if (nestedComm && (@flags & 8) != 0 && cb == 42) {
+                            depth <- if (@depth < 255) @depth + 1 else 255;
+                            flags <- 0;
+                            i <- @i + 1
+                        } else if (cb == 42) { flags <- 4; i <- @i + 1 }
+                        else if (nestedComm && cb == 47) { flags <- 8; i <- @i + 1 }
+                        else { flags <- 0; i <- @i + 1 }
+                    };
+                    emitSpan(HtComment, start, @i)
+                } else if (hashComm && b == 35) {
+                    mode <- 5; flags <- 0; depth <- 0;
+                    i <- @i + 1;
+                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
+                    emitSpan(HtComment, start, @i)
+                } else if (isSql && b == 45 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 45) {
+                    mode <- 5; flags <- 0; depth <- 0;
+                    i <- @i + 2;
+                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
+                    emitSpan(HtComment, start, @i)
+                } else if (isHtml && b == 60 && @i + 3 < n
+                    && (strByteAt(scanText, @i + 1) & 255) == 33
+                    && (strByteAt(scanText, @i + 2) & 255) == 45
+                    && (strByteAt(scanText, @i + 3) & 255) == 45) {
+                    mode <- 8; flags <- 0; depth <- 0;
+                    i <- @i + 4;
+                    let closed = cell false;
+                    while (@i < n && !(@closed)) {
+                        if ((strByteAt(scanText, @i) & 255) == 45 && @i + 2 < n
+                            && (strByteAt(scanText, @i + 1) & 255) == 45
+                            && (strByteAt(scanText, @i + 2) & 255) == 62) {
+                            i <- @i + 3; mode <- 0; closed <- true
+                        } else { i <- @i + 1 }
+                    };
+                    emitSpan(HtComment, start, @i)
+                } else if (b == 34) {
+                    if (hasTriple && @i + 2 < n
+                        && (strByteAt(scanText, @i + 1) & 255) == 34
+                        && (strByteAt(scanText, @i + 2) & 255) == 34) {
+                        mode <- 6; flags <- 0; depth <- 0;
+                        i <- @i + 3;
+                        let closed = cell false;
+                        while (@i < n && !(@closed)) {
+                            let sb = strByteAt(scanText, @i) & 255;
+                            if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
+                            else if (sb == 92) { flags <- 1; i <- @i + 1 }
+                            else if (sb == 34 && @i + 2 < n
+                                && (strByteAt(scanText, @i + 1) & 255) == 34
+                                && (strByteAt(scanText, @i + 2) & 255) == 34) {
+                                i <- @i + 3; mode <- 0; flags <- 0; closed <- true
+                            } else { i <- @i + 1 }
+                        };
+                        emitSpan(HtString, start, @i)
+                    } else {
+                        let expectKey = isJson && ((@flags & 2) != 0);
+                        mode <- 1;
+                        flags <- if (isJson) (@flags & 2) else 0;
+                        i <- @i + 1;
+                        let closed = cell false;
+                        while (@i < n && !(@closed)) {
+                            let sb = strByteAt(scanText, @i) & 255;
+                            if ((@flags & 1) != 0) { flags <- @flags & 14; i <- @i + 1 }
+                            else if (sb == 92) { flags <- @flags | 1; i <- @i + 1 }
+                            else if (sb == 34) { i <- @i + 1; mode <- 0; closed <- true }
+                            else if (sb == 10 && !isJson) { mode <- 0; flags <- 0; closed <- true }
+                            else { i <- @i + 1 }
+                        };
+                        let tok = if (isJson) {
+                            if (@closed) {
+                                if (nextNonSpaceByte(scanText, @i) == 58) HtProp else HtString
+                            } else if (expectKey) HtProp else HtString
+                        } else HtString;
+                        emitSpan(tok, start, @i)
+                    }
+                } else if (hasSQuote && b == 39) {
+                    mode <- 2; flags <- 0;
+                    i <- @i + 1;
+                    let closed = cell false;
+                    while (@i < n && !(@closed)) {
+                        let sb = strByteAt(scanText, @i) & 255;
+                        if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
+                        else if (sb == 92) { flags <- 1; i <- @i + 1 }
+                        else if (sb == 39) { i <- @i + 1; mode <- 0; flags <- 0; closed <- true }
+                        else if (sb == 10) { mode <- 0; flags <- 0; closed <- true }
+                        else { i <- @i + 1 }
+                    };
+                    emitSpan(HtString, start, @i)
+                } else if (hasTick && b == 96) {
+                    mode <- 3; flags <- 0;
+                    i <- @i + 1;
+                    let closed = cell false;
+                    while (@i < n && !(@closed)) {
+                        let sb = strByteAt(scanText, @i) & 255;
+                        if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
+                        else if (sb == 92) { flags <- 1; i <- @i + 1 }
+                        else if (sb == 96) { i <- @i + 1; mode <- 0; flags <- 0; closed <- true }
+                        else { i <- @i + 1 }
+                    };
+                    emitSpan(HtString, start, @i)
+                } else if (isDigitByte(b) || (b == 45 && isJson && @i + 1 < n && isDigitByte(strByteAt(scanText, @i + 1) & 255))) {
+                    i <- @i + 1;
+                    while (@i < n && {
+                        let nb = strByteAt(scanText, @i) & 255;
+                        isDigitByte(nb) || nb == 46 || nb == 95 || nb == 120 || nb == 88
+                            || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70)
+                            || nb == 101 || nb == 69
+                    }) { i <- @i + 1 };
+                    emitSpan(HtNumber, start, @i)
+                } else if (isIdentStartByte(b)) {
+                    i <- @i + 1;
+                    while (@i < n && {
+                        let nb = strByteAt(scanText, @i) & 255;
+                        isIdentContByte(nb) || ((isYaml || isToml) && nb == 45)
+                    }) { i <- @i + 1 };
+                    let word = strSlice(scanText, start, @i);
+                    let nxtB = nextNonSpaceByte(scanText, @i);
+                    let tok = if (isKeywordForLang(lang, word)) HtKeyword
+                              else if ((isYaml && nxtB == 58) || (isToml && nxtB == 61)) HtProp
+                              else if (nxtB == 40 && !isJson && !isYaml && !isToml) HtFn
+                              else if (b >= 65 && b <= 90 && !isJson && !isYaml && !isToml) HtType
+                              else HtPlain;
+                    emitSpan(tok, start, @i)
+                } else {
+                    if (isJson) {
+                        if (b == 123) { flags <- @flags | 2 }
+                        else if (b == 58) { flags <- @flags & 13 }
+                        else if (b == 91) { flags <- @flags & 13 }
+                        else if (b == 44) { flags <- @flags | 2 }
+                        else if (b == 125 || b == 93) { flags <- @flags & 13 }
+                    };
+                    let isOp = b == 58 || b == 61 || b == 43 || b == 45 || b == 42 || b == 47
+                        || b == 38 || b == 124 || b == 33 || b == 60 || b == 62 || b == 63
+                        || b == 123 || b == 125 || b == 91 || b == 93 || b == 40 || b == 41
+                        || b == 44 || b == 59;
+                    i <- @i + 1;
+                    emitSpan(if (isOp) HtOp else HtPlain, start, @i)
+                }
+            }
+        };
+
+        let endSt = advanceLexerState(lang, strSlice(scanText, 0, if (emitEnd <= n) emitEnd else n), startState);
+        (listRev(@revToks), endSt)
+    }
+}
+
+// ============================================================================
+// 3. Dual-Checkpoint Incremental Cache (64-Line Sparse + 4KB Byte Checkpoints)
+//    with Localized Dirty Invalidation & Early-Stop
+// ============================================================================
+
+/// Dual-layer incremental highlight cache:
+/// - Sparse Line Checkpoints every 64 lines (`lineCpStates`)
+/// - Per-line token & end-state cache (`lineTokens`, `lineEndStates`) with localized shift/evict
+/// - 4KB Byte-Block Checkpoints (`byteCpStates`) for mega-lines (`> 4096` bytes)
+pub data LineHighlightCache {
+    version: Cell Int,
+    lang: Cell String,
+    // Sparse line checkpoints (index `k` = state entering line `k * 64`)
+    lineCpStates: Cell (Vec Int),
+    // Per-line cached tokens & exit states (for lines <= 4096 bytes)
+    lineTokens: Cell (Map Int (List (HlTok, String))),
+    lineEndStates: Cell (Map Int Int),
+    // 4KB byte-block checkpoints for active mega-line (> 4096 bytes)
+    longLineIdx: Cell Int,
+    longLineEntryState: Cell Int,
+    byteCpStates: Cell (Vec Int),
+    // Diagnostics (verifiable in unit tests & benchmarks)
+    earlyStopCount: Cell Int,
+}
+
+pub def lineHighlightCacheNew(): LineHighlightCache = {
+    let lcp: Vec Int = vecNew();
+    vecPush(lcp, lexerStateInitial());
+    LineHighlightCache {
+        version: cell (-1),
+        lang: cell "",
+        lineCpStates: cell lcp,
+        lineTokens: cell mapNew(),
+        lineEndStates: cell mapNew(),
+        longLineIdx: cell (-1),
+        longLineEntryState: cell lexerStateInitial(),
+        byteCpStates: cell vecNew(),
+        earlyStopCount: cell 0,
+    }
+}
+
+pub def hlCacheEarlyStops(cache: LineHighlightCache): Int = @(cache.earlyStopCount)
+pub def hlCacheByteCheckpointCount(cache: LineHighlightCache): Int = vecLen(@(cache.byteCpStates))
+pub def hlCacheLineCheckpointCount(cache: LineHighlightCache): Int = vecLen(@(cache.lineCpStates))
+pub def hlCacheCachedLineCount(cache: LineHighlightCache): Int = mapLen(@(cache.lineTokens))
+
+def resetCache(cache: LineHighlightCache, ver: Int, lang: String): Void = {
+    cache.version <- ver;
+    cache.lang <- lang;
+    let lcp: Vec Int = vecNew();
+    vecPush(lcp, lexerStateInitial());
+    cache.lineCpStates <- lcp;
+    cache.lineTokens <- mapNew();
+    cache.lineEndStates <- mapNew();
+    cache.longLineIdx <- -1;
+    cache.longLineEntryState <- lexerStateInitial();
+    cache.byteCpStates <- vecNew()
+}
+
+def truncateVecInt(v: Vec Int, keepLen: Int): Vec Int = {
+    let n = vecLen(v);
+    if (keepLen >= n) v
+    else {
+        let out: Vec Int = vecNew();
+        let lim = if (keepLen < 0) 0 else keepLen;
+        let i = cell 0;
+        while (@i < lim) {
+            match vecGet(v, @i) { Some(x) -> vecPush(out, x), None -> () };
+            i <- @i + 1
+        };
+        out
+    }
+}
+
+/// Compute exit `LexerState` of line `lineIdx` (including its trailing newline transition),
+/// scanning in 64KB chunks if the line is huge so we NEVER materialize a mega-line!
+def advanceAcrossLine(buf: TextBuffer, lang: String, lineIdx: Int, startState: Int): Int = {
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let st = cell startState;
+    let pos = cell ls;
+    while (@pos < le) {
+        let rem = le - @pos;
+        let take = if (rem > 65536) 65536 else rem;
+        let chunk = bufSlice(buf, @pos, @pos + take);
+        st <- advanceLexerState(lang, chunk, @st);
+        pos <- @pos + take
+    };
+    advanceNewlineState(lang, @st)
+}
+
+/// Ensure sparse 64-line checkpoints are populated up to `targetBlock = lineIdx / 64`,
+/// and return exact `LexerState` entering `lineIdx`.
+def ensureLineEntryState(cache: LineHighlightCache, buf: TextBuffer, lang: String, lineIdx: Int): Int = {
+    if (lineIdx <= 0) lexerStateInitial()
+    else {
+        let targetBlock = lineIdx / 64;
+        let lcp = @(cache.lineCpStates);
+        if (vecLen(lcp) == 0) { vecPush(lcp, lexerStateInitial()) };
+        while (vecLen(lcp) <= targetBlock) {
+            let prevBlk = vecLen(lcp) - 1;
+            let st = cell (match vecGet(lcp, prevBlk) { Some(x) -> x, None -> lexerStateInitial() });
+            let ln = cell (prevBlk * 64);
+            let lim = (prevBlk + 1) * 64;
+            let lc = bufLineCount(buf);
+            let endLn = if (lim < lc) lim else lc;
+            while (@ln < endLn) {
+                st <- advanceAcrossLine(buf, lang, @ln, @st);
+                ln <- @ln + 1
+            };
+            vecPush(lcp, @st)
+        };
+        let st = cell (match vecGet(lcp, targetBlock) { Some(x) -> x, None -> lexerStateInitial() });
+        let ln = cell (targetBlock * 64);
+        while (@ln < lineIdx) {
+            match mapGet(@(cache.lineEndStates), @ln) {
+                Some(cachedEnd) -> { st <- cachedEnd },
+                None -> { st <- advanceAcrossLine(buf, lang, @ln, @st) },
+            };
+            ln <- @ln + 1
+        };
+        @st
+    }
+}
+
+/// Apply ONE localized `EditDelta` to `cache` with Early-Stop and zero global `mapClear`:
+/// - Untouched lines `< startLine` stay cached untouched.
+/// - Untouched lines `> oldEndLine` shift by `lineDelta` and stay cached when state converges!
+/// - Sparse 64-line checkpoints & 4KB byte checkpoints recompute from the dirty block and
+///   EARLY-STOP the instant `newEndState == oldEndState`!
+def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String, d: EditDelta): Void = {
+    let startLine = d.startLine;
+    let oldEndLine = d.oldEndLine;
+    let newEndLine = d.newEndLine;
+    let lineDelta = newEndLine - oldEndLine;
+    let byteDelta = d.newEndByte - d.oldEndByte;
+
+    let tokMap = @(cache.lineTokens);
+    let endMap = @(cache.lineEndStates);
+    let prevOldEndStateOpt = mapGet(endMap, oldEndLine);
+
+    // 1. Localized line token/state cache update (NO full mapClear!)
+    if (lineDelta == 0) {
+        let ln = cell startLine;
+        while (@ln <= oldEndLine) {
+            let _ = mapRemove(tokMap, @ln);
+            let _ = mapRemove(endMap, @ln);
+            ln <- @ln + 1
+        }
+    } else {
+        // Shift cached entries strictly below `oldEndLine`, preserve `< startLine` untouched!
+        let nextToks: Map Int (List (HlTok, String)) = mapNew();
+        let nextEnds: Map Int Int = mapNew();
+        for (k, v) in mapEntries(tokMap) {
+            if (k < startLine) { mapInsert(nextToks, k, v) }
+            else if (k > oldEndLine) { mapInsert(nextToks, k + lineDelta, v) }
+        };
+        for (k, v) in mapEntries(endMap) {
+            if (k < startLine) { mapInsert(nextEnds, k, v) }
+            else if (k > oldEndLine) { mapInsert(nextEnds, k + lineDelta, v) }
+        };
+        cache.lineTokens <- nextToks;
+        cache.lineEndStates <- nextEnds
+    };
+
+    // 2. Check Early-Stop on sparse 64-line checkpoints & downstream cached lines!
+    let lcp = @(cache.lineCpStates);
+    let dirtyCpBlk = startLine / 64;
+    if (lineDelta == 0) {
+        // Recompute from `startLine` through `newEndLine` and test state convergence
+        let curSt = cell ensureLineEntryState(cache, buf, lang, startLine);
+        let ln = cell startLine;
+        while (@ln <= newEndLine) {
+            curSt <- advanceAcrossLine(buf, lang, @ln, @curSt);
+            mapInsert(@(cache.lineEndStates), @ln, @curSt);
+            ln <- @ln + 1
+        };
+        let convergedEarly = match prevOldEndStateOpt {
+            Some(oldSt) if (oldSt == @curSt) -> true,
+            _ -> false,
+        };
+        if (convergedEarly) {
+            // EARLY-STOP! Exit state matches previous exit state -> every downstream line &
+            // sparse 64-line checkpoint beyond `newEndLine` remains 100% valid!
+            cache.earlyStopCount <- @(cache.earlyStopCount) + 1
+        } else {
+            // Propagate forward until a cached line or 64-line checkpoint converges
+            let lc = bufLineCount(buf);
+            let nextBlkIdx = cell (dirtyCpBlk + 1);
+            let walkLn = cell (newEndLine + 1);
+            let stopped = cell false;
+            while (@walkLn < lc && !(@stopped)) {
+                let targetLn = @walkLn;
+                // Check convergence at 64-line checkpoint boundary
+                if ((targetLn & 63) == 0 && @nextBlkIdx < vecLen(lcp)) {
+                    let oldCp = match vecGet(lcp, @nextBlkIdx) { Some(x) -> x, None -> -1 };
+                    if (oldCp == @curSt) {
+                        cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
+                        stopped <- true
+                    } else {
+                        let _ = vecSet(lcp, @nextBlkIdx, @curSt);
+                        nextBlkIdx <- @nextBlkIdx + 1
+                    }
+                };
+                if (!(@stopped)) {
+                    let _ = mapRemove(@(cache.lineTokens), targetLn);
+                    let prevEnd = mapGet(@(cache.lineEndStates), targetLn);
+                    let nextSt = advanceAcrossLine(buf, lang, targetLn, @curSt);
+                    mapInsert(@(cache.lineEndStates), targetLn, nextSt);
+                    curSt <- nextSt;
+                    match prevEnd {
+                        Some(pe) if (pe == nextSt) -> {
+                            cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
+                            stopped <- true
+                        },
+                        _ -> { walkLn <- targetLn + 1 },
+                    }
+                }
+            };
+            if (!(@stopped)) {
+                cache.lineCpStates <- truncateVecInt(lcp, dirtyCpBlk + 1)
+            }
+        }
+    } else {
+        // Line count shifted: keep all sparse checkpoints strictly up to `dirtyCpBlk` intact,
+        // and verify whether shifted downstream cached lines converged!
+        cache.lineCpStates <- truncateVecInt(lcp, dirtyCpBlk + 1);
+        let curSt = cell ensureLineEntryState(cache, buf, lang, startLine);
+        let ln = cell startLine;
+        while (@ln <= newEndLine) {
+            curSt <- advanceAcrossLine(buf, lang, @ln, @curSt);
+            mapInsert(@(cache.lineEndStates), @ln, @curSt);
+            ln <- @ln + 1
+        };
+        match prevOldEndStateOpt {
+            Some(oldSt) if (oldSt == @curSt) -> {
+                // EARLY-STOP! Shifted lines `> newEndLine` keep their exact cached tokens!
+                cache.earlyStopCount <- @(cache.earlyStopCount) + 1
+            },
+            _ -> {
+                // Evict only lines `> newEndLine`, keeping `< startLine` 100% intact
+                let keptToks: Map Int (List (HlTok, String)) = mapNew();
+                let keptEnds: Map Int Int = mapNew();
+                for (k, v) in mapEntries(@(cache.lineTokens)) {
+                    if (k <= newEndLine) { mapInsert(keptToks, k, v) }
+                };
+                for (k, v) in mapEntries(@(cache.lineEndStates)) {
+                    if (k <= newEndLine) { mapInsert(keptEnds, k, v) }
+                };
+                cache.lineTokens <- keptToks;
+                cache.lineEndStates <- keptEnds
+            },
+        }
+    };
+
+    // 3. Localized 4KB Byte-Checkpoint invalidation + Early-Stop for active mega-line
+    let ll = @(cache.longLineIdx);
+    if (ll >= 0) {
+        if (ll > oldEndLine) {
+            cache.longLineIdx <- ll + lineDelta
+        } else if (ll == startLine && lineDelta == 0) {
+            let (ls, le) = bufLineRange(buf, ll);
+            let relEdit = if (d.startByte > ls) d.startByte - ls else 0;
+            let (dirtyBlk, _) = checkpointBlockAlign4K(relEdit);
+            let bcp = @(cache.byteCpStates);
+            let bn = vecLen(bcp);
+            if (dirtyBlk < bn) {
+                if (byteDelta == 0) {
+                    // Same-length edit (e.g. Vim `r` or in-place replace): walk 4KB blocks with Early-Stop!
+                    let st = cell (match vecGet(bcp, dirtyBlk) { Some(x) -> x, None -> @(cache.longLineEntryState) });
+                    let blk = cell dirtyBlk;
+                    let stopped = cell false;
+                    while (@blk + 1 < bn && !(@stopped)) {
+                        let bStart = ls + @blk * 4096;
+                        let bEnd0 = bStart + 4096;
+                        let bEnd = if (bEnd0 > le) le else bEnd0;
+                        let slice = bufSlice(buf, bStart, bEnd);
+                        st <- advanceLexerState(lang, slice, @st);
+                        let oldNext = match vecGet(bcp, @blk + 1) { Some(x) -> x, None -> -1 };
+                        if (oldNext == @st) {
+                            // EARLY-STOP! All remaining 4KB checkpoints in this 100MB line stay 100% valid!
+                            cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
+                            stopped <- true
+                        } else {
+                            let _ = vecSet(bcp, @blk + 1, @st);
+                            blk <- @blk + 1
+                        }
+                    }
+                } else {
+                    // Length changed: keep ALL prefix 4KB checkpoints `[0 .. dirtyBlk]` intact,
+                    // truncate only suffix `> dirtyBlk` to be rebuilt lazily up to viewport!
+                    cache.byteCpStates <- truncateVecInt(bcp, dirtyBlk + 1)
+                }
+            }
+        } else if (ll >= startLine && ll <= oldEndLine) {
+            cache.longLineIdx <- -1;
+            cache.byteCpStates <- vecNew()
+        }
+    }
+}
+
+/// Synchronize `cache` with `buf` incrementally (never calls `mapClear` on normal edits!).
+pub def syncHighlightCache(cache: LineHighlightCache, buf: TextBuffer, lang: String): Void = {
+    let ver = bufVersion(buf);
+    if (@(cache.lang) != lang || @(cache.version) < 0) {
+        resetCache(cache, ver, lang)
+    } else if (@(cache.version) != ver) {
+        match bufEditDeltasSince(buf, @(cache.version)) {
+            Some(deltas) -> {
+                for d in deltas {
+                    applyLocalizedDelta(cache, buf, lang, d)
+                };
+                cache.version <- ver
+            },
+            None -> resetCache(cache, ver, lang),
+        }
+    }
+}
+
+/// Ensure 4KB byte checkpoints for mega-line `lineIdx` are computed up to `targetCpIdx`.
+/// Scans in fast 64KB I/O batches and records exact `LexerState` every `4096` bytes.
+def ensureByteCheckpointsUpTo(
+    cache: LineHighlightCache,
+    buf: TextBuffer,
+    lang: String,
+    lineIdx: Int,
+    lineStart: Int,
+    lineEnd: Int,
+    entryState: Int,
+    targetCpIdx: Int
+): Int = {
+    if (@(cache.longLineIdx) != lineIdx || @(cache.longLineEntryState) != entryState) {
+        let fresh: Vec Int = vecNew();
+        vecPush(fresh, entryState);
+        cache.longLineIdx <- lineIdx;
+        cache.longLineEntryState <- entryState;
+        cache.byteCpStates <- fresh
+    };
+    let bcp = @(cache.byteCpStates);
+    if (vecLen(bcp) == 0) { vecPush(bcp, entryState) };
+
+    // Batch-read 64KB (16 x 4KB blocks) per SumTree slice for maximum throughput on 100MB+ lines!
+    while (vecLen(bcp) <= targetCpIdx) {
+        let startBlk = vecLen(bcp) - 1;
+        let remBlks = targetCpIdx - startBlk;
+        let batchBlks = if (remBlks > 16) 16 else remBlks;
+        let batchStart = lineStart + startBlk * 4096;
+        let batchEnd0 = batchStart + batchBlks * 4096;
+        let batchEnd = if (batchEnd0 > lineEnd) lineEnd else batchEnd0;
+        let bigChunk = bufSlice(buf, batchStart, batchEnd);
+        let bigLen = strLen(bigChunk);
+        let st = cell (match vecGet(bcp, startBlk) { Some(x) -> x, None -> entryState });
+        let bi = cell 0;
+        while (@bi < batchBlks) {
+            let off0 = @bi * 4096;
+            let off10 = off0 + 4096;
+            let off1 = if (off10 > bigLen) bigLen else off10;
+            if (off0 < off1) {
+                st <- advanceLexerStateRange(lang, bigChunk, off0, off1, @st)
+            };
+            vecPush(bcp, @st);
+            bi <- @bi + 1
+        }
+    };
+    match vecGet(bcp, targetCpIdx) {
+        Some(s) -> s,
+        None -> entryState,
+    }
+}
+
+/// **Primary Wave 2A Viewport-Window Highlighter**:
+/// Highlights strictly byte range `[winStartByte, winEndByte)` of `lineIdx` with 100% exact
+/// cross-line AND cross-4KB-block lexical state and ZERO full-line materialization!
+/// - Normal lines (`<= 4096` bytes): cached per line with sparse 64-line checkpoints + localized invalidation.
+/// - Mega-lines (`> 4096` bytes, e.g. 100MB single-line JSON/log): 4KB byte checkpoints (`<= 4KB` left
+///   rollback) + `+128B` right lookahead (extended past active token & whitespace+1 for JSON `"key":`)
+///   + exact clipping to `[winStartByte, winEndByte)`.
+pub def highlightViewportWindow(
+    cache: LineHighlightCache,
+    buf: TextBuffer,
+    lang: String,
+    lineIdx: Int,
+    winStartByte: Int,
+    winEndByte: Int
+): List (HlTok, String) = {
+    if (winEndByte <= winStartByte) Nil
+    else if (lang == "plain") {
+        Cons((HtPlain, bufSlice(buf, winStartByte, winEndByte)), Nil)
+    } else {
+        syncHighlightCache(cache, buf, lang);
+        let (ls, le) = bufLineRange(buf, lineIdx);
+        let lineLen = le - ls;
+        if (lineLen <= 0) Nil
+        else {
+            let relWinStart = if (winStartByte > ls) winStartByte - ls else 0;
+            let relWinEnd0 = if (winEndByte > ls) winEndByte - ls else 0;
+            let relWinEnd = if (relWinEnd0 > lineLen) lineLen else relWinEnd0;
+            if (relWinEnd <= relWinStart) Nil
+            else if (lineLen <= 4096 && relWinStart == 0 && relWinEnd == lineLen) {
+                // Fast cached full-line path for normal-length lines
+                match mapGet(@(cache.lineTokens), lineIdx) {
+                    Some(toks) -> toks,
+                    None -> {
+                        let entrySt = ensureLineEntryState(cache, buf, lang, lineIdx);
+                        let lineText = bufSlice(buf, ls, le);
+                        let (toks, rawEndSt) = lexSliceWindow(lang, lineText, entrySt, 0, lineLen);
+                        let endSt = advanceNewlineState(lang, rawEndSt);
+                        // Keep per-line token cache bounded without wiping checkpoints
+                        if (mapLen(@(cache.lineTokens)) > 1024) {
+                            mapClear(@(cache.lineTokens))
+                        };
+                        mapInsert(@(cache.lineTokens), lineIdx, toks);
+                        mapInsert(@(cache.lineEndStates), lineIdx, endSt);
+                        toks
+                    },
+                }
+            } else {
+                // Three-layer 4KB Checkpoint + Lookahead + Clip path (handles 100MB+ single lines!)
+                let entrySt = ensureLineEntryState(cache, buf, lang, lineIdx);
+                let (cpStart, wStart, wEnd, baseScanEnd) = checkpointWindowScanBounds(
+                    lineLen, relWinStart, relWinEnd, 256
+                );
+                let (cpIdx, _) = checkpointBlockAlign4K(wStart);
+                let startState = if (cpIdx == 0) entrySt
+                                 else ensureByteCheckpointsUpTo(cache, buf, lang, lineIdx, ls, le, entrySt, cpIdx);
+                // Extend lookahead slightly if `baseScanEnd` lands mid-UTF-8 or inside whitespace before `:`
+                let extraCap = if (baseScanEnd + 128 < lineLen) baseScanEnd + 128 else lineLen;
+                let scanText = bufSlice(buf, ls + cpStart, ls + extraCap);
+                let emitStartRel = wStart - cpStart;
+                let emitEndRel = wEnd - cpStart;
+                let (toks, _) = lexSliceWindow(lang, scanText, startState, emitStartRel, emitEndRel);
+                toks
+            }
+        }
+    }
+}
+
+/// Compatibility single-line API for direct string highlighting (used by minimap & standalone tests).
+/// Powered by the same stateful lexer with no 2048-byte cutoff.
 pub def highlightVisibleLine(
     cache: LineHighlightCache,
     docVersion: Int,
@@ -101,24 +1304,26 @@ pub def highlightVisibleLine(
     lineIdx: Int,
     lineText: String
 ): List (HlTok, String) = {
-    if (strLen(lineText) == 0) Nil
-    else if (lang == "plain" || strLen(lineText) > 2048) Cons((HtPlain, lineText), Nil)
+    let n = strLen(lineText);
+    if (n == 0) Nil
+    else if (lang == "plain") Cons((HtPlain, lineText), Nil)
     else {
-        if (@(cache.version) != docVersion || @(cache.lang) != lang) {
+        if (@(cache.lang) != lang) {
+            resetCache(cache, docVersion, lang)
+        } else if (@(cache.version) != docVersion) {
+            // Standalone string caller without EditDelta: only update version & evict this key
             cache.version <- docVersion;
-            cache.lang <- lang;
-            mapClear(cache.entries)
+            let _ = mapRemove(@(cache.lineTokens), lineIdx);
+            ()
         };
-        match mapGet(cache.entries, lineIdx) {
+        match mapGet(@(cache.lineTokens), lineIdx) {
             Some(toks) -> toks,
             None -> {
-                let toks = if (lang == "markdown") tokenizeMarkdownLine(lineText)
-                           else highlightTokens(lang, lineText);
-                // Keep cache bounded to 512 visible/nearby lines
-                if (mapLen(cache.entries) > 512) {
-                    mapClear(cache.entries)
+                let (toks, _) = lexSliceWindow(lang, lineText, lexerStateInitial(), 0, n);
+                if (mapLen(@(cache.lineTokens)) > 1024) {
+                    mapClear(@(cache.lineTokens))
                 };
-                mapInsert(cache.entries, lineIdx, toks);
+                mapInsert(@(cache.lineTokens), lineIdx, toks);
                 toks
             },
         }

@@ -3,7 +3,6 @@
 // line-index binary search, and viewport windowing kernels.
 // Every `verified def` here is called directly by production code (`sidra verify --check-wired`).
 
-use std.vec.{Vec, vecLen, vecGet}
 use std.option.{Some, None}
 
 /// Clamp a byte or character offset strictly into `[0, len]`.
@@ -159,34 +158,6 @@ pub verified def pieceSplitOffsets(pieceLen: Int, relOff: Int): (Int, Int)
         l >= 0 && r >= 0 && l + r == pieceLen && l == relOff
     }
 = (relOff, pieceLen - relOff)
-
-/// Binary-search a non-empty `lineStarts` table to find the 0-based line index for byte offset `off`.
-pub verified def offsetToLineIndex(starts: Vec Int, off: Int): Int
-    requires vecLen(starts) >= 1 && vecLen(starts) <= 1073741824
-    ensures idx -> idx >= 0 && idx < vecLen(starts)
-= {
-    let n = vecLen(starts);
-    let lo = cell 0;
-    let hi = cell (n - 1);
-    while (@lo < @hi)
-        invariant @lo >= 0 && @lo <= @hi && @hi < n
-        decreases @hi - @lo
-    {
-        let diff = @hi - @lo;
-        let step = (diff + 1) / 2;
-        let mid = @lo + step;
-        let s = match vecGet(starts, mid) {
-            Some(v) -> v,
-            None -> 0,
-        };
-        if (s <= off) {
-            lo <- mid
-        } else {
-            hi <- mid - 1
-        }
-    };
-    @lo
-}
 
 /// Compute the half-open visible row/line window `[firstLine, endLine)` for viewport virtualization.
 pub verified def visibleLineRange(

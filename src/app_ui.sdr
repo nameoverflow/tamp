@@ -37,7 +37,7 @@ use carafe_ui.command_palette.{
     CommandItem, commandItem, cmdGroup, cmdShortcut, cmdIcon,
     commandPalette, palettePlaceholder, paletteWidth
 }
-use tamp.buffer.bufText
+use tamp.buffer.{bufText, bufLen}
 use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, formatLabel}
 use tamp.highlight.languageDisplayName
 use tamp.editor_view.editorCanvasView
@@ -644,7 +644,7 @@ pub def tampAppView(
             () -> tab.structured,
             () -> get(tab.structuredFmt),
             () -> get(tab.docVersion),
-            () -> bufText(tab.buf),
+            () -> if (bufLen(tab.buf) <= 16777216) bufText(tab.buf) else "{\"_note\": \"File exceeds 16MB structured-view cap; use Source mode.\"}",
             ln -> appJumpToLine(app, ln, true),
             msg -> appNotify(app, msg)
         );

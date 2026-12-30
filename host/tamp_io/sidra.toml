@@ -1,0 +1,25 @@
+name = "tamp_io"
+version = "0.1.0"
+src_dir = "src"
+
+[lints]
+effect-l3 = "deny"
+effect-accidental-l3 = "deny"
+
+[target.native]
+owns_main = false
+
+[[target.native.when]]
+os = "macos"
+c_sources = ["tamp_io.c"]
+c_flags = ["-O2", "-mmacosx-version-min=14.0"]
+
+[[target.native.when]]
+os = "linux"
+c_sources = ["tamp_io.c"]
+c_flags = ["-O2"]
+
+[[target.native.when]]
+os = "windows"
+c_sources = ["tamp_io.c"]
+c_flags = ["-O2"]

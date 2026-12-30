@@ -19,7 +19,7 @@ use tamp.buffer_kernel.{
     utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset, wrapMatchIndex
 }
 use tamp.buffer.{
-    TextBuffer, bufLen, bufLineCount, bufLineRange, bufLineFullRange, bufGetLine, bufSlice, bufText,
+    TextBuffer, bufLen, bufLineCount, bufLineRange, bufLineFullRange, bufGetLine, bufSlice,
     bufCursor, bufAnchor, bufSetSelection, bufCollapseToPrimary,
     bufOffsetToLineCol, bufLineColToOffset, bufReplaceRange, bufInsertText,
     bufIndentLineRange, bufUndo, bufRedo, bufFindAll, bufIsWordCharByte
@@ -519,26 +519,38 @@ def resolveMotion(
         let targetLn = clampLineIndex(if (hasExplicitCount) count - 1 else lc - 1, lc);
         Some((firstNonBlankOnLine(buf, targetLn), false, true))
     } else if (motionKey == "w") {
-        let text = bufText(buf);
-        let p = cell fromOff;
+        let total = bufLen(buf);
+        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+        let text = bufSlice(buf, winLo, winHi);
+        let p = cell (fromOff - winLo);
         let k = cell 0;
         while (@k < count) { p <- stepWordForward(text, @p); k <- @k + 1 };
-        Some((@p, false, false))
+        Some((winLo + @p, false, false))
     } else if (motionKey == "e") {
-        let text = bufText(buf);
-        let p = cell fromOff;
+        let total = bufLen(buf);
+        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+        let text = bufSlice(buf, winLo, winHi);
+        let p = cell (fromOff - winLo);
         let k = cell 0;
         while (@k < count) { p <- stepWordEnd(text, @p); k <- @k + 1 };
-        Some((@p, true, false))
+        Some((winLo + @p, true, false))
     } else if (motionKey == "b") {
-        let text = bufText(buf);
-        let p = cell fromOff;
+        let total = bufLen(buf);
+        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+        let text = bufSlice(buf, winLo, winHi);
+        let p = cell (fromOff - winLo);
         let k = cell 0;
         while (@k < count) { p <- stepWordBackward(text, @p); k <- @k + 1 };
-        Some((@p, false, false))
+        Some((winLo + @p, false, false))
     } else if (motionKey == "%") {
-        let text = bufText(buf);
-        Some((findMatchingBracket(text, fromOff), true, false))
+        let total = bufLen(buf);
+        let winLo = if (total > 262144 && fromOff > 65536) fromOff - 65536 else 0;
+        let winHi = if (total > 262144 && fromOff + 65536 < total) fromOff + 65536 else total;
+        let text = bufSlice(buf, winLo, winHi);
+        Some((winLo + findMatchingBracket(text, fromOff - winLo), true, false))
     } else if (motionKey == "{") {
         Some((paragraphJump(buf, curLn, count, false), false, true))
     } else if (motionKey == "}") {
@@ -634,11 +646,14 @@ def resolveQuoteTextObj(buf: TextBuffer, off: Int, quoteByte: Int, isAround: Boo
 }
 
 def resolvePairTextObj(buf: TextBuffer, off: Int, openB: Int, closeB: Int, isAround: Bool): Option (Int, Int) = {
-    let text = bufText(buf);
+    let total = bufLen(buf);
+    let winLo = if (total > 262144 && off > 65536) off - 65536 else 0;
+    let winHi = if (total > 262144 && off + 65536 < total) off + 65536 else total;
+    let text = bufSlice(buf, winLo, winHi);
     let n = strLen(text);
     if (n == 0) None
     else {
-        let cur = clampOffset(off, n - 1);
+        let cur = clampOffset(off - winLo, n - 1);
         // Walk backward to find enclosing unmatched openB
         let i = cell cur;
         let depth = cell 0;
@@ -673,8 +688,8 @@ def resolvePairTextObj(buf: TextBuffer, off: Int, openB: Int, closeB: Int, isAro
                 j <- @j + 1
             };
             if (@closeIdx > @openIdx) {
-                if (isAround) Some((@openIdx, @closeIdx + 1))
-                else Some((@openIdx + 1, @closeIdx))
+                if (isAround) Some((winLo + @openIdx, winLo + @closeIdx + 1))
+                else Some((winLo + @openIdx + 1, winLo + @closeIdx))
             } else None
         }
     }

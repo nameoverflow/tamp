@@ -13,6 +13,7 @@ carafe = { git = "github.com/sidra-lang/carafe", rev = "49c7f297cb79dad7c2251886
 carafe_ui = { git = "github.com/sidra-lang/carafe-ui", rev = "e6588f33ed3ec4cde8d3c5aad1725ba8c6174d72" }
 json = { git = "github.com/sidra-lang/json.sdr", version = "0.2.2" }
 toml = { git = "github.com/sidra-lang/toml.sdr", version = "0.2.2" }
+tamp_io = { path = "host/tamp_io" }
 
 [target.native]
 owns_main = true

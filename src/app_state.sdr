@@ -9,7 +9,7 @@ use std.list.{listRev, listAppend}
 use std.vec.{Vec, vecNew, vecLen, vecGet}
 use std.path.pathBasename
 use std.str.{intToStr, parseInt, strTrim}
-use sys.fs.{readFile, writeFileAtomic, fileExists}
+use sys.fs.fileExists
 use carafe.async.{copyText, pasteText}
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
 use carafe.view.{FocusController, focusController, focusInput}
@@ -17,7 +17,8 @@ use carafe.overlay.{ToastController, toastController, showToastIn, ToastOptions,
 use carafe_ui.theme.{theme, setDarkTheme}
 use tamp.buffer_kernel.wrapMatchIndex
 use tamp.buffer.{
-    TextBuffer, bufFromString, bufText, bufLen, bufLineCount, bufVersion, bufIsDirty, bufMarkSaved,
+    TextBuffer, bufFromString, bufOpenFile, bufSaveStreamingAtomic, bufLen, bufLineCount,
+    bufVersion, bufIsDirty, bufMarkSaved,
     bufCursor, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufPasteText, bufInsertNewlineAutoIndent,
     bufBackspace, bufDelete, bufIndentLines, bufUndo, bufRedo,
     bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
@@ -107,16 +108,20 @@ pub def formatByteSize(bytes: Int): String = {
     else if (bytes < 1048576) {
         let kb10 = (bytes * 10) / 1024;
         intToStr(kb10 / 10) + "." + intToStr(kb10 % 10) + " KB"
-    } else {
+    } else if (bytes < 1073741824) {
         let mb10 = (bytes * 10) / 1048576;
         intToStr(mb10 / 10) + "." + intToStr(mb10 % 10) + " MB"
+    } else {
+        let gb100 = (bytes * 100) / 1073741824;
+        let rem = gb100 % 100;
+        let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+        intToStr(gb100 / 100) + "." + frac + " GB"
     }
 }
 
-def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc = {
+def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): TabDoc = {
     let lang = detectLanguage(path);
     let fmt = detectStructuredFormat(path);
-    let buf = bufFromString(content);
     let lc = bufLineCount(buf);
     TabDoc {
         id: id,
@@ -137,6 +142,9 @@ def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc = 
         lineCount: signal(lc),
     }
 }
+
+def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc =
+    makeTabDocWithBuf(id, title, path, bufFromString(content))
 
 pub def appStateNew(): AppState = {
     let firstTab = makeTabDoc(1, "Untitled", "", "");
@@ -301,18 +309,18 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
             app.editorActive <- true;
             true
         } else {
-            let contentRes = if (fileExists(p)) readFile(p) else Ok("");
-            match contentRes {
+            let bufRes = if (fileExists(p)) bufOpenFile(p) else Ok(bufFromString(""));
+            match bufRes {
                 Err(errMsg) -> {
                     appNotifyError(app, "Open failed: " + errMsg);
                     false
                 },
-                Ok(content) -> {
+                Ok(buf) -> {
                     let base = pathBasename(p);
                     let title = if (strLen(base) > 0) base else p;
                     let id = @(app.nextTabId);
                     app.nextTabId <- id + 1;
-                    let newTab = makeTabDoc(id, title, p, content);
+                    let newTab = makeTabDocWithBuf(id, title, p, buf);
                     let curTabs = peek(app.tabs);
                     let nextTabs = match curTabs {
                         Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
@@ -379,14 +387,12 @@ pub def appSaveActiveAs(app: AppState, rawPath: String): Bool = {
     else match appActiveTab(app) {
         None -> false,
         Some(tab) -> {
-            let content = bufText(tab.buf);
-            match writeFileAtomic(p, content) {
+            match bufSaveStreamingAtomic(tab.buf, p) {
                 Err(msg) -> {
                     appNotifyError(app, "Save failed: " + msg);
                     false
                 },
                 Ok(_) -> {
-                    bufMarkSaved(tab.buf);
                     let base = pathBasename(p);
                     set(tab.filePath, p);
                     set(tab.title, if (strLen(base) > 0) base else p);
