@@ -1,0 +1,108 @@
+// `tamp` Verified Vim State-Machine Kernel (`src/vim_kernel.sdr`)
+// Spec-First SMT-verified pure Vim 80/20 mode, operator, count, IME/cursor arbitration,
+// and visual/scroll boundary kernels. Every `verified def` is wired directly into `src/vim.sdr`.
+
+use tamp.buffer_kernel.{clampOffset, normalizeRange}
+
+pub data VimMode {
+    VimNormal,
+    VimInsert,
+    VimVisualChar,
+    VimVisualLine,
+    VimCmdLine,
+    VimSearch,
+} : Eq
+
+pub data VimOp {
+    OpNone,
+    OpDelete,
+    OpChange,
+    OpYank,
+    OpIndent,
+    OpOutdent,
+} : Eq
+
+/// Whether host CJK IME composition is enabled (active when Vim Mode is off, or in Insert mode).
+pub verified def vimAllowsIme(vimEnabled: Bool, mode: VimMode): Bool
+    ensures ok -> (!vimEnabled ==> ok)
+        && (vimEnabled && mode == VimInsert ==> ok)
+        && (vimEnabled && mode == VimNormal ==> !ok)
+        && (vimEnabled && (mode == VimVisualChar || mode == VimVisualLine) ==> !ok)
+= !vimEnabled || mode == VimInsert
+
+/// Whether the editor renders a Vim Block Cursor (Normal & Visual modes when Vim Mode is enabled).
+pub verified def vimUsesBlockCursor(vimEnabled: Bool, mode: VimMode): Bool
+    ensures blk -> (!vimEnabled ==> !blk)
+        && (vimEnabled && mode == VimInsert ==> !blk)
+        && (vimEnabled && mode == VimNormal ==> blk)
+= vimEnabled && (mode == VimNormal || mode == VimVisualChar || mode == VimVisualLine)
+
+/// Accumulate a decimal count prefix (`1..9999`), clamping safely against overflow.
+pub verified def vimAccumCount(curCount: Int, digit: Int): Int
+    requires curCount >= 0 && curCount <= 9999 && digit >= 0 && digit <= 9
+    ensures r -> r >= 0 && r <= 9999
+        && (curCount == 0 && digit == 0 ==> r == 0)
+        && (curCount == 0 && digit > 0 ==> r == digit)
+= {
+    let next = curCount * 10 + digit;
+    if (next > 9999) 9999 else next
+}
+
+/// Resolve an effective repeat count (`0` defaults to `1`, bounded inside `[1, 9999]`).
+pub verified def vimEffectiveCount(rawCount: Int): Int
+    ensures c -> c >= 1 && c <= 9999
+        && (rawCount <= 0 ==> c == 1)
+        && (rawCount >= 1 && rawCount <= 9999 ==> c == rawCount)
+= if (rawCount <= 0) 1 else if (rawCount > 9999) 9999 else rawCount
+
+/// True when repeating the same pending operator triggers linewise action (`dd`, `cc`, `yy`, `>>`, `<<`).
+pub verified def vimDoubleOpIsLinewise(pending: VimOp, incoming: VimOp): Bool
+    ensures lw -> (pending == OpNone ==> !lw)
+        && (incoming == OpNone ==> !lw)
+        && (pending != OpNone && pending == incoming ==> lw)
+= pending != OpNone && pending == incoming
+
+/// Target Vim mode after completing an operator (`c` enters Insert; all others return to Normal).
+pub verified def vimModeAfterOp(op: VimOp): VimMode
+    ensures m -> (op == OpChange ==> m == VimInsert)
+        && (op != OpChange ==> m == VimNormal)
+= match op {
+    OpChange -> VimInsert,
+    _ -> VimNormal,
+}
+
+/// Compute exact half-page vertical step for `Ctrl+d` (`downward = true`) and `Ctrl+u` (`downward = false`).
+pub verified def vimHalfPageDelta(viewportLines: Int, rawCount: Int, downward: Bool): Int
+    requires viewportLines >= 1 && viewportLines <= 10000
+    ensures d -> (downward ==> d >= 1) && (!downward ==> d <= -1)
+= {
+    let half = if (viewportLines / 2 < 1) 1 else viewportLines / 2;
+    let mul = vimEffectiveCount(rawCount);
+    let step = half * mul;
+    if (downward) step else -step
+}
+
+/// Compute bounded visual selection span `[lo, hi]` strictly inside `[0, docLen]`.
+/// For characterwise Visual mode, includes the character under `hi` (`hiNext`);
+/// for linewise Visual mode, expands cleanly to `[lineLo, lineHi]`.
+pub verified def vimVisualSpan(
+    anchor: Int,
+    cursor: Int,
+    hiNext: Int,
+    lineLo: Int,
+    lineHi: Int,
+    docLen: Int,
+    isLinewise: Bool
+): (Int, Int)
+    requires docLen >= 0
+    ensures res -> {
+        let (lo, hi) = res;
+        lo >= 0 && lo <= hi && hi <= docLen
+    }
+= if (isLinewise) {
+    normalizeRange(lineLo, lineHi, docLen)
+  } else {
+    let (a, b) = normalizeRange(anchor, cursor, docLen);
+    let extHi = clampOffset(hiNext, docLen);
+    if (extHi >= b) (a, extHi) else (a, b)
+  }

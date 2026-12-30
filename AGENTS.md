@@ -5,8 +5,9 @@
 ## Architecture & Module Invariants
 
 1. **100% Pure Sidra Core (Zero FFI outside `src/platform.sdr` & `src/main.sdr`)**:
-   - `src/buffer_kernel.sdr`: SMT-verified pure bounds/index/UTF-8/viewport-window kernels (`verified def`). Every verified function MUST be called by production code (`sidra verify --check-wired`, 0 orphan kernels).
-   - `src/buffer.sdr`: Piece-Table document engine + line-offset index + transactional Undo/Redo stack + UTF-8/word navigation + find/replace + auto-indent.
+   - `src/buffer_kernel.sdr`: SMT-verified pure bounds/index/UTF-8/multi-select-merge/minimap/viewport-window kernels (`verified def`). Every verified function MUST be called by production code (`sidra verify --check-wired`, 0 orphan kernels).
+   - `src/vim_kernel.sdr` & `src/vim.sdr`: SMT-verified 80/20 Vim Mode state-machine kernels (`VimMode`, `VimOp`, IME/block-cursor arbitration, counts, half-page deltas, visual spans) + full 80/20 Vim modal editing engine with Text Objects, Command-line (`:`/`/`), and `.` dot-repeat.
+   - `src/buffer.sdr`: Piece-Table document engine + line-offset index + Sublime-grade Multi-Select (`Cmd/Ctrl+D`, `Cmd/Ctrl+K->D`, `Cmd/Ctrl+Shift+L`, `Alt+Click`) + single-transaction atomic multi-edit Undo/Redo + UTF-8/word navigation + find/replace + auto-indent.
    - `src/yaml_parser.sdr`: Pure-Sidra line-aware YAML 1.2 parser with exact `(line, col)` source mapping and precise error diagnostics.
    - `src/structured.sdr`: Unified JSON / YAML / TOML structured tree engine (reusing `json` and `toml` official Sidra packages + line mapping), virtualized flattened tree with expand/collapse, path breadcrumbs (`root.server.ports[0]`), real-time key/value filtering, and source-line jump.
    - `src/highlight.sdr`: Viewport-only syntax highlighter reusing `carafe_ui.syntax` with bounded per-line caching and file-extension auto-detection.

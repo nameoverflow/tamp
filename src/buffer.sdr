@@ -1,16 +1,21 @@
 // `tamp` Piece-Table Document Engine (`src/buffer.sdr`)
-// Fast Piece-Table text buffer with lazy byte-offset line index, transactional Undo/Redo,
-// UTF-8 & word navigation, auto-indent, Tab/Shift-Tab indentation, and Find/Replace.
-// All bounds, UTF-8 alignment, piece splits, and line lookups delegate to `buffer_kernel.sdr`.
+// Fast Piece-Table text buffer with lazy byte-offset line index, Sublime-grade Multi-Select
+// (multi-cursor editing, Cmd/Ctrl+D, Cmd/Ctrl+K->D, Cmd/Ctrl+Shift+L, Alt+Click),
+// single-transaction atomic multi-edit Undo/Redo, UTF-8/CJK & word navigation, auto-indent,
+// Tab/Shift-Tab indentation, and Find/Replace.
+// All bounds, UTF-8 alignment, piece splits, selection merges, and line lookups delegate to `buffer_kernel.sdr`.
 
 use std.option.{Option, Some, None}
 use std.bytes.{Bytes, bytesNew, bytesLen, bytesGet, bytesPushByte, bytesPushStr, bytesToString, bytesSliceToString}
-use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush, vecClear}
+use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush}
+use std.list.listRev
+use std.control.len
 use std.str.{isIdentContByte}
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, clampLineIndex,
     utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset,
-    utf8ByteToCol, utf8ColToByte, pieceSplitOffsets, offsetToLineIndex
+    utf8ByteToCol, utf8ColToByte, pieceSplitOffsets, offsetToLineIndex,
+    selectionsShouldMerge, mergeSelectionSpan, selectionPrecedes
 }
 
 pub data PieceSource {
@@ -25,14 +30,21 @@ pub data Piece {
     newlines: Int,
 } : Eq
 
-pub data UndoEntry {
+pub data Selection {
+    anchor: Int,
+    cursor: Int,
+} : Eq
+
+pub data EditOp {
     offset: Int,
     deleted: String,
     inserted: String,
-    beforeAnchor: Int,
-    beforeCursor: Int,
-    afterAnchor: Int,
-    afterCursor: Int,
+} : Eq
+
+pub data UndoEntry {
+    edits: List EditOp, // recorded in execution order (redo = forward, undo = reverse)
+    beforeSels: List Selection,
+    afterSels: List Selection,
 } : Eq
 
 pub data TextBuffer {
@@ -48,6 +60,8 @@ pub data TextBuffer {
     redoStack: Cell (List UndoEntry),
     anchor: Cell Int,
     cursor: Cell Int,
+    selections: Cell (List Selection),
+    lastAddedIdx: Cell Int, // tracks most-recently added selection for Cmd+K -> Cmd+D
     preferredCol: Cell Int,
     preedit: Cell String,
 }
@@ -94,6 +108,7 @@ pub def bufFromString(initial: String): TextBuffer = {
     };
     let ls: Vec Int = vecNew();
     vecPush(ls, 0);
+    let initSel = Selection { anchor: 0, cursor: 0 };
     TextBuffer {
         orig: initial,
         addBuf: bytesNew(),
@@ -107,6 +122,8 @@ pub def bufFromString(initial: String): TextBuffer = {
         redoStack: cell Nil,
         anchor: cell 0,
         cursor: cell 0,
+        selections: cell Cons(initSel, Nil),
+        lastAddedIdx: cell 0,
         preferredCol: cell (-1),
         preedit: cell "",
     }
@@ -121,11 +138,113 @@ pub def bufAnchor(buf: TextBuffer): Int = @(buf.anchor)
 pub def bufPreedit(buf: TextBuffer): String = @(buf.preedit)
 pub def bufSetPreedit(buf: TextBuffer, pre: String): Void = { buf.preedit <- pre }
 pub def bufPieceCount(buf: TextBuffer): Int = vecLen(@(buf.pieces))
+pub def bufSelections(buf: TextBuffer): List Selection = @(buf.selections)
+pub def bufSelectionCount(buf: TextBuffer): Int = len(@(buf.selections))
+pub def bufHasMultiCursor(buf: TextBuffer): Bool = len(@(buf.selections)) > 1
 
-pub def bufHasSelection(buf: TextBuffer): Bool = @(buf.anchor) != @(buf.cursor)
+pub def bufHasSelection(buf: TextBuffer): Bool = {
+    let any = cell false;
+    for s in @(buf.selections) {
+        if (s.anchor != s.cursor) { any <- true }
+    };
+    @any
+}
 
 pub def bufSelectionRange(buf: TextBuffer): (Int, Int) =
     normalizeRange(@(buf.anchor), @(buf.cursor), @(buf.totalLen))
+
+/// Sort, deduplicate, and merge overlapping selections using `buffer_kernel` verified rules.
+pub def sortAndMergeSelections(raw: List Selection, docLen: Int): List Selection = {
+    // Clamp all selections into [0, docLen]
+    let clampedRev = cell Nil;
+    for s in raw {
+        let a = clampOffset(s.anchor, docLen);
+        let c = clampOffset(s.cursor, docLen);
+        clampedRev <- Cons(Selection { anchor: a, cursor: c }, @clampedRev)
+    };
+    let clamped = listRev(@clampedRev);
+    // Insertion-sort by (lo, hi) using verified `selectionPrecedes`
+    let sorted = cell Nil;
+    for s in clamped {
+        let (slo, shi) = normalizeRange(s.anchor, s.cursor, docLen);
+        let inserted = cell false;
+        let outRev = cell Nil;
+        for cur in @sorted {
+            let (clo, chi) = normalizeRange(cur.anchor, cur.cursor, docLen);
+            if (!(@inserted) && selectionPrecedes(slo, shi, clo, chi)) {
+                outRev <- Cons(s, @outRev);
+                inserted <- true
+            };
+            outRev <- Cons(cur, @outRev)
+        };
+        if (!(@inserted)) { outRev <- Cons(s, @outRev) };
+        sorted <- listRev(@outRev)
+    };
+    // Merge overlapping / duplicate selections using verified `selectionsShouldMerge` & `mergeSelectionSpan`
+    match @sorted {
+        Nil -> Cons(Selection { anchor: 0, cursor: 0 }, Nil),
+        Cons(first, rest) -> {
+            let mergedRev = cell Nil;
+            let curSel = cell first;
+            for nxt in rest {
+                let cs = @curSel;
+                let (lo1, hi1) = normalizeRange(cs.anchor, cs.cursor, docLen);
+                let (lo2, hi2) = normalizeRange(nxt.anchor, nxt.cursor, docLen);
+                if (selectionsShouldMerge(lo1, hi1, lo2, hi2)) {
+                    let (mlo, mhi) = mergeSelectionSpan(lo1, hi1, lo2, hi2);
+                    let revDir = cs.cursor < cs.anchor && nxt.cursor < nxt.anchor;
+                    curSel <- if (revDir) Selection { anchor: mhi, cursor: mlo }
+                              else Selection { anchor: mlo, cursor: mhi }
+                } else {
+                    mergedRev <- Cons(cs, @mergedRev);
+                    curSel <- nxt
+                }
+            };
+            mergedRev <- Cons(@curSel, @mergedRev);
+            listRev(@mergedRev)
+        },
+    }
+}
+
+def syncPrimaryFromSelections(buf: TextBuffer, sels: List Selection, primaryIdxHint: Int): Void = {
+    let norm = sortAndMergeSelections(sels, @(buf.totalLen));
+    buf.selections <- norm;
+    let cnt = len(norm);
+    let targetIdx = if (primaryIdxHint < 0) 0 else if (primaryIdxHint >= cnt) cnt - 1 else primaryIdxHint;
+    let i = cell 0;
+    for s in norm {
+        if (@i == targetIdx) {
+            buf.anchor <- s.anchor;
+            buf.cursor <- s.cursor
+        };
+        i <- @i + 1
+    };
+    buf.lastAddedIdx <- targetIdx
+}
+
+/// Replace all selections with `sels` (clamped, sorted, deduplicated, merged).
+pub def bufSetSelections(buf: TextBuffer, sels: List Selection): Void = {
+    syncPrimaryFromSelections(buf, sels, 0);
+    buf.preferredCol <- -1
+}
+
+/// Set single cursor/selection directly (collapsing multi-cursors).
+pub def bufSetSelection(buf: TextBuffer, rawAnchor: Int, rawCursor: Int): Void = {
+    let total = @(buf.totalLen);
+    let a = clampOffset(rawAnchor, total);
+    let c = clampOffset(rawCursor, total);
+    buf.anchor <- a;
+    buf.cursor <- c;
+    buf.selections <- Cons(Selection { anchor: a, cursor: c }, Nil);
+    buf.lastAddedIdx <- 0;
+    buf.preferredCol <- -1
+}
+
+/// Collapse multi-cursors back to the primary caret (`Esc`).
+pub def bufCollapseToPrimary(buf: TextBuffer): Void = {
+    let cur = @(buf.cursor);
+    bufSetSelection(buf, cur, cur)
+}
 
 /// Rebuild the byte-offset line-start index in a single tight pass over active pieces.
 def ensureLineIndex(buf: TextBuffer): Vec Int = {
@@ -190,7 +309,6 @@ pub def bufSlice(buf: TextBuffer, rawLo: Int, rawHi: Int): String = {
     else {
         let ps = @(buf.pieces);
         let pn = vecLen(ps);
-        // Fast path: single original piece (zero copy via strSlice)
         if (pn == 1) {
             match vecGet(ps, 0) {
                 Some(p) -> match p.src {
@@ -244,11 +362,23 @@ pub def bufLineRange(buf: TextBuffer, lineIdx: Int): (Int, Int) = {
     } else {
         @(buf.totalLen)
     };
-    // Strip trailing `\r` on CRLF files when computing visible line end
     let end = if (rawEnd > start) {
         let lastCh = bufSlice(buf, rawEnd - 1, rawEnd);
         if (strLen(lastCh) == 1 && (strByteAt(lastCh, 0) & 255) == 13) rawEnd - 1 else rawEnd
     } else rawEnd;
+    (start, end)
+}
+
+/// Return full line span `(startByte, endWithNewlineByte)` including trailing newline if present.
+pub def bufLineFullRange(buf: TextBuffer, lineIdx: Int): (Int, Int) = {
+    let starts = ensureLineIndex(buf);
+    let n = vecLen(starts);
+    let lc = if (n < 1) 1 else n;
+    let idx = clampLineIndex(lineIdx, lc);
+    let start = match vecGet(starts, idx) { Some(v) -> v, None -> 0 };
+    let end = if (idx + 1 < lc) {
+        match vecGet(starts, idx + 1) { Some(v) -> v, None -> @(buf.totalLen) }
+    } else @(buf.totalLen);
     (start, end)
 }
 
@@ -288,7 +418,6 @@ def applyRawEdit(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Voi
     let insLen = strLen(inserted);
     if (lo == hi && insLen == 0) ()
     else {
-        // Append inserted text to append-only `addBuf`
         let addStart = bytesLen(buf.addBuf);
         if (insLen > 0) { bytesPushStr(buf.addBuf, inserted) };
         let insPieceOpt = if (insLen > 0) {
@@ -328,7 +457,6 @@ def applyRawEdit(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Voi
                         emitInserted();
                         vecPush(nextPs, p)
                     } else {
-                        // Piece overlaps [lo, hi)
                         if (lo > pStart) {
                             let relLo = lo - pStart;
                             let (leftLen, _) = pieceSplitOffsets(p.length, relLo);
@@ -404,43 +532,157 @@ def applyRawEdit(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Voi
     }
 }
 
-/// Apply an undoable replacement of `[rawLo, rawHi)` with `inserted`, setting caret to `newCursor`.
+/// Apply a single undoable replacement of `[rawLo, rawHi)` with `inserted`, collapsing to one caret.
 pub def bufReplaceRange(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Void = {
     let (lo, hi) = normalizeRange(rawLo, rawHi, @(buf.totalLen));
     let deleted = if (hi > lo) bufSlice(buf, lo, hi) else "";
     if (lo == hi && strLen(inserted) == 0) ()
     else {
-        let bAnc = @(buf.anchor);
-        let bCur = @(buf.cursor);
+        let beforeSels = @(buf.selections);
         applyRawEdit(buf, lo, hi, inserted);
         let afterPos = lo + strLen(inserted);
+        let afterSels = Cons(Selection { anchor: afterPos, cursor: afterPos }, Nil);
         buf.anchor <- afterPos;
         buf.cursor <- afterPos;
+        buf.selections <- afterSels;
+        buf.lastAddedIdx <- 0;
         buf.preferredCol <- -1;
+        let op = EditOp { offset: lo, deleted: deleted, inserted: inserted };
         let entry = UndoEntry {
-            offset: lo,
-            deleted: deleted,
-            inserted: inserted,
-            beforeAnchor: bAnc,
-            beforeCursor: bCur,
-            afterAnchor: afterPos,
-            afterCursor: afterPos,
+            edits: Cons(op, Nil),
+            beforeSels: beforeSels,
+            afterSels: afterSels,
         };
         buf.undoStack <- Cons(entry, @(buf.undoStack));
         buf.redoStack <- Nil
     }
 }
 
-/// Insert `txt` at the current caret (replacing any active selection).
-pub def bufInsertText(buf: TextBuffer, txt: String): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
-    bufReplaceRange(buf, lo, hi, txt)
+/// Apply a batch of disjoint `(lo, hi, inserted)` edits as a SINGLE atomic undoable transaction.
+/// Edits are applied back-to-front so earlier offsets remain exact, and all resulting carets
+/// are shifted accurately and pushed onto `undoStack` in one `UndoEntry`.
+pub def bufApplyAtomicEdits(buf: TextBuffer, rawOps: List (Int, Int, String)): Void = {
+    let total = @(buf.totalLen);
+    // Sort ascending by (lo, hi)
+    let sortedAsc = cell Nil;
+    for (rlo, rhi, ins) in rawOps {
+        let (lo, hi) = normalizeRange(rlo, rhi, total);
+        let inserted = cell false;
+        let outRev = cell Nil;
+        for (clo, chi, cins) in @sortedAsc {
+            if (!(@inserted) && selectionPrecedes(lo, hi, clo, chi)) {
+                outRev <- Cons((lo, hi, ins), @outRev);
+                inserted <- true
+            };
+            outRev <- Cons((clo, chi, cins), @outRev)
+        };
+        if (!(@inserted)) { outRev <- Cons((lo, hi, ins), @outRev) };
+        sortedAsc <- listRev(@outRev)
+    };
+
+    // Compute exact post-edit caret positions in ascending order
+    let shift = cell 0;
+    let afterSelsRev = cell Nil;
+    for (lo, hi, ins) in @sortedAsc {
+        let insLen = strLen(ins);
+        let newCaret = lo + @shift + insLen;
+        afterSelsRev <- Cons(Selection { anchor: newCaret, cursor: newCaret }, @afterSelsRev);
+        shift <- @shift + insLen - (hi - lo)
+    };
+    let afterSelsRaw = listRev(@afterSelsRev);
+
+    // Apply edits back-to-front (descending offset) and record in execution order
+    let descOps = listRev(@sortedAsc);
+    let beforeSels = @(buf.selections);
+    let execRev = cell Nil;
+    let anyChanged = cell false;
+    for (lo, hi, ins) in descOps {
+        let del = if (hi > lo) bufSlice(buf, lo, hi) else "";
+        if (lo != hi || strLen(ins) > 0) {
+            applyRawEdit(buf, lo, hi, ins);
+            execRev <- Cons(EditOp { offset: lo, deleted: del, inserted: ins }, @execRev);
+            anyChanged <- true
+        }
+    };
+    if (@anyChanged) {
+        let execOrder = listRev(@execRev);
+        let afterNorm = sortAndMergeSelections(afterSelsRaw, @(buf.totalLen));
+        syncPrimaryFromSelections(buf, afterNorm, len(afterNorm) - 1);
+        buf.preferredCol <- -1;
+        let entry = UndoEntry {
+            edits: execOrder,
+            beforeSels: beforeSels,
+            afterSels: @(buf.selections),
+        };
+        buf.undoStack <- Cons(entry, @(buf.undoStack));
+        buf.redoStack <- Nil
+    }
 }
 
-/// Insert newline with smart auto-indentation matching the current line's leading whitespace,
-/// plus 2 spaces after opening `{`, `[`, or `:` (great for JSON/YAML/TOML/Sidra/Python/Rust).
-pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
-    let (lo, _) = bufSelectionRange(buf);
+/// Insert `txt` simultaneously at ALL active cursors/selections (single atomic undo transaction).
+pub def bufInsertText(buf: TextBuffer, txt: String): Void = {
+    let sels = @(buf.selections);
+    if (len(sels) <= 1) {
+        let (lo, hi) = bufSelectionRange(buf);
+        bufReplaceRange(buf, lo, hi, txt)
+    } else {
+        let total = @(buf.totalLen);
+        let opsRev = cell Nil;
+        for s in sels {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            opsRev <- Cons((lo, hi, txt), @opsRev)
+        };
+        bufApplyAtomicEdits(buf, listRev(@opsRev))
+    }
+}
+
+/// Split string by `\n` into a list of lines (for Sublime 1:1 multi-cursor paste).
+def splitByNewline(s: String): List String = {
+    let n = strLen(s);
+    let rev = cell Nil;
+    let start = cell 0;
+    let i = cell 0;
+    while (@i < n) {
+        if ((strByteAt(s, @i) & 255) == 10) {
+            let end = if (@i > @start && (strByteAt(s, @i - 1) & 255) == 13) @i - 1 else @i;
+            rev <- Cons(strSlice(s, @start, end), @rev);
+            start <- @i + 1
+        };
+        i <- @i + 1
+    };
+    rev <- Cons(strSlice(s, @start, n), @rev);
+    listRev(@rev)
+}
+
+/// Sublime-style paste: if multi-cursor count equals clipboard line count, distributes 1 line per cursor;
+/// otherwise pastes the full clipboard text at every cursor in a single atomic transaction.
+pub def bufPasteText(buf: TextBuffer, txt: String): Void = {
+    let sels = @(buf.selections);
+    let cnt = len(sels);
+    if (cnt <= 1) {
+        bufInsertText(buf, txt)
+    } else {
+        let lines = splitByNewline(txt);
+        if (len(lines) == cnt) {
+            let total = @(buf.totalLen);
+            let opsRev = cell Nil;
+            let remLines = cell lines;
+            for s in sels {
+                let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+                let lineTxt = match @remLines {
+                    Cons(h, tl) -> { remLines <- tl; h },
+                    Nil -> "",
+                };
+                opsRev <- Cons((lo, hi, lineTxt), @opsRev)
+            };
+            bufApplyAtomicEdits(buf, listRev(@opsRev))
+        } else {
+            bufInsertText(buf, txt)
+        }
+    }
+}
+
+def computeAutoIndentForOffset(buf: TextBuffer, lo: Int): String = {
     let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
     let (ls, le) = bufLineRange(buf, lineIdx);
     let lineText = bufSlice(buf, ls, le);
@@ -456,7 +698,6 @@ pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
             i <- beforeLen
         }
     };
-    // Check last non-space char before caret for block-open cue
     let k = cell (beforeLen - 1);
     let extraIndent = cell false;
     while (@k >= 0) {
@@ -464,260 +705,520 @@ pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
         if (b == 32 || b == 9) {
             k <- @k - 1
         } else {
-            if (b == 123 || b == 91 || b == 58) { // '{', '[', ':'
-                extraIndent <- true
-            };
+            if (b == 123 || b == 91 || b == 58) { extraIndent <- true };
             k <- -1
         }
     };
     if (@extraIndent) { bytesPushStr(indentBytes, "  ") };
-    bufInsertText(buf, "\n" + bytesToString(indentBytes))
+    "\n" + bytesToString(indentBytes)
 }
 
-/// Delete selection or one UTF-8 codepoint backward.
-pub def bufBackspace(buf: TextBuffer): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
-    if (hi > lo) {
-        bufReplaceRange(buf, lo, hi, "")
-    } else if (lo > 0) {
-        let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
+/// Insert newline with smart auto-indentation at ALL active cursors (single atomic transaction).
+pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    if (len(sels) <= 1) {
+        let (lo, _) = bufSelectionRange(buf);
+        bufInsertText(buf, computeAutoIndentForOffset(buf, lo))
+    } else {
+        let opsRev = cell Nil;
+        for s in sels {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            opsRev <- Cons((lo, hi, computeAutoIndentForOffset(buf, lo)), @opsRev)
+        };
+        bufApplyAtomicEdits(buf, listRev(@opsRev))
+    }
+}
+
+def prevCharOffset(buf: TextBuffer, off: Int): Int = {
+    if (off <= 0) 0
+    else {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, off);
         let (ls, _) = bufLineRange(buf, lineIdx);
-        if (lo == ls) {
-            // Merge with previous line (handle CRLF cleanly)
-            let prevStart = if (lo >= 2) {
-                let pair = bufSlice(buf, lo - 2, lo);
-                if (pair == "\r\n") lo - 2 else lo - 1
-            } else lo - 1;
-            bufReplaceRange(buf, prevStart, lo, "")
+        if (off == ls) {
+            if (off >= 2 && bufSlice(buf, off - 2, off) == "\r\n") off - 2 else off - 1
         } else {
-            let lineText = bufSlice(buf, ls, lo);
-            let prevRel = utf8StepLeftOffset(lineText, strLen(lineText));
-            bufReplaceRange(buf, ls + prevRel, lo, "")
+            let lineText = bufSlice(buf, ls, off);
+            ls + utf8StepLeftOffset(lineText, strLen(lineText))
         }
     }
 }
 
-/// Delete selection or one UTF-8 codepoint forward.
-pub def bufDelete(buf: TextBuffer): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
+def nextCharOffset(buf: TextBuffer, off: Int): Int = {
     let total = @(buf.totalLen);
-    if (hi > lo) {
-        bufReplaceRange(buf, lo, hi, "")
-    } else if (lo < total) {
-        let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
+    if (off >= total) total
+    else {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, off);
         let (ls, le) = bufLineRange(buf, lineIdx);
-        if (lo >= le) {
-            let nextEnd = if (lo + 2 <= total) {
-                let pair = bufSlice(buf, lo, lo + 2);
-                if (pair == "\r\n") lo + 2 else lo + 1
-            } else lo + 1;
-            bufReplaceRange(buf, lo, nextEnd, "")
+        if (off >= le) {
+            if (off + 2 <= total && bufSlice(buf, off, off + 2) == "\r\n") off + 2 else off + 1
         } else {
             let lineText = bufSlice(buf, ls, le);
-            let rel = clampOffset(lo - ls, strLen(lineText));
-            let nextRel = utf8StepRightOffset(lineText, rel);
-            bufReplaceRange(buf, lo, ls + nextRel, "")
+            let rel = clampOffset(off - ls, strLen(lineText));
+            ls + utf8StepRightOffset(lineText, rel)
         }
     }
+}
+
+/// Delete selection or one UTF-8 codepoint backward at ALL active cursors (single atomic transaction).
+pub def bufBackspace(buf: TextBuffer): Void = {
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    let opsRev = cell Nil;
+    for s in sels {
+        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+        if (hi > lo) {
+            opsRev <- Cons((lo, hi, ""), @opsRev)
+        } else if (lo > 0) {
+            opsRev <- Cons((prevCharOffset(buf, lo), lo, ""), @opsRev)
+        }
+    };
+    let ops = listRev(@opsRev);
+    match ops {
+        Nil -> (),
+        _ -> bufApplyAtomicEdits(buf, ops),
+    }
+}
+
+/// Delete selection or one UTF-8 codepoint forward at ALL active cursors (single atomic transaction).
+pub def bufDelete(buf: TextBuffer): Void = {
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    let opsRev = cell Nil;
+    for s in sels {
+        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+        if (hi > lo) {
+            opsRev <- Cons((lo, hi, ""), @opsRev)
+        } else if (lo < total) {
+            opsRev <- Cons((lo, nextCharOffset(buf, lo), ""), @opsRev)
+        }
+    };
+    let ops = listRev(@opsRev);
+    match ops {
+        Nil -> (),
+        _ -> bufApplyAtomicEdits(buf, ops),
+    }
+}
+
+/// Indent (`Tab`) or outdent (`Shift+Tab`) lines in `[startLine..endLine]` (single atomic edit).
+pub def bufIndentLineRange(buf: TextBuffer, startLine: Int, endLine: Int, outdent: Bool): Void = {
+    let lc = bufLineCount(buf);
+    let sLn = clampLineIndex(startLine, lc);
+    let eLn = clampLineIndex(if (endLine < sLn) sLn else endLine, lc);
+    let (blkStart, _) = bufLineRange(buf, sLn);
+    let (_, blkEnd) = bufLineRange(buf, eLn);
+    let out = bytesNew();
+    let ln = cell sLn;
+    while (@ln <= eLn) {
+        let line = bufGetLine(buf, @ln);
+        if (@ln > sLn) { bytesPushByte(out, 10) };
+        if (outdent) {
+            let n = strLen(line);
+            if (n >= 2 && (strByteAt(line, 0) & 255) == 32 && (strByteAt(line, 1) & 255) == 32) {
+                bytesPushStr(out, strSlice(line, 2, n))
+            } else if (n >= 1 && ((strByteAt(line, 0) & 255) == 9 || (strByteAt(line, 0) & 255) == 32)) {
+                bytesPushStr(out, strSlice(line, 1, n))
+            } else {
+                bytesPushStr(out, line)
+            }
+        } else {
+            bytesPushStr(out, "  ");
+            bytesPushStr(out, line)
+        };
+        ln <- @ln + 1
+    };
+    let rep = bytesToString(out);
+    bufReplaceRange(buf, blkStart, blkEnd, rep)
 }
 
 /// Indent (`Tab`) or outdent (`Shift+Tab`) the current line or all selected lines.
 pub def bufIndentLines(buf: TextBuffer, outdent: Bool): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
-    if (!outdent && lo == hi) {
+    if (bufHasMultiCursor(buf) && !outdent) {
         bufInsertText(buf, "  ")
     } else {
-        let (startLine, _) = bufOffsetToLineCol(buf, lo);
-        let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
-        let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
-        let (blkStart, _) = bufLineRange(buf, startLine);
-        let (_, blkEnd) = bufLineRange(buf, endLine);
-        let out = bytesNew();
-        let ln = cell startLine;
-        while (@ln <= endLine) {
-            let line = bufGetLine(buf, @ln);
-            if (@ln > startLine) { bytesPushByte(out, 10) };
-            if (outdent) {
-                let n = strLen(line);
-                if (n >= 2 && (strByteAt(line, 0) & 255) == 32 && (strByteAt(line, 1) & 255) == 32) {
-                    bytesPushStr(out, strSlice(line, 2, n))
-                } else if (n >= 1 && ((strByteAt(line, 0) & 255) == 9 || (strByteAt(line, 0) & 255) == 32)) {
-                    bytesPushStr(out, strSlice(line, 1, n))
-                } else {
-                    bytesPushStr(out, line)
-                }
-            } else {
-                bytesPushStr(out, "  ");
-                bytesPushStr(out, line)
-            };
-            ln <- @ln + 1
-        };
-        let rep = bytesToString(out);
-        bufReplaceRange(buf, blkStart, blkEnd, rep);
-        if (lo != hi) {
-            buf.anchor <- blkStart;
-            buf.cursor <- blkStart + strLen(rep)
+        let (lo, hi) = bufSelectionRange(buf);
+        if (!outdent && lo == hi) {
+            bufInsertText(buf, "  ")
+        } else {
+            let (startLine, _) = bufOffsetToLineCol(buf, lo);
+            let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
+            let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
+            let (blkStart, _) = bufLineRange(buf, startLine);
+            let (_, blkEnd) = bufLineRange(buf, endLine);
+            let oldLen = @(buf.totalLen);
+            bufIndentLineRange(buf, startLine, endLine, outdent);
+            let repLen = @(buf.totalLen) - oldLen + (blkEnd - blkStart);
+            if (lo != hi) {
+                bufSetSelection(buf, blkStart, blkStart + repLen)
+            }
         }
     }
 }
 
-/// Undo the most recent editing transaction. Returns `true` if a transaction was undone.
+/// Undo the most recent atomic editing transaction (including multi-cursor edits).
 pub def bufUndo(buf: TextBuffer): Bool = match @(buf.undoStack) {
     Nil -> false,
     Cons(entry, rest) -> {
-        applyRawEdit(buf, entry.offset, entry.offset + strLen(entry.inserted), entry.deleted);
+        for op in listRev(entry.edits) {
+            applyRawEdit(buf, op.offset, op.offset + strLen(op.inserted), op.deleted)
+        };
         buf.undoStack <- rest;
         buf.redoStack <- Cons(entry, @(buf.redoStack));
-        buf.anchor <- clampOffset(entry.beforeAnchor, @(buf.totalLen));
-        buf.cursor <- clampOffset(entry.beforeCursor, @(buf.totalLen));
+        syncPrimaryFromSelections(buf, entry.beforeSels, 0);
         buf.preferredCol <- -1;
         true
     },
 }
 
-/// Redo the most recently undone editing transaction. Returns `true` if redone.
+/// Redo the most recently undone atomic editing transaction (including multi-cursor edits).
 pub def bufRedo(buf: TextBuffer): Bool = match @(buf.redoStack) {
     Nil -> false,
     Cons(entry, rest) -> {
-        applyRawEdit(buf, entry.offset, entry.offset + strLen(entry.deleted), entry.inserted);
+        for op in entry.edits {
+            applyRawEdit(buf, op.offset, op.offset + strLen(op.deleted), op.inserted)
+        };
         buf.redoStack <- rest;
         buf.undoStack <- Cons(entry, @(buf.undoStack));
-        buf.anchor <- clampOffset(entry.afterAnchor, @(buf.totalLen));
-        buf.cursor <- clampOffset(entry.afterCursor, @(buf.totalLen));
+        syncPrimaryFromSelections(buf, entry.afterSels, len(entry.afterSels) - 1);
         buf.preferredCol <- -1;
         true
     },
 }
 
-/// Set cursor/selection directly (clamped & UTF-8 aligned).
-pub def bufSetSelection(buf: TextBuffer, rawAnchor: Int, rawCursor: Int): Void = {
-    let total = @(buf.totalLen);
-    buf.anchor <- clampOffset(rawAnchor, total);
-    buf.cursor <- clampOffset(rawCursor, total);
-    buf.preferredCol <- -1
-}
-
-/// Move cursor to `newPos`, preserving anchor when `extendSel` is true.
-def moveCursorTo(buf: TextBuffer, newPos: Int, extendSel: Bool, keepPrefCol: Bool): Void = {
-    let p = clampOffset(newPos, @(buf.totalLen));
-    buf.cursor <- p;
-    if (!extendSel) { buf.anchor <- p };
+/// Move all active cursors via `stepFn(Selection) -> Selection` and re-normalize.
+def mapAllSelections(buf: TextBuffer, stepFn: (Selection) -> Selection, keepPrefCol: Bool): Void = {
+    let outRev = cell Nil;
+    for s in @(buf.selections) {
+        outRev <- Cons(stepFn(s), @outRev)
+    };
+    syncPrimaryFromSelections(buf, listRev(@outRev), @(buf.lastAddedIdx));
     if (!keepPrefCol) { buf.preferredCol <- -1 }
 }
 
 pub def bufMoveLeft(buf: TextBuffer, shift: Bool): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
-    if (!shift && hi > lo) {
-        moveCursorTo(buf, lo, false, false)
-    } else {
-        let cur = @(buf.cursor);
-        if (cur <= 0) moveCursorTo(buf, 0, shift, false)
+    let total = @(buf.totalLen);
+    mapAllSelections(buf, s -> {
+        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+        if (!shift && hi > lo) Selection { anchor: lo, cursor: lo }
         else {
-            let (lineIdx, _) = bufOffsetToLineCol(buf, cur);
-            let (ls, _) = bufLineRange(buf, lineIdx);
-            if (cur == ls) {
-                let prev = if (cur >= 2 && bufSlice(buf, cur - 2, cur) == "\r\n") cur - 2 else cur - 1;
-                moveCursorTo(buf, prev, shift, false)
-            } else {
-                let prefix = bufSlice(buf, ls, cur);
-                let prevRel = utf8StepLeftOffset(prefix, strLen(prefix));
-                moveCursorTo(buf, ls + prevRel, shift, false)
-            }
+            let next = prevCharOffset(buf, s.cursor);
+            Selection { anchor: if (shift) s.anchor else next, cursor: next }
         }
-    }
+    }, false)
 }
 
 pub def bufMoveRight(buf: TextBuffer, shift: Bool): Void = {
-    let (lo, hi) = bufSelectionRange(buf);
     let total = @(buf.totalLen);
-    if (!shift && hi > lo) {
-        moveCursorTo(buf, hi, false, false)
-    } else {
-        let cur = @(buf.cursor);
-        if (cur >= total) moveCursorTo(buf, total, shift, false)
+    mapAllSelections(buf, s -> {
+        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+        if (!shift && hi > lo) Selection { anchor: hi, cursor: hi }
         else {
-            let (lineIdx, _) = bufOffsetToLineCol(buf, cur);
-            let (ls, le) = bufLineRange(buf, lineIdx);
-            if (cur >= le) {
-                let next = if (cur + 2 <= total && bufSlice(buf, cur, cur + 2) == "\r\n") cur + 2 else cur + 1;
-                moveCursorTo(buf, next, shift, false)
-            } else {
-                let lineText = bufSlice(buf, ls, le);
-                let rel = clampOffset(cur - ls, strLen(lineText));
-                let nextRel = utf8StepRightOffset(lineText, rel);
-                moveCursorTo(buf, ls + nextRel, shift, false)
-            }
+            let next = nextCharOffset(buf, s.cursor);
+            Selection { anchor: if (shift) s.anchor else next, cursor: next }
         }
-    }
+    }, false)
 }
 
 pub def bufMoveVertical(buf: TextBuffer, deltaLines: Int, shift: Bool): Void = {
-    let (lineIdx, col) = bufOffsetToLineCol(buf, @(buf.cursor));
-    let targetCol = if (@(buf.preferredCol) >= 0) @(buf.preferredCol) else {
-        buf.preferredCol <- col;
-        col
-    };
     let lc = bufLineCount(buf);
-    let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
-    let newOff = bufLineColToOffset(buf, targetLine, targetCol);
-    moveCursorTo(buf, newOff, shift, true)
+    if (!bufHasMultiCursor(buf)) {
+        let (lineIdx, col) = bufOffsetToLineCol(buf, @(buf.cursor));
+        let targetCol = if (@(buf.preferredCol) >= 0) @(buf.preferredCol) else {
+            buf.preferredCol <- col;
+            col
+        };
+        let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
+        let newOff = bufLineColToOffset(buf, targetLine, targetCol);
+        let a = if (shift) @(buf.anchor) else newOff;
+        buf.anchor <- a;
+        buf.cursor <- newOff;
+        buf.selections <- Cons(Selection { anchor: a, cursor: newOff }, Nil)
+    } else {
+        mapAllSelections(buf, s -> {
+            let (lineIdx, col) = bufOffsetToLineCol(buf, s.cursor);
+            let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
+            let newOff = bufLineColToOffset(buf, targetLine, col);
+            Selection { anchor: if (shift) s.anchor else newOff, cursor: newOff }
+        }, true)
+    }
 }
 
 pub def bufMoveHome(buf: TextBuffer, shift: Bool): Void = {
-    let (lineIdx, _) = bufOffsetToLineCol(buf, @(buf.cursor));
-    let (ls, _) = bufLineRange(buf, lineIdx);
-    moveCursorTo(buf, ls, shift, false)
+    mapAllSelections(buf, s -> {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, s.cursor);
+        let (ls, _) = bufLineRange(buf, lineIdx);
+        Selection { anchor: if (shift) s.anchor else ls, cursor: ls }
+    }, false)
 }
 
 pub def bufMoveEnd(buf: TextBuffer, shift: Bool): Void = {
-    let (lineIdx, _) = bufOffsetToLineCol(buf, @(buf.cursor));
-    let (_, le) = bufLineRange(buf, lineIdx);
-    moveCursorTo(buf, le, shift, false)
+    mapAllSelections(buf, s -> {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, s.cursor);
+        let (_, le) = bufLineRange(buf, lineIdx);
+        Selection { anchor: if (shift) s.anchor else le, cursor: le }
+    }, false)
 }
 
-pub def bufMoveDocStart(buf: TextBuffer, shift: Bool): Void = moveCursorTo(buf, 0, shift, false)
-pub def bufMoveDocEnd(buf: TextBuffer, shift: Bool): Void = moveCursorTo(buf, @(buf.totalLen), shift, false)
+pub def bufMoveDocStart(buf: TextBuffer, shift: Bool): Void = {
+    let a = if (shift) @(buf.anchor) else 0;
+    bufSetSelection(buf, a, 0)
+}
+
+pub def bufMoveDocEnd(buf: TextBuffer, shift: Bool): Void = {
+    let end = @(buf.totalLen);
+    let a = if (shift) @(buf.anchor) else end;
+    bufSetSelection(buf, a, end)
+}
 
 pub def bufSelectAll(buf: TextBuffer): Void = {
-    buf.anchor <- 0;
-    buf.cursor <- @(buf.totalLen);
-    buf.preferredCol <- -1
+    bufSetSelection(buf, 0, @(buf.totalLen))
 }
 
+/// Return selected text (joining multiple non-empty selections with `\n` for Sublime Copy).
 pub def bufSelectedText(buf: TextBuffer): String = {
-    let (lo, hi) = bufSelectionRange(buf);
-    bufSlice(buf, lo, hi)
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    if (len(sels) <= 1) {
+        let (lo, hi) = bufSelectionRange(buf);
+        bufSlice(buf, lo, hi)
+    } else {
+        let out = bytesNew();
+        let first = cell true;
+        for s in sels {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (hi > lo) {
+                if (!(@first)) { bytesPushByte(out, 10) };
+                first <- false;
+                bytesPushStr(out, bufSlice(buf, lo, hi))
+            }
+        };
+        bytesToString(out)
+    }
 }
 
-def isWordCharByte(b: Int): Bool = isIdentContByte(b) || b >= 128
+pub def bufIsWordCharByte(b: Int): Bool = isIdentContByte(b) || b >= 128
 
-/// Double-click word selection around `rawOff`.
-pub def bufSelectWordAt(buf: TextBuffer, rawOff: Int): Void = {
+/// Return byte range `(lo, hi)` of the word at `rawOff`.
+pub def bufWordBoundsAt(buf: TextBuffer, rawOff: Int): (Int, Int) = {
     let (lineIdx, _) = bufOffsetToLineCol(buf, rawOff);
     let (ls, le) = bufLineRange(buf, lineIdx);
     let lineText = bufSlice(buf, ls, le);
     let n = strLen(lineText);
-    if (n == 0) {
-        bufSetSelection(buf, ls, ls)
-    } else {
+    if (n == 0) (ls, ls)
+    else {
         let rel = utf8AlignFloor(lineText, clampOffset(rawOff - ls, n));
         let idx = if (rel >= n && n > 0) utf8StepLeftOffset(lineText, n) else rel;
         let b0 = strByteAt(lineText, idx) & 255;
-        let wantWord = isWordCharByte(b0);
+        let wantWord = bufIsWordCharByte(b0);
         let lo = cell idx;
         let loDone = cell false;
         while (@lo > 0 && !(@loDone)) {
             let prev = utf8StepLeftOffset(lineText, @lo);
             let pb = strByteAt(lineText, prev) & 255;
-            if (isWordCharByte(pb) == wantWord) { lo <- prev } else { loDone <- true }
+            if (bufIsWordCharByte(pb) == wantWord) { lo <- prev } else { loDone <- true }
         };
         let hi = cell utf8StepRightOffset(lineText, idx);
         let hiDone = cell false;
         while (@hi < n && !(@hiDone)) {
             let nb = strByteAt(lineText, @hi) & 255;
-            if (isWordCharByte(nb) == wantWord) { hi <- utf8StepRightOffset(lineText, @hi) } else { hiDone <- true }
+            if (bufIsWordCharByte(nb) == wantWord) { hi <- utf8StepRightOffset(lineText, @hi) } else { hiDone <- true }
         };
-        bufSetSelection(buf, ls + @lo, ls + @hi)
+        (ls + @lo, ls + @hi)
+    }
+}
+
+/// Double-click word selection around `rawOff`.
+pub def bufSelectWordAt(buf: TextBuffer, rawOff: Int): Void = {
+    let (lo, hi) = bufWordBoundsAt(buf, rawOff);
+    bufSetSelection(buf, lo, hi)
+}
+
+/// `Alt/Option + Click`: add a cursor at `rawOff`, or remove an existing cursor at `rawOff` if >1 exist.
+pub def bufToggleCursorAt(buf: TextBuffer, rawOff: Int): Void = {
+    let total = @(buf.totalLen);
+    let off = clampOffset(rawOff, total);
+    let sels = @(buf.selections);
+    let cnt = len(sels);
+    let removed = cell false;
+    let keptRev = cell Nil;
+    if (cnt > 1) {
+        for s in sels {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (!(@removed) && off >= lo && off <= hi) {
+                removed <- true
+            } else {
+                keptRev <- Cons(s, @keptRev)
+            }
+        }
+    };
+    if (@removed) {
+        let kept = listRev(@keptRev);
+        syncPrimaryFromSelections(buf, kept, len(kept) - 1)
+    } else {
+        let nextSels = Cons(Selection { anchor: off, cursor: off }, sels);
+        syncPrimaryFromSelections(buf, nextSels, 0);
+        // Set primary cursor to the newly added position
+        let idx = cell 0;
+        let foundIdx = cell 0;
+        for s in @(buf.selections) {
+            if (s.cursor == off) { foundIdx <- @idx };
+            idx <- @idx + 1
+        };
+        syncPrimaryFromSelections(buf, @(buf.selections), @foundIdx)
+    };
+    buf.preferredCol <- -1
+}
+
+/// `Cmd/Ctrl + Shift + L`: split active selection(s) into one caret at the end of each covered line.
+pub def bufSplitSelectionIntoLines(buf: TextBuffer): Void = {
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    let outRev = cell Nil;
+    for s in sels {
+        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+        let (startLine, _) = bufOffsetToLineCol(buf, lo);
+        let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
+        let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
+        let ln = cell startLine;
+        while (@ln <= endLine) {
+            let (_, le) = bufLineRange(buf, @ln);
+            outRev <- Cons(Selection { anchor: le, cursor: le }, @outRev);
+            ln <- @ln + 1
+        }
+    };
+    let next = listRev(@outRev);
+    syncPrimaryFromSelections(buf, next, len(next) - 1);
+    buf.preferredCol <- -1
+}
+
+def selectionAtIndex(sels: List Selection, idx: Int): Option Selection = {
+    let i = cell 0;
+    let found: Cell (Option Selection) = cell None;
+    for s in sels {
+        if (@i == idx) { found <- Some(s) };
+        i <- @i + 1
+    };
+    @found
+}
+
+def hasExactSelection(sels: List Selection, lo: Int, hi: Int, total: Int): Bool = {
+    let hit = cell false;
+    for s in sels {
+        let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+        if (slo == lo && shi == hi) { hit <- true }
+    };
+    @hit
+}
+
+/// Find next unselected occurrence of `needle` strictly after `afterOffset` (wrapping around doc).
+def findNextUnselectedOccurrence(buf: TextBuffer, needle: String, afterOffset: Int, sels: List Selection): Option (Int, Int) = {
+    let matches = bufFindAll(buf, needle, true);
+    let n = vecLen(matches);
+    let total = @(buf.totalLen);
+    if (n == 0) None
+    else {
+        let found: Cell (Option (Int, Int)) = cell None;
+        // Pass 1: >= afterOffset
+        let i = cell 0;
+        while (@i < n && match @found { None -> true, Some(_) -> false }) {
+            match vecGet(matches, @i) {
+                Some((s, e)) if (s >= afterOffset && !hasExactSelection(sels, s, e, total)) -> {
+                    found <- Some((s, e))
+                },
+                _ -> (),
+            };
+            i <- @i + 1
+        };
+        // Pass 2: wrap from 0
+        let j = cell 0;
+        while (@j < n && match @found { None -> true, Some(_) -> false }) {
+            match vecGet(matches, @j) {
+                Some((s, e)) if (!hasExactSelection(sels, s, e, total)) -> {
+                    found <- Some((s, e))
+                },
+                _ -> (),
+            };
+            j <- @j + 1
+        };
+        @found
+    }
+}
+
+/// `Cmd/Ctrl + D`: select current word (if empty), or add the next matching occurrence as a new selection.
+pub def bufSelectNextOccurrence(buf: TextBuffer): Bool = {
+    let sels = @(buf.selections);
+    let total = @(buf.totalLen);
+    let lastIdx = @(buf.lastAddedIdx);
+    let refSel = match selectionAtIndex(sels, lastIdx) {
+        Some(s) -> s,
+        None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
+    };
+    let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
+    if (rLo == rHi && len(sels) == 1) {
+        let (wLo, wHi) = bufWordBoundsAt(buf, rLo);
+        if (wHi > wLo) {
+            bufSetSelection(buf, wLo, wHi);
+            true
+        } else false
+    } else {
+        let needle = bufSlice(buf, rLo, rHi);
+        if (strLen(needle) == 0) false
+        else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
+            None -> false,
+            Some((nLo, nHi)) -> {
+                let nextSels = Cons(Selection { anchor: nLo, cursor: nHi }, sels);
+                let norm = sortAndMergeSelections(nextSels, total);
+                let newIdx = cell 0;
+                let k = cell 0;
+                for s in norm {
+                    let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+                    if (slo == nLo && shi == nHi) { newIdx <- @k };
+                    k <- @k + 1
+                };
+                syncPrimaryFromSelections(buf, norm, @newIdx);
+                true
+            },
+        }
+    }
+}
+
+/// `Cmd/Ctrl + K` followed by `Cmd/Ctrl + D`: skip the most-recently added occurrence and select the next one.
+pub def bufSkipAndSelectNextOccurrence(buf: TextBuffer): Bool = {
+    let sels = @(buf.selections);
+    let cnt = len(sels);
+    let total = @(buf.totalLen);
+    let lastIdx = @(buf.lastAddedIdx);
+    let refSel = match selectionAtIndex(sels, lastIdx) {
+        Some(s) -> s,
+        None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
+    };
+    let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
+    let needle = bufSlice(buf, rLo, rHi);
+    if (strLen(needle) == 0) false
+    else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
+        None -> false,
+        Some((nLo, nHi)) -> {
+            // Remove the skipped selection (at `lastIdx`) and add `(nLo, nHi)`
+            let keptRev = cell Nil;
+            let idx = cell 0;
+            for s in sels {
+                if (@idx != lastIdx || cnt == 1) {
+                    if (@idx != lastIdx) { keptRev <- Cons(s, @keptRev) }
+                };
+                idx <- @idx + 1
+            };
+            let nextSels = Cons(Selection { anchor: nLo, cursor: nHi }, listRev(@keptRev));
+            let norm = sortAndMergeSelections(nextSels, total);
+            let newIdx = cell 0;
+            let k = cell 0;
+            for s in norm {
+                let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+                if (slo == nLo && shi == nHi) { newIdx <- @k };
+                k <- @k + 1
+            };
+            syncPrimaryFromSelections(buf, norm, @newIdx);
+            true
+        },
     }
 }
 

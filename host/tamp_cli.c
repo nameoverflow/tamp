@@ -1,6 +1,12 @@
-/* Cross-platform CLI argument reader for Carafe `owns_main = true` native apps.
- * Works identically on macOS (`_NSGetArgc`/`_NSGetArgv`), Linux (`/proc/self/cmdline`),
- * and Windows (`GetCommandLineW` + `CommandLineToArgvW` -> UTF-8).
+/* Cross-platform CLI argument & live keyboard modifier reader for Carafe `owns_main = true` apps.
+ * Works identically on macOS (`_NSGetArgc`/`_NSGetArgv` + CoreGraphics modifier flags),
+ * Linux (`/proc/self/cmdline` + X11 modifier hook), and Windows (`GetCommandLineW` + `GetKeyState`).
+ *
+ * Modifier bitmask returned by `tamp_host_modifiers()`:
+ *   bit 0 (1): Alt / Option
+ *   bit 1 (2): Control
+ *   bit 2 (4): Command / Super
+ *   bit 3 (8): Shift
  */
 
 #include <stdint.h>
@@ -9,6 +15,7 @@
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <CoreGraphics/CoreGraphics.h>
 
 int32_t tamp_host_arg_count(void) {
     int *p = _NSGetArgc();
@@ -21,6 +28,16 @@ const char *tamp_host_arg_at(int32_t idx) {
     if (!pc || !pv || !(*pv) || idx < 0 || idx >= *pc) return "";
     const char *s = (*pv)[idx];
     return s ? s : "";
+}
+
+int32_t tamp_host_modifiers(void) {
+    CGEventFlags f = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    int32_t m = 0;
+    if (f & kCGEventFlagMaskAlternate) m |= 1;
+    if (f & kCGEventFlagMaskControl)   m |= 2;
+    if (f & kCGEventFlagMaskCommand)   m |= 4;
+    if (f & kCGEventFlagMaskShift)     m |= 8;
+    return m;
 }
 
 #elif defined(_WIN32)
@@ -70,13 +87,27 @@ const char *tamp_host_arg_at(int32_t idx) {
     return g_win_argv[idx] ? g_win_argv[idx] : "";
 }
 
+int32_t tamp_host_modifiers(void) {
+    int32_t m = 0;
+    if (GetKeyState(VK_MENU) < 0)    m |= 1;
+    if (GetKeyState(VK_CONTROL) < 0) m |= 2;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) m |= 4;
+    if (GetKeyState(VK_SHIFT) < 0)   m |= 8;
+    return m;
+}
+
 #else
-/* Linux / POSIX: read NUL-delimited `/proc/self/cmdline`. */
+/* Linux / POSIX: read NUL-delimited `/proc/self/cmdline` + X11 modifier state hook. */
 #include <stdio.h>
 
 static int g_linux_argc = -1;
 static char *g_linux_buf = NULL;
 static char **g_linux_argv = NULL;
+static int32_t g_linux_mods = 0;
+
+void tamp_linux_set_modifiers(int32_t mods) {
+    g_linux_mods = mods;
+}
 
 static void tamp_linux_init_args(void) {
     if (g_linux_argc >= 0) return;
@@ -127,5 +158,9 @@ const char *tamp_host_arg_at(int32_t idx) {
     tamp_linux_init_args();
     if (!g_linux_argv || idx < 0 || idx >= g_linux_argc) return "";
     return g_linux_argv[idx] ? g_linux_argv[idx] : "";
+}
+
+int32_t tamp_host_modifiers(void) {
+    return g_linux_mods;
 }
 #endif

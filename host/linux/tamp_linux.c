@@ -18,6 +18,7 @@
 #include <pango/pangocairo.h>
 
 /* Sidra exports provided by tamp (`src/main.sdr`) */
+extern void tamp_linux_set_modifiers(int32_t mods);
 extern void __sidra_carafe_boot(void);
 extern void carafe_init(double w, double h, void *fv);
 extern uint8_t carafe_step_frame(double w, double h, void *fv);
@@ -435,7 +436,12 @@ int main(int argc, char **argv) {
                     g_redraw_needed = 1;
                 }
                 break;
-            case ButtonPress:
+            case ButtonPress: {
+                int32_t mods = ((ev.xbutton.state & Mod1Mask) ? 1 : 0)
+                             | ((ev.xbutton.state & ControlMask) ? 2 : 0)
+                             | ((ev.xbutton.state & Mod4Mask) ? 4 : 0)
+                             | ((ev.xbutton.state & ShiftMask) ? 8 : 0);
+                tamp_linux_set_modifiers(mods);
                 if (ev.xbutton.button == 1) {
                     dragging = 1;
                     carafe_pointer_down((double)ev.xbutton.x, (double)ev.xbutton.y, NULL);
@@ -448,6 +454,7 @@ int main(int argc, char **argv) {
                     g_redraw_needed = 1;
                 }
                 break;
+            }
             case ButtonRelease:
                 if (ev.xbutton.button == 1) {
                     dragging = 0;
@@ -461,6 +468,11 @@ int main(int argc, char **argv) {
                 g_redraw_needed = 1;
                 break;
             case KeyPress: {
+                int32_t mods = ((ev.xkey.state & Mod1Mask) ? 1 : 0)
+                             | ((ev.xkey.state & ControlMask) ? 2 : 0)
+                             | ((ev.xkey.state & Mod4Mask) ? 4 : 0)
+                             | ((ev.xkey.state & ShiftMask) ? 8 : 0);
+                tamp_linux_set_modifiers(mods);
                 char buf[32];
                 KeySym ks = NoSymbol;
                 int len = XLookupString(&ev.xkey, buf, sizeof(buf) - 1, &ks, NULL);

@@ -1,7 +1,7 @@
 // `tamp` Workspace & Multi-Tab State (`src/app_state.sdr`)
-// Pure-Sidra application state managing tabs, Piece-Table documents, file I/O,
-// Find/Replace, Goto Line, Structured View mode switching, Command Palette actions,
-// and keyboard/IME dispatch. Zero FFI (fully testable headlessly).
+// Pure-Sidra application state managing tabs, Piece-Table documents, Sublime Multi-Select,
+// 80/20 Vim Mode, 120Hz Code Minimap toggle, file I/O, Find/Replace, Goto Line,
+// Structured View switching, Command Palette actions, and keyboard/IME dispatch.
 
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
@@ -18,18 +18,27 @@ use carafe_ui.theme.{theme, setDarkTheme}
 use tamp.buffer_kernel.wrapMatchIndex
 use tamp.buffer.{
     TextBuffer, bufFromString, bufText, bufLen, bufLineCount, bufVersion, bufIsDirty, bufMarkSaved,
-    bufCursor, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufInsertNewlineAutoIndent,
+    bufCursor, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufPasteText, bufInsertNewlineAutoIndent,
     bufBackspace, bufDelete, bufIndentLines, bufUndo, bufRedo,
     bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
     bufMoveDocStart, bufMoveDocEnd, bufSelectAll, bufSelectedText, bufSetSelection,
+    bufSelectionCount, bufHasMultiCursor, bufCollapseToPrimary,
+    bufSelectNextOccurrence, bufSkipAndSelectNextOccurrence, bufSplitSelectionIntoLines,
     bufGotoLine, bufFindAll, bufReplaceRange, bufReplaceAll
+}
+use tamp.vim_kernel.{VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch}
+use tamp.vim.{
+    VimState, VimCallbacks, vimStateNew, vimIsEnabled, vimCurrentMode, vimToggleEnabled,
+    vimSetEnabled, vimShouldAllowIme, vimShouldUseBlockCursor,
+    vimHandleKey, vimRecordInsertText, vimRecordInsertBackspace
 }
 use tamp.structured.{
     StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, detectStructuredFormat
 }
 use tamp.highlight.{LineHighlightCache, lineHighlightCacheNew, detectLanguage}
 use tamp.editor_view.{
-    EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible, editorRevealLineCentered
+    EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible,
+    editorRevealLineCentered, editorViewportLineCount
 }
 use tamp.structured_view.{StructuredViewState, structuredStateNew}
 
@@ -68,6 +77,10 @@ pub data AppState {
     tabs: Signal (List TabDoc),
     activeTabId: Signal Int,
     nextTabId: Cell Int,
+    vim: VimState,
+    showMinimap: Signal Bool,
+    cursorCount: Signal Int,
+    chordCmdK: Cell Bool,
     findOpen: Signal Bool,
     findQuery: Signal String,
     replaceQuery: Signal String,
@@ -78,7 +91,7 @@ pub data AppState {
     gotoOpen: Signal Bool,
     gotoQuery: Signal String,
     paletteOpen: Signal Bool,
-    pathDialogMode: Signal Int, // 0 = closed, 1 = Open Path, 2 = Save As
+    pathDialogMode: Signal Int,
     pathDialogInput: Signal String,
     splitRatio: Signal Float,
     toastCtrl: ToastController,
@@ -89,7 +102,6 @@ pub data AppState {
     pathFocus: FocusController,
 }
 
-/// Format byte size cleanly (`42 B`, `12.4 KB`, `3.2 MB`).
 pub def formatByteSize(bytes: Int): String = {
     if (bytes < 1024) intToStr(bytes) + " B"
     else if (bytes < 1048576) {
@@ -126,13 +138,16 @@ def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc = 
     }
 }
 
-/// Create a fresh `AppState` with an initial clean scratch tab.
 pub def appStateNew(): AppState = {
     let firstTab = makeTabDoc(1, "Untitled", "", "");
     AppState {
         tabs: signal(Cons(firstTab, Nil)),
         activeTabId: signal(1),
         nextTabId: cell 2,
+        vim: vimStateNew(),
+        showMinimap: signal(true),
+        cursorCount: signal(1),
+        chordCmdK: cell false,
         findOpen: signal(false),
         findQuery: signal(""),
         replaceQuery: signal(""),
@@ -210,11 +225,56 @@ pub def appSyncTabMetrics(app: AppState, tab: TabDoc): Void = {
     let _ = setEq(tab.cursorCol, col0 + 1);
     let _ = setEq(tab.byteSize, bufLen(tab.buf));
     let _ = setEq(tab.lineCount, bufLineCount(tab.buf));
+    let _ = setEq(app.cursorCount, bufSelectionCount(tab.buf));
     app.imeGen <- @(app.imeGen) + 1;
     editorBumpPaint(tab.vp);
     if (peek(app.findOpen)) {
         appRunFind(app)
     }
+}
+
+pub def appToggleVimMode(app: AppState): Void = {
+    let on = vimToggleEnabled(app.vim);
+    app.imeGen <- @(app.imeGen) + 1;
+    match appActiveTab(app) {
+        Some(tab) -> editorBumpPaint(tab.vp),
+        None -> (),
+    };
+    appNotify(app, if (on) "Vim Mode enabled" else "Vim Mode disabled")
+}
+
+pub def appToggleMinimap(app: AppState): Void = {
+    let next = !peek(app.showMinimap);
+    set(app.showMinimap, next);
+    match appActiveTab(app) {
+        Some(tab) -> editorBumpPaint(tab.vp),
+        None -> (),
+    }
+}
+
+pub def appSelectNextOccurrence(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        let ok = if (@(app.chordCmdK)) {
+            app.chordCmdK <- false;
+            bufSkipAndSelectNextOccurrence(tab.buf)
+        } else {
+            bufSelectNextOccurrence(tab.buf)
+        };
+        if (ok) {
+            editorEnsureCaretVisible(tab.buf, tab.vp);
+            appSyncTabMetrics(app, tab)
+        }
+    },
+}
+
+pub def appSplitSelectionIntoLines(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        bufSplitSelectionIntoLines(tab.buf);
+        editorEnsureCaretVisible(tab.buf, tab.vp);
+        appSyncTabMetrics(app, tab)
+    },
 }
 
 pub def appNewScratchTab(app: AppState): TabDoc = {
@@ -223,17 +283,15 @@ pub def appNewScratchTab(app: AppState): TabDoc = {
     let tab = makeTabDoc(id, "Untitled-" + intToStr(id), "", "");
     set(app.tabs, listAppend(peek(app.tabs), Cons(tab, Nil)));
     set(app.activeTabId, id);
+    let _ = setEq(app.cursorCount, 1);
     app.editorActive <- true;
     tab
 }
 
-/// Open a file from disk (or create a new tab bound to `path` if it does not yet exist).
-/// Replaces the initial untouched empty scratch tab automatically for crisp CLI startup.
 pub def appOpenPath(app: AppState, rawPath: String): Bool = {
     let p = strTrim(rawPath);
     if (strLen(p) == 0) false
     else {
-        // Focus existing tab if already open
         let existingId = cell (-1);
         for t in peek(app.tabs) {
             if (peek(t.filePath) == p) { existingId <- t.id }
@@ -255,7 +313,6 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
                     let id = @(app.nextTabId);
                     app.nextTabId <- id + 1;
                     let newTab = makeTabDoc(id, title, p, content);
-                    // Replace solitary untouched blank scratch tab cleanly
                     let curTabs = peek(app.tabs);
                     let nextTabs = match curTabs {
                         Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
@@ -273,7 +330,6 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
     }
 }
 
-/// Open an in-memory buffer with explicit filename & content (used by native file picker & tests).
 pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
     let id = @(app.nextTabId);
     app.nextTabId <- id + 1;
@@ -313,6 +369,7 @@ pub def appCloseTab(app: AppState, tabId: Int): Void = {
             }
         },
     };
+    let _ = setEq(app.cursorCount, match appActiveTab(app) { Some(t) -> bufSelectionCount(t.buf), None -> 1 });
     app.editorActive <- true
 }
 
@@ -365,7 +422,6 @@ pub def appSetViewMode(app: AppState, mode: ViewMode): Void = match appActiveTab
     None -> (),
     Some(tab) -> {
         if (mode != ModeSource && peek(tab.structuredFmt) == FmtNone) {
-            // Default to JSON when user manually enters structured view on an untitled/plain tab
             set(tab.structuredFmt, FmtJson)
         };
         set(tab.viewMode, mode);
@@ -532,22 +588,57 @@ pub def appSubmitGoto(app: AppState): Void = {
     }
 }
 
-/// Handle global app-wide shortcuts (`Cmd/Ctrl + P/F/G/O/S/N/W/1/2/3/Shift+T`).
-/// Returns `true` if consumed.
-pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, cmd: Bool): Bool = {
+def makeVimCallbacks(app: AppState, tab: TabDoc): VimCallbacks = VimCallbacks {
+    saveFile: () -> appSaveActive(app),
+    closeTab: force -> {
+        if (!force && bufIsDirty(tab.buf)) {
+            appNotifyError(app, "Unsaved changes — use :wq to save or :q! to discard")
+        } else {
+            appCloseTab(app, tab.id)
+        }
+    },
+    jumpToLine: ln1 -> appJumpToLine(app, ln1, false),
+    notify: msg -> appNotify(app, msg),
+    viewportLines: () -> editorViewportLineCount(tab.vp),
+}
+
+/// Handle global app-wide shortcuts (`Cmd/Ctrl + P/F/G/O/S/N/W/D/K/Shift+L/M/1/2/3/Shift+T`).
+pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnly: Bool, cmd: Bool): Bool = {
     if (!cmd) false
-    else if (key == "p" || key == "P" || key == "k" || key == "K") {
+    else if (ctrlOnly && vimIsEnabled(app.vim) && vimCurrentMode(app.vim) != VimInsert
+        && (key == "d" || key == "D" || key == "u" || key == "U" || key == "r" || key == "R")) {
+        // Reserve Ctrl+d / Ctrl+u / Ctrl+r for Vim Normal/Visual motions & redo
+        false
+    } else if (key == "k" || key == "K") {
+        app.chordCmdK <- true;
+        true
+    } else if (key == "d" || key == "D") {
+        appSelectNextOccurrence(app);
+        true
+    } else if (shift && (key == "l" || key == "L")) {
+        app.chordCmdK <- false;
+        appSplitSelectionIntoLines(app);
+        true
+    } else if (key == "m" || key == "M") {
+        app.chordCmdK <- false;
+        appToggleMinimap(app);
+        true
+    } else if (key == "p" || key == "P") {
+        app.chordCmdK <- false;
         let next = !peek(app.paletteOpen);
         set(app.paletteOpen, next);
         app.editorActive <- !next;
         true
     } else if (key == "f" || key == "F") {
+        app.chordCmdK <- false;
         appOpenFind(app);
         true
     } else if (key == "g" || key == "G") {
+        app.chordCmdK <- false;
         appOpenGoto(app);
         true
     } else if (key == "s" || key == "S") {
+        app.chordCmdK <- false;
         if (shift) {
             set(app.pathDialogInput, match appActiveTab(app) { Some(t) -> peek(t.filePath), None -> "" });
             set(app.pathDialogMode, 2);
@@ -559,140 +650,176 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, cmd: Bo
         };
         true
     } else if (key == "o" || key == "O") {
+        app.chordCmdK <- false;
         set(app.pathDialogInput, "");
         set(app.pathDialogMode, 1);
         app.editorActive <- false;
         focusInput(app.pathFocus);
         true
     } else if (key == "n" || key == "N") {
+        app.chordCmdK <- false;
         let _ = appNewScratchTab(app);
         true
     } else if (key == "w" || key == "W") {
+        app.chordCmdK <- false;
         appCloseTab(app, peek(app.activeTabId));
         true
     } else if (key == "1") {
+        app.chordCmdK <- false;
         appSetViewMode(app, ModeSource);
         true
     } else if (key == "2") {
+        app.chordCmdK <- false;
         appSetViewMode(app, ModeStructured);
         true
     } else if (key == "3") {
+        app.chordCmdK <- false;
         appSetViewMode(app, ModeSplit);
         true
     } else if (shift && (key == "t" || key == "T")) {
+        app.chordCmdK <- false;
         appToggleTheme(app);
         true
-    } else false
+    } else {
+        app.chordCmdK <- false;
+        false
+    }
 }
 
-/// Handle editing keys directly on the active GPU editor buffer.
-pub def appHandleEditorKey(app: AppState, key: String, shift: Bool, cmd: Bool): Bool = {
-    if (appHandleGlobalShortcut(app, key, shift, cmd)) true
-    else if (key == "Escape") {
-        appCloseBars(app)
-    } else match appActiveTab(app) {
-        None -> false,
+/// Handle editing keys directly on the active GPU editor buffer (with Vim Mode + Multi-Select support).
+pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: Bool, cmd: Bool): Bool = {
+    if (appHandleGlobalShortcut(app, key, shift, ctrlOnly, cmd)) true
+    else match appActiveTab(app) {
+        None -> if (key == "Escape") appCloseBars(app) else false,
         Some(tab) -> {
             let buf = tab.buf;
-            tab.vp.highlightLine <- -1;
-            let handled = if (cmd && (key == "a" || key == "A")) {
-                bufSelectAll(buf);
-                true
-            } else if (cmd && (key == "c" || key == "C")) {
-                let sel = bufSelectedText(buf);
-                if (strLen(sel) > 0) { copyText(sel) };
-                true
-            } else if (cmd && (key == "x" || key == "X")) {
-                let sel = bufSelectedText(buf);
-                if (strLen(sel) > 0) {
-                    copyText(sel);
-                    bufInsertText(buf, "")
-                };
-                true
-            } else if (cmd && (key == "v" || key == "V")) {
-                pasteText(pasted -> {
-                    if (strLen(pasted) > 0) {
-                        bufInsertText(buf, pasted);
-                        editorEnsureCaretVisible(buf, tab.vp);
-                        appSyncTabMetrics(app, tab)
-                    }
-                });
-                true
-            } else if (cmd && (key == "z" || key == "Z")) {
-                let _ = if (shift) bufRedo(buf) else bufUndo(buf);
-                true
-            } else if (cmd && (key == "y" || key == "Y")) {
-                let _ = bufRedo(buf);
-                true
-            } else if (cmd && key == "ArrowUp") {
-                bufMoveDocStart(buf, shift);
-                true
-            } else if (cmd && key == "ArrowDown") {
-                bufMoveDocEnd(buf, shift);
-                true
-            } else if (cmd && key == "ArrowLeft") {
-                bufMoveHome(buf, shift);
-                true
-            } else if (cmd && key == "ArrowRight") {
-                bufMoveEnd(buf, shift);
-                true
-            } else if (key == "Backspace") {
-                bufBackspace(buf);
-                true
-            } else if (key == "Delete") {
-                bufDelete(buf);
-                true
-            } else if (key == "Enter") {
-                bufInsertNewlineAutoIndent(buf);
-                true
-            } else if (key == "Tab") {
-                bufIndentLines(buf, shift);
-                true
-            } else if (key == "ArrowLeft") {
-                bufMoveLeft(buf, shift);
-                true
-            } else if (key == "ArrowRight") {
-                bufMoveRight(buf, shift);
-                true
-            } else if (key == "ArrowUp") {
-                bufMoveVertical(buf, -1, shift);
-                true
-            } else if (key == "ArrowDown") {
-                bufMoveVertical(buf, 1, shift);
-                true
-            } else if (key == "Home") {
-                bufMoveHome(buf, shift);
-                true
-            } else if (key == "End") {
-                bufMoveEnd(buf, shift);
-                true
-            } else if (key == "PageUp" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 172)) {
-                bufMoveVertical(buf, -24, shift);
-                true
-            } else if (key == "PageDown" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 173)) {
-                bufMoveVertical(buf, 24, shift);
-                true
-            } else if (key == "F3") {
-                appFindNext(app, if (shift) -1 else 1);
-                true
-            } else false;
-
-            if (handled) {
+            tab.vp.interacted <- true;
+            // 1. Route through Vim Mode first when enabled
+            let cb = makeVimCallbacks(app, tab);
+            if (vimHandleKey(app.vim, buf, key, shift, ctrlOnly, cmd, cb)) {
                 editorEnsureCaretVisible(buf, tab.vp);
-                appSyncTabMetrics(app, tab)
-            };
-            handled
+                appSyncTabMetrics(app, tab);
+                true
+            } else if (key == "Escape") {
+                if (appCloseBars(app)) true
+                else if (bufHasMultiCursor(buf)) {
+                    bufCollapseToPrimary(buf);
+                    appSyncTabMetrics(app, tab);
+                    true
+                } else false
+            } else {
+                tab.vp.highlightLine <- -1;
+                let handled = if (cmd && (key == "a" || key == "A")) {
+                    bufSelectAll(buf);
+                    true
+                } else if (cmd && (key == "c" || key == "C")) {
+                    let sel = bufSelectedText(buf);
+                    if (strLen(sel) > 0) { copyText(sel) };
+                    true
+                } else if (cmd && (key == "x" || key == "X")) {
+                    let sel = bufSelectedText(buf);
+                    if (strLen(sel) > 0) {
+                        copyText(sel);
+                        bufInsertText(buf, "")
+                    };
+                    true
+                } else if (cmd && (key == "v" || key == "V")) {
+                    pasteText(pasted -> {
+                        if (strLen(pasted) > 0) {
+                            bufPasteText(buf, pasted);
+                            vimRecordInsertText(app.vim, pasted);
+                            editorEnsureCaretVisible(buf, tab.vp);
+                            appSyncTabMetrics(app, tab)
+                        }
+                    });
+                    true
+                } else if (cmd && (key == "z" || key == "Z")) {
+                    let _ = if (shift) bufRedo(buf) else bufUndo(buf);
+                    true
+                } else if (cmd && (key == "y" || key == "Y")) {
+                    let _ = bufRedo(buf);
+                    true
+                } else if (cmd && key == "ArrowUp") {
+                    bufMoveDocStart(buf, shift);
+                    true
+                } else if (cmd && key == "ArrowDown") {
+                    bufMoveDocEnd(buf, shift);
+                    true
+                } else if (cmd && key == "ArrowLeft") {
+                    bufMoveHome(buf, shift);
+                    true
+                } else if (cmd && key == "ArrowRight") {
+                    bufMoveEnd(buf, shift);
+                    true
+                } else if (key == "Backspace") {
+                    bufBackspace(buf);
+                    vimRecordInsertBackspace(app.vim);
+                    true
+                } else if (key == "Delete") {
+                    bufDelete(buf);
+                    true
+                } else if (key == "Enter") {
+                    bufInsertNewlineAutoIndent(buf);
+                    vimRecordInsertText(app.vim, "\n");
+                    true
+                } else if (key == "Tab") {
+                    bufIndentLines(buf, shift);
+                    if (!shift) { vimRecordInsertText(app.vim, "  ") };
+                    true
+                } else if (key == "ArrowLeft") {
+                    bufMoveLeft(buf, shift);
+                    true
+                } else if (key == "ArrowRight") {
+                    bufMoveRight(buf, shift);
+                    true
+                } else if (key == "ArrowUp") {
+                    bufMoveVertical(buf, -1, shift);
+                    true
+                } else if (key == "ArrowDown") {
+                    bufMoveVertical(buf, 1, shift);
+                    true
+                } else if (key == "Home") {
+                    bufMoveHome(buf, shift);
+                    true
+                } else if (key == "End") {
+                    bufMoveEnd(buf, shift);
+                    true
+                } else if (key == "PageUp" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 172)) {
+                    bufMoveVertical(buf, -24, shift);
+                    true
+                } else if (key == "PageDown" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 173)) {
+                    bufMoveVertical(buf, 24, shift);
+                    true
+                } else if (key == "F3") {
+                    appFindNext(app, if (shift) -1 else 1);
+                    true
+                } else false;
+
+                if (handled) {
+                    editorEnsureCaretVisible(buf, tab.vp);
+                    appSyncTabMetrics(app, tab)
+                };
+                handled
+            }
         },
     }
 }
 
+pub def appHandleEditorKey(app: AppState, key: String, shift: Bool, cmd: Bool): Bool =
+    appHandleEditorKeyEx(app, key, shift, false, cmd)
+
 pub def appHandleEditorText(app: AppState, txt: String): Void = {
     if (strLen(txt) > 0) {
-        match appActiveTab(app) {
+        if (vimIsEnabled(app.vim) && vimCurrentMode(app.vim) != VimInsert) {
+            let _ = appHandleEditorKeyEx(app, txt, false, false, false);
+            ()
+        } else match appActiveTab(app) {
             Some(tab) -> {
+                tab.vp.interacted <- true;
                 tab.vp.highlightLine <- -1;
                 bufSetPreedit(tab.buf, "");
                 bufInsertText(tab.buf, txt);
+                vimRecordInsertText(app.vim, txt);
                 editorEnsureCaretVisible(tab.buf, tab.vp);
                 appSyncTabMetrics(app, tab)
             },
@@ -702,23 +829,32 @@ pub def appHandleEditorText(app: AppState, txt: String): Void = {
 }
 
 pub def appHandleEditorPreedit(app: AppState, pre: String): Void = {
-    match appActiveTab(app) {
-        Some(tab) -> {
-            bufSetPreedit(tab.buf, pre);
-            app.imeGen <- @(app.imeGen) + 1;
-            editorBumpPaint(tab.vp)
-        },
-        None -> (),
+    if (vimShouldAllowIme(app.vim)) {
+        match appActiveTab(app) {
+            Some(tab) -> {
+                bufSetPreedit(tab.buf, pre);
+                app.imeGen <- @(app.imeGen) + 1;
+                editorBumpPaint(tab.vp)
+            },
+            None -> (),
+        }
     }
 }
 
 pub def appHandleEditorCommit(app: AppState, committed: String): Void = {
-    match appActiveTab(app) {
+    if (vimIsEnabled(app.vim) && vimCurrentMode(app.vim) != VimInsert) {
+        if (strLen(committed) > 0) {
+            let _ = appHandleEditorKeyEx(app, committed, false, false, false);
+            ()
+        }
+    } else match appActiveTab(app) {
         Some(tab) -> {
             bufSetPreedit(tab.buf, "");
             if (strLen(committed) > 0) {
+                tab.vp.interacted <- true;
                 tab.vp.highlightLine <- -1;
                 bufInsertText(tab.buf, committed);
+                vimRecordInsertText(app.vim, committed);
                 editorEnsureCaretVisible(tab.buf, tab.vp);
                 appSyncTabMetrics(app, tab)
             } else {

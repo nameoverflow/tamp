@@ -19,11 +19,14 @@ use carafe.{
 use carafe.host.{envHost, systemDarkMode, carafeHostMeasureText}
 use carafe_ui.theme.setDarkTheme
 use carafe_ui.overlay.installCarafeThemeBridge
-use tamp.platform.cliFileArgs
+use std.vec.{vecLen, vecGet}
+use tamp.platform.{cliFileArgs, cliHasVimFlag, cliSelectPattern, hostAltHeld, hostCtrlOnlyHeld}
+use tamp.buffer.{Selection, bufFindAll, bufSetSelections}
+use tamp.vim.{vimSetEnabled, vimShouldAllowIme}
 use tamp.editor_view.editorCaretScreenRect
 use tamp.app_state.{
-    AppState, appStateNew, appActiveTab, appOpenPath,
-    appHandleGlobalShortcut, appHandleEditorKey, appHandleEditorText,
+    AppState, appStateNew, appActiveTab, appOpenPath, appSyncTabMetrics,
+    appHandleGlobalShortcut, appHandleEditorKeyEx, appHandleEditorText,
     appHandleEditorPreedit, appHandleEditorCommit, appCloseBars
 }
 use tamp.app_ui.tampAppView
@@ -40,12 +43,37 @@ pub def carafe_init(w: Float, h: Float): Void = {
     installCarafeThemeBridge();
     setDarkTheme(systemDarkMode());
     let app = appStateNew();
+    if (cliHasVimFlag()) { vimSetEnabled(app.vim, true) };
     for path in cliFileArgs() {
         let _ = appOpenPath(app, path);
         ()
     };
+    let selPat = cliSelectPattern();
+    if (strLen(selPat) > 0) {
+        match appActiveTab(app) {
+            Some(tab) -> {
+                let matches = bufFindAll(tab.buf, selPat, true);
+                let mn = vecLen(matches);
+                if (mn > 0) {
+                    let cap = if (mn > 8) 8 else mn;
+                    let selsRev = cell Nil;
+                    let k = cell 0;
+                    while (@k < cap) {
+                        match vecGet(matches, @k) {
+                            Some((s, e)) -> { selsRev <- Cons(Selection { anchor: s, cursor: e }, @selsRev) },
+                            None -> (),
+                        };
+                        k <- @k + 1
+                    };
+                    bufSetSelections(tab.buf, @selsRev);
+                    appSyncTabMetrics(app, tab)
+                }
+            },
+            None -> (),
+        }
+    };
     appSt <- Some(app);
-    let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono));
+    let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono, hostAltHeld));
     appRt <- Some(rt);
     let _ = runtimeStepFrame(rt, w, h);
     ()
@@ -138,8 +166,9 @@ pub def carafe_reset_anim_clock(): Void = match @appRt {
 
 pub def carafe_key_down(key: String, shift: Bool, cmd: Bool): Void = match (@appRt, @appSt) {
     (Some(rt), Some(app)) -> {
+        let ctrlOnly = hostCtrlOnlyHeld();
         if (isCarafeInputFocused(rt)) {
-            if (cmd && appHandleGlobalShortcut(app, key, shift, cmd)) {
+            if (cmd && appHandleGlobalShortcut(app, key, shift, ctrlOnly, cmd)) {
                 ()
             } else if (key == "Escape" && appCloseBars(app)) {
                 runtimeBlur(rt)
@@ -147,7 +176,7 @@ pub def carafe_key_down(key: String, shift: Bool, cmd: Bool): Void = match (@app
                 runtimeKeyDown(rt, key, shift, cmd)
             }
         } else {
-            if (!(appHandleEditorKey(app, key, shift, cmd))) {
+            if (!(appHandleEditorKeyEx(app, key, shift, ctrlOnly, cmd))) {
                 runtimeKeyDown(rt, key, shift, cmd)
             }
         }
@@ -186,7 +215,7 @@ pub def carafe_ime_commit(txt: String): Void = match (@appRt, @appSt) {
 pub def carafe_ime_info(field: Int32): Int32 = match (@appRt, @appSt) {
     (Some(rt), Some(app)) -> {
         if (isCarafeInputFocused(rt)) intToI32(runtimeImeInfo(rt, i32ToInt(field)))
-        else if (@(app.editorActive)) {
+        else if (@(app.editorActive) && vimShouldAllowIme(app.vim)) {
             let f = i32ToInt(field);
             if (f == 0) 1i32
             else if (f == 8) intToI32(@(app.imeGen))
@@ -347,6 +376,7 @@ pub def carafe_hmr_dispose(): Void = match @appRt {
 
 pub def main(): Void = {
     carafe_init(1160.0, 760.0);
+    let _ = carafe_ime_info(0i32);
     carafe_key_down("", false, false);
     carafe_text_input("")
 }

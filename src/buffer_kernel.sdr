@@ -241,3 +241,110 @@ pub verified def wrapMatchIndex(cur: Int, delta: Int, count: Int): Int
         else next
     }
 }
+
+// ============================================================================
+// Multi-Select Sorting, Deduplication & Overlap-Merge Verified Kernels
+// ============================================================================
+
+/// Decide whether two sorted normalized selections `[lo1, hi1]` and `[lo2, hi2]` (`lo1 <= lo2`)
+/// must merge or deduplicate:
+/// - Identical carets (`lo1 == hi1 && lo2 == hi2 && lo1 == lo2`) deduplicate.
+/// - Distinct carets (`lo1 == hi1 && lo2 == hi2 && lo1 < lo2`) remain separate.
+/// - When either range is non-empty, touching or overlapping ranges (`lo2 <= hi1`) merge.
+pub verified def selectionsShouldMerge(lo1: Int, hi1: Int, lo2: Int, hi2: Int): Bool
+    requires 0 <= lo1 && lo1 <= hi1 && lo1 <= lo2 && lo2 <= hi2
+    ensures m -> (lo2 > hi1 ==> !m)
+        && (lo1 == hi1 && lo2 == hi2 ==> (m <==> lo1 == lo2))
+        && ((hi1 > lo1 || hi2 > lo2) ==> (m <==> lo2 <= hi1))
+= if (lo1 == hi1 && lo2 == hi2) lo1 == lo2
+  else lo2 <= hi1
+
+/// Merge two sorted overlapping/duplicate selections `[lo1, hi1]` and `[lo2, hi2]` into their hull.
+pub verified def mergeSelectionSpan(lo1: Int, hi1: Int, lo2: Int, hi2: Int): (Int, Int)
+    requires 0 <= lo1 && lo1 <= hi1 && lo1 <= lo2 && lo2 <= hi2
+    ensures res -> {
+        let (mlo, mhi) = res;
+        mlo == lo1 && mhi >= hi1 && mhi >= hi2 && mlo <= mhi
+    }
+= (lo1, if (hi2 > hi1) hi2 else hi1)
+
+/// Comparison predicate ordering two normalized ranges by `(lo, hi)` for stable multi-cursor sorting.
+pub verified def selectionPrecedes(lo1: Int, hi1: Int, lo2: Int, hi2: Int): Bool
+    ensures p -> p <==> (lo1 < lo2 || (lo1 == lo2 && hi1 <= hi2))
+= lo1 < lo2 || (lo1 == lo2 && hi1 <= hi2)
+
+// ============================================================================
+// 120Hz GPU Code Minimap Sampling & Viewport-Slider Verified Kernels
+// ============================================================================
+
+/// Uniformly map a minimap visual row slot `slotIdx in [0, slotCount)` into a valid 0-based
+/// source line index inside `[0, totalLines - 1]`. Handles 100k+ line files in O(1) without overflow.
+pub verified def minimapSampleLine(slotIdx: Int, slotCount: Int, totalLines: Int): Int
+    requires slotCount >= 1 && slotIdx >= 0 && slotIdx < slotCount
+        && totalLines >= 1 && totalLines <= 100000000 && slotCount <= 10000
+    ensures ln -> ln >= 0 && ln < totalLines
+        && (totalLines <= slotCount && slotIdx < totalLines ==> ln == slotIdx)
+= if (totalLines <= slotCount) {
+    if (slotIdx < totalLines) slotIdx else totalLines - 1
+  } else {
+    let raw = (slotIdx * totalLines) / slotCount;
+    if (raw < 0) 0 else if (raw >= totalLines) totalLines - 1 else raw
+  }
+
+/// Compute `(sliderY, sliderH)` strictly bounded inside `[0, trackH]` for the minimap viewport slider.
+pub verified def minimapSliderGeom(
+    scrollY: Int,
+    viewportH: Int,
+    totalH: Int,
+    trackH: Int,
+    minSliderH: Int
+): (Int, Int)
+    requires viewportH >= 0 && totalH >= 1 && totalH <= 1000000000
+        && trackH >= 1 && trackH <= 100000 && minSliderH >= 1 && minSliderH <= 1000
+    ensures res -> {
+        let (sy, sh) = res;
+        sy >= 0 && sh >= 0 && sh <= trackH && sy + sh <= trackH
+    }
+= {
+    let clampedMin = if (minSliderH > trackH) trackH else minSliderH;
+    let sh = if (viewportH >= totalH) trackH
+             else {
+                 let prop = (viewportH * trackH) / totalH;
+                 let s1 = if (prop < clampedMin) clampedMin else prop;
+                 if (s1 > trackH) trackH else s1
+             };
+    let maxScroll = if (totalH > viewportH) totalH - viewportH else 0;
+    let maxSliderY = trackH - sh;
+    let sy = if (maxScroll == 0 || maxSliderY == 0) 0
+             else {
+                 let cScroll = if (scrollY < 0) 0 else if (scrollY > maxScroll) maxScroll else scrollY;
+                 let rawY = (cScroll * maxSliderY) / maxScroll;
+                 if (rawY < 0) 0 else if (rawY > maxSliderY) maxSliderY else rawY
+             };
+    (sy, sh)
+}
+
+/// Map a minimap pointer Y offset inside `[0, trackH]` to a clamped document `scrollY`.
+pub verified def minimapClickToScrollY(
+    clickY: Int,
+    trackH: Int,
+    sliderH: Int,
+    totalH: Int,
+    viewportH: Int
+): Int
+    requires trackH >= 1 && trackH <= 100000 && sliderH >= 0 && sliderH <= trackH
+        && totalH >= 0 && totalH <= 1000000000 && viewportH >= 0 && viewportH <= 1000000
+    ensures r -> r >= 0
+        && (totalH <= viewportH ==> r == 0)
+        && (totalH > viewportH ==> r <= totalH - viewportH)
+= {
+    let maxScroll = if (totalH > viewportH) totalH - viewportH else 0;
+    let denom = trackH - sliderH;
+    if (maxScroll == 0 || denom <= 0) 0
+    else {
+        let centered = clickY - sliderH / 2;
+        let clamped = if (centered < 0) 0 else if (centered > denom) denom else centered;
+        let raw = (clamped * maxScroll) / denom;
+        if (raw < 0) 0 else if (raw > maxScroll) maxScroll else raw
+    }
+}

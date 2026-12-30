@@ -1,19 +1,17 @@
 // `tamp` 120Hz Viewport-Virtualized GPU Code Editor (`src/editor_view.sdr`)
-// Strictly renders ONLY visible lines computed by `buffer_kernel.visibleLineRange`.
-// Supports muted `tabularNums` line-number gutter, syntax highlighting, active-line subtle cue,
-// click/drag selection, double-click word selection, search highlights, CJK IME preedit + caret
-// screen rect export, and crisp smooth scrolling.
+// Strictly renders ONLY visible lines computed by `buffer_kernel.visibleLineRange`,
+// with Sublime-grade Multi-Cursor / Multi-Selection, Vim Block Cursor, CJK IME preedit,
+// muted `tabularNums` gutter, and a 120Hz GPU Vector Code Minimap with click/drag scrubbing.
 
 use std.option.{Option, Some, None}
-use std.vec.{Vec, vecNew, vecLen, vecGet}
+use std.vec.{Vec, vecLen, vecGet}
 use std.str.intToStr
 use std.math.floor
 use sys.env.hostOs
-use carafe.geom.{Rect, rect, CursorText, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorText, clampFloat, maxFloat, minFloat, roundInt}
 use carafe.color.{Color, hex, rgba, withAlpha}
 use carafe.text.{FontSpec, fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawLine, drawTextRunEx, drawQuad}
-use carafe.geom.edgesZero
 use carafe.reactive.Env
 use carafe.dsl.{Build, canvas}
 use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
@@ -22,14 +20,16 @@ use carafe.view.{
 }
 use carafe.signal.{Signal, get, set, peek, effect, withOwner}
 use carafe_ui.theme.{Theme, theme, peekTheme}
+use carafe_ui.syntax.{SyntaxPalette, HlTok, HtPlain}
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, clampLineIndex, visibleLineRange, clampScrollOffset,
-    utf8AlignFloor, utf8StepRightOffset
+    utf8AlignFloor, utf8StepRightOffset,
+    minimapSampleLine, minimapSliderGeom, minimapClickToScrollY
 }
 use tamp.buffer.{
-    TextBuffer, bufVersion, bufLineCount, bufLineRange, bufGetLine, bufSlice,
-    bufCursor, bufAnchor, bufPreedit, bufHasSelection, bufSelectionRange,
-    bufOffsetToLineCol, bufSetSelection, bufSelectWordAt
+    TextBuffer, Selection, bufLen, bufVersion, bufLineCount, bufLineRange, bufGetLine, bufSlice,
+    bufCursor, bufPreedit, bufSelections, bufOffsetToLineCol, bufSetSelection, bufSelectWordAt,
+    bufToggleCursorAt
 }
 use tamp.highlight.{
     LineHighlightCache, highlightVisibleLine, tokenColor, editorSyntaxPalette
@@ -45,7 +45,8 @@ pub data EditorViewport {
     lastRect: Cell Rect,
     dragAnchorOff: Cell Int,
     dragging: Cell Bool,
-    highlightLine: Cell Int, // 0-based line highlighted from Structured View click (-1 if none)
+    minimapDragging: Cell Bool,
+    highlightLine: Cell Int,
     interacted: Cell Bool,
     paintTick: Signal Int,
 }
@@ -59,6 +60,7 @@ pub def editorViewportNew(): EditorViewport = EditorViewport {
     lastRect: cell rect(0.0, 0.0, 800.0, 600.0),
     dragAnchorOff: cell 0,
     dragging: cell false,
+    minimapDragging: cell false,
     highlightLine: cell (-1),
     interacted: cell false,
     paintTick: carafe.signal.signal(0),
@@ -68,7 +70,7 @@ pub def editorBumpPaint(vp: EditorViewport): Void = {
     set(vp.paintTick, peek(vp.paintTick) + 1)
 }
 
-/// Compute gutter width (px) cleanly adapting to line count digits (48px minimum, tabularNums).
+/// Compute gutter width (px) cleanly adapting to line count digits (tabularNums).
 pub def editorGutterWidth(lineCount: Int): Float = {
     let digits = if (lineCount >= 100000) 6
                  else if (lineCount >= 10000) 5
@@ -77,8 +79,20 @@ pub def editorGutterWidth(lineCount: Int): Float = {
     intToFloat(digits) * 8.5 + 28.0
 }
 
+/// Effective minimap rail width (`74px` when enabled and editor has breathing room, else `0px` auto-collapsed).
+pub def editorMinimapWidth(boundsW: Float, showMinimap: Bool): Float =
+    if (showMinimap && boundsW >= 460.0) 74.0 else 0.0
+
 def editorCodeLeftPad(): Float = 16.0
 def editorTopPad(): Float = 10.0
+
+/// Number of visible lines fitting in the current editor viewport (used by Vim `Ctrl+d` / `Ctrl+u`).
+pub def editorViewportLineCount(vp: EditorViewport): Int = {
+    let r = @(vp.lastRect);
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let n = roundInt(r.h / lh);
+    if (n < 4) 24 else if (n > 200) 200 else n
+}
 
 def isAsciiOnly(s: String): Bool = {
     let n = strLen(s);
@@ -91,7 +105,6 @@ def isAsciiOnly(s: String): Bool = {
     @ok
 }
 
-/// Measure width of a code string prefix with exact CJK support (fast O(1) path for pure ASCII mono).
 def measureCodePrefix(
     s: String,
     byteEnd: Int,
@@ -108,7 +121,6 @@ def measureCodePrefix(
     }
 }
 
-/// Map a local X coordinate inside the code area to a valid UTF-8 byte offset within `lineText`.
 def xToLineByteOffset(
     lineText: String,
     codeX: Float,
@@ -143,7 +155,6 @@ def xToLineByteOffset(
     }
 }
 
-/// Convert canvas-local `(lx, ly)` to an exact document byte offset.
 pub def editorPointToOffset(
     buf: TextBuffer,
     vp: EditorViewport,
@@ -163,19 +174,22 @@ pub def editorPointToOffset(
     ls + utf8AlignFloor(lineText, relByte)
 }
 
-/// Clamp and set vertical scroll offset via verified `clampScrollOffset`.
-pub def editorSetScrollY(buf: TextBuffer, vp: EditorViewport, nextY: Float): Void = {
-    let r = @(vp.lastRect);
+def editorTotalContentHInt(buf: TextBuffer, vp: EditorViewport): Int = {
     let lc = bufLineCount(buf);
     let lh = roundInt(maxFloat(@(vp.lineHeight), 1.0));
-    let totalH = lc * lh + roundInt(editorTopPad()) * 2 + 80;
+    let raw = lc * lh + roundInt(editorTopPad()) * 2 + 80;
+    if (raw < 1) 1 else if (raw > 1000000000) 1000000000 else raw
+}
+
+pub def editorSetScrollY(buf: TextBuffer, vp: EditorViewport, nextY: Float): Void = {
+    let r = @(vp.lastRect);
+    let totalH = editorTotalContentHInt(buf, vp);
     let vpH = if (r.h > 1.0) roundInt(r.h) else 600;
     let clamped = clampScrollOffset(roundInt(nextY), totalH, vpH);
     vp.scrollY <- intToFloat(clamped);
     editorBumpPaint(vp)
 }
 
-/// Scroll minimally so the current caret line is cleanly visible inside the viewport.
 pub def editorEnsureCaretVisible(buf: TextBuffer, vp: EditorViewport): Void = {
     let r = @(vp.lastRect);
     let vpH = if (r.h > 40.0) r.h else 600.0;
@@ -194,7 +208,6 @@ pub def editorEnsureCaretVisible(buf: TextBuffer, vp: EditorViewport): Void = {
     }
 }
 
-/// Center the viewport on 0-based `lineIdx` (used by Structured View jump & Goto Line).
 pub def editorRevealLineCentered(buf: TextBuffer, vp: EditorViewport, lineIdx: Int): Void = {
     let r = @(vp.lastRect);
     let vpH = if (r.h > 40.0) r.h else 600.0;
@@ -203,7 +216,6 @@ pub def editorRevealLineCentered(buf: TextBuffer, vp: EditorViewport, lineIdx: I
     editorSetScrollY(buf, vp, targetY)
 }
 
-/// Compute exact screen `(x, y, h)` of the editor caret for native macOS/Windows CJK IME candidate positioning.
 pub def editorCaretScreenRect(
     buf: TextBuffer,
     vp: EditorViewport,
@@ -226,7 +238,142 @@ pub def editorCaretScreenRect(
     (sx, sy, lh)
 }
 
-/// Render ONLY the visible line window `[firstLine, endLine)` directly into Carafe's GPU `Painter`.
+/// Jump/scrub vertical scroll from a minimap-local `ly` coordinate using verified `minimapClickToScrollY`.
+def scrubMinimapAtY(buf: TextBuffer, vp: EditorViewport, ly: Float): Void = {
+    let r = @(vp.lastRect);
+    let trackH = if (r.h > 24.0) roundInt(r.h - 16.0) else 100;
+    let trackHClamped = if (trackH < 1) 1 else if (trackH > 100000) 100000 else trackH;
+    let totalH = editorTotalContentHInt(buf, vp);
+    let vpH = if (r.h > 1.0 && r.h <= 1000000.0) roundInt(r.h) else 600;
+    let (_, sliderH) = minimapSliderGeom(roundInt(@(vp.scrollY)), vpH, totalH, trackHClamped, 24);
+    let clickY = roundInt(ly - 8.0);
+    let targetY = minimapClickToScrollY(clickY, trackHClamped, sliderH, totalH, vpH);
+    vp.scrollY <- intToFloat(targetY);
+    editorBumpPaint(vp)
+}
+
+/// Paint the 120Hz GPU Vector Code Minimap rail on the right edge of the editor.
+/// Uses O(1)-bounded uniform line sampling (`minimapSampleLine`) so 100k-line files stay silky 120Hz.
+def paintMinimapRail(
+    p: Painter,
+    bounds: Rect,
+    mmW: Float,
+    buf: TextBuffer,
+    vp: EditorViewport,
+    hlCache: LineHighlightCache,
+    lang: String,
+    pal: SyntaxPalette,
+    isDark: Bool,
+    accentCol: Color,
+    hairlineCol: Color,
+    searchMatches: Vec (Int, Int)
+): Void = {
+    let mmX = bounds.x + bounds.w - mmW;
+    let lc = bufLineCount(buf);
+    let docVer = bufVersion(buf);
+
+    // Subtle 1px vertical hairline separating code area from minimap
+    drawLine(p, mmX, bounds.y, mmX, bounds.y + bounds.h, 1.0, hairlineCol);
+
+    let trackTop = bounds.y + 8.0;
+    let trackHf = maxFloat(bounds.h - 16.0, 20.0);
+    let trackHInt = if (roundInt(trackHf) < 1) 1 else if (roundInt(trackHf) > 100000) 100000 else roundInt(trackHf);
+    let maxBarW = maxFloat(mmW - 16.0, 12.0);
+    let barLeft = mmX + 8.0;
+
+    // 1. Sampled 2px vector syntax bars (3px vertical pitch -> at most ~240 bars regardless of file size)
+    let slotPitch = 3.0;
+    let rawSlots = roundInt(floor(trackHf / slotPitch));
+    let slotCount = if (rawSlots < 1) 1 else if (rawSlots > 320) 320 else rawSlots;
+    let drawnSlots = if (lc < slotCount) lc else slotCount;
+    let barAlpha = if (isDark) 115 else 100;
+    let lcCapped = if (lc < 1) 1 else if (lc > 100000000) 100000000 else lc;
+
+    let si = cell 0;
+    while (@si < drawnSlots) {
+        let srcLine = minimapSampleLine(@si, drawnSlots, lcCapped);
+        let rawLine = bufGetLine(buf, srcLine);
+        let rLen = strLen(rawLine);
+        if (rLen > 0) {
+            // Compute leading indent + trimmed sample slice (cap to 96 bytes for O(1) cost)
+            let sp = cell 0;
+            while (@sp < rLen && @sp < 48 && ((strByteAt(rawLine, @sp) & 255) == 32 || (strByteAt(rawLine, @sp) & 255) == 9)) {
+                sp <- @sp + 1
+            };
+            if (@sp < rLen) {
+                let sampleEnd = if (rLen > @sp + 96) @sp + 96 else rLen;
+                let sample = strSlice(rawLine, @sp, sampleEnd);
+                let toks = highlightVisibleLine(hlCache, docVer, lang, srcLine, sample);
+                let indentPx = minFloat(intToFloat(@sp) * 0.65, maxBarW * 0.45);
+                let barY = trackTop + intToFloat(@si) * slotPitch;
+                let penX = cell (barLeft + indentPx);
+                let rightLimit = barLeft + maxBarW;
+                let segDrawn = cell 0;
+                for (tk, sl) in toks {
+                    if (@penX < rightLimit && @segDrawn < 4) {
+                        let slen = strLen(sl);
+                        if (slen > 0) {
+                            let segW = clampFloat(intToFloat(slen) * 0.72, 2.0, rightLimit - @penX);
+                            let isBlank = (strByteAt(sl, 0) & 255) == 32;
+                            if (!isBlank) {
+                                let baseC = tokenColor(tk, pal, isDark);
+                                let mutedC = withAlpha(baseC, barAlpha);
+                                drawFillRect(p, rect(@penX, barY, segW, 1.8), mutedC);
+                                segDrawn <- @segDrawn + 1
+                            };
+                            penX <- @penX + segW + 0.6
+                        }
+                    }
+                }
+            }
+        };
+        si <- @si + 1
+    };
+
+    // 2. Search match micro-ticks (amber on right margin)
+    let mCount = vecLen(searchMatches);
+    if (mCount > 0) {
+        let mStep = if (mCount > 120) mCount / 120 else 1;
+        let matchTickCol = if (isDark) rgba(251, 191, 36, 190) else rgba(217, 119, 6, 190);
+        let mi = cell 0;
+        while (@mi < mCount) {
+            match vecGet(searchMatches, @mi) {
+                Some((ms, _)) -> {
+                    let (mln, _) = bufOffsetToLineCol(buf, ms);
+                    let my = trackTop + (intToFloat(mln) / intToFloat(lcCapped)) * trackHf;
+                    drawFillRect(p, rect(mmX + mmW - 5.5, my, 4.0, 2.0), matchTickCol)
+                },
+                None -> (),
+            };
+            mi <- @mi + mStep
+        }
+    };
+
+    // 3. Multi-cursor / primary caret micro-ticks (accent on left margin)
+    let sels = bufSelections(buf);
+    for s in sels {
+        let (cln, _) = bufOffsetToLineCol(buf, s.cursor);
+        let cy = trackTop + (intToFloat(cln) / intToFloat(lcCapped)) * trackHf;
+        drawFillRect(p, rect(mmX + 2.0, cy, 4.5, 2.2), withAlpha(accentCol, 210))
+    };
+
+    // 4. Translucent viewport slider pill (via verified `minimapSliderGeom`)
+    let totalH = editorTotalContentHInt(buf, vp);
+    let vpH = if (bounds.h > 1.0 && bounds.h <= 1000000.0) roundInt(bounds.h) else 600;
+    let (slY, slH) = minimapSliderGeom(roundInt(@(vp.scrollY)), vpH, totalH, trackHInt, 24);
+    let sliderBg = if (isDark) rgba(255, 255, 255, 22) else rgba(15, 23, 42, 16);
+    let sliderBorder = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 32);
+    drawQuad(
+        p,
+        rect(mmX + 3.0, trackTop + intToFloat(slY), mmW - 6.0, intToFloat(slH)),
+        sliderBg,
+        sliderBorder,
+        edgesAll(1.0),
+        3.0
+    )
+}
+
+/// Render ONLY the visible line window `[firstLine, endLine)` + 120Hz Vector Minimap into Carafe's GPU `Painter`.
 def paintEditorCanvas(
     p: Painter,
     bounds: Rect,
@@ -237,6 +384,8 @@ def paintEditorCanvas(
     searchMatches: Vec (Int, Int),
     activeMatchIdx: Int,
     isFocused: Bool,
+    blockCursor: Bool,
+    showMinimap: Bool,
     measureFn: (String, Float) -> Float
 ): Void = {
     vp.lastRect <- bounds;
@@ -254,10 +403,12 @@ def paintEditorCanvas(
 
     let lc = bufLineCount(buf);
     let gutterW = editorGutterWidth(lc);
+    let mmW = editorMinimapWidth(bounds.w, showMinimap);
+    let codeAreaW = maxFloat(bounds.w - gutterW - mmW - 1.0, 0.0);
+    let codeRightX = bounds.x + bounds.w - mmW;
     let codeX0 = bounds.x + gutterW + editorCodeLeftPad() - @(vp.scrollX);
     let sy = @(vp.scrollY);
 
-    // Canvas background (flat, zero gradient)
     let editorBg = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
     let gutterInk = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
     let gutterActiveInk = if (isDark) hex(0xB4BCCB) else hex(0x3B4252);
@@ -268,13 +419,11 @@ def paintEditorCanvas(
     let matchBg = if (isDark) rgba(251, 191, 36, 48) else rgba(245, 158, 11, 46);
     let activeMatchBg = if (isDark) rgba(251, 191, 36, 120) else rgba(245, 158, 11, 115);
     let caretCol = th.colors.accent;
+    let blockCaretBg = withAlpha(caretCol, if (isDark) 145 else 125);
 
     drawFillRect(p, bounds, editorBg);
-
-    // Subtle 1px vertical hairline separating gutter and code canvas
     drawLine(p, bounds.x + gutterW, bounds.y, bounds.x + gutterW, bounds.y + bounds.h, 1.0, hairlineCol);
 
-    // Compute visible line range via SMT-verified kernel (`visibleLineRange`)
     let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
     let lhInt = if (lh >= 1.0) roundInt(lh) else 21;
     let syInt = roundInt(maxFloat(sy - editorTopPad(), 0.0));
@@ -282,8 +431,8 @@ def paintEditorCanvas(
 
     let cur = bufCursor(buf);
     let (caretLine, _) = bufOffsetToLineCol(buf, cur);
-    let hasSel = bufHasSelection(buf);
-    let (selLo, selHi) = bufSelectionRange(buf);
+    let sels = bufSelections(buf);
+    let totalDocLen = bufLen(buf);
     let hlLine = @(vp.highlightLine);
     let docVer = bufVersion(buf);
 
@@ -306,9 +455,9 @@ def paintEditorCanvas(
 
         // 1. Active line or Structured-jump subtle highlight
         if (lineIdx == hlLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, maxFloat(bounds.w - gutterW - 1.0, 0.0), lh), jumpFlashBg)
+            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), jumpFlashBg)
         } else if (lineIdx == caretLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, maxFloat(bounds.w - gutterW - 1.0, 0.0), lh), activeLineBg)
+            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
         };
 
         // 2. Search match highlights on this visible line
@@ -334,18 +483,22 @@ def paintEditorCanvas(
             }
         };
 
-        // 3. Selection highlight on this visible line
-        if (hasSel && selHi > ls && selLo <= le) {
-            let cLo = clampOffset(selLo - ls, lineLen);
-            let cHi = clampOffset(selHi - ls, lineLen);
-            let x1 = codeX0 + measureCodePrefix(lineText, cLo, charW, measureFn, fs);
-            let x2 = if (selHi > le) {
-                codeX0 + measureCodePrefix(lineText, lineLen, charW, measureFn, fs) + charW * 0.7
-            } else {
-                codeX0 + measureCodePrefix(lineText, cHi, charW, measureFn, fs)
-            };
-            if (x2 > x1) {
-                drawFillRect(p, rect(x1, rowY, x2 - x1, lh), selBg)
+        // 3. Multi-Selection highlights on this visible line
+        for s in sels {
+            let (selLo, selHi) = normalizeRange(s.anchor, s.cursor, totalDocLen);
+            if (selHi > selLo && selHi > ls && selLo <= le) {
+                let cLo = clampOffset(selLo - ls, lineLen);
+                let cHi = clampOffset(selHi - ls, lineLen);
+                let x1 = codeX0 + measureCodePrefix(lineText, cLo, charW, measureFn, fs);
+                let x2 = if (selHi > le) {
+                    codeX0 + measureCodePrefix(lineText, lineLen, charW, measureFn, fs) + charW * 0.7
+                } else {
+                    codeX0 + measureCodePrefix(lineText, cHi, charW, measureFn, fs)
+                };
+                let cx2 = minFloat(x2, codeRightX);
+                if (cx2 > x1) {
+                    drawFillRect(p, rect(x1, rowY, cx2 - x1, lh), selBg)
+                }
             }
         };
 
@@ -356,18 +509,18 @@ def paintEditorCanvas(
         let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
         drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
 
-        // 5. Syntax-highlighted text runs (strictly visible line, zero whole-file tokenization)
+        // 5. Syntax-highlighted text runs (clipped cleanly before minimap)
         if (lineLen > 0) {
             let toks = highlightVisibleLine(hlCache, docVer, lang, lineIdx, lineText);
             let penX = cell codeX0;
-            let maxX = bounds.x + bounds.w + 40.0;
             for (tk, slice) in toks {
                 let sl = strLen(slice);
                 if (sl > 0) {
                     let adv = if (isAsciiOnly(slice)) intToFloat(sl) * charW else measureFn(slice, fs);
-                    if (@penX + adv >= bounds.x + gutterW && @penX <= maxX) {
+                    if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
+                        let availW = maxFloat(codeRightX - @penX, 0.0);
                         let c = tokenColor(tk, pal, isDark);
-                        drawTextRunEx(p, @penX, rowY + textBaselineOffset, adv + 16.0, monoFont, c, slice, false)
+                        drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
                     };
                     penX <- @penX + adv
                 }
@@ -375,39 +528,58 @@ def paintEditorCanvas(
         } else if (lc == 1 && lineIdx == 0 && !(@(vp.interacted)) && !hasPreedit) {
             let mod = if (hostOs() == "macos") "⌘" else "Ctrl+";
             let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "P for commands";
-            drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(bounds.w - gutterW - 32.0, 80.0), monoFont, gutterInk, hint, false)
+            drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(codeAreaW - 24.0, 80.0), monoFont, gutterInk, hint, false)
         };
 
-        // 6. Caret + live CJK IME preedit underline on the caret line
-        if (lineIdx == caretLine && isFocused) {
-            let relCur = clampOffset(cur - ls, lineLen);
-            let cx = codeX0 + measureCodePrefix(lineText, relCur, charW, measureFn, fs);
-            if (hasPreedit) {
-                let preW = maxFloat(measureFn(preedit, fs), charW);
-                let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
-                drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
-                drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
-                drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
-                drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-            } else {
-                drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+        // 6. All Multi-Cursors + Vim Block Cursor + IME preedit on this visible line
+        if (isFocused) {
+            for s in sels {
+                let sc = s.cursor;
+                if (sc >= ls && sc <= le) {
+                    let relCur = clampOffset(sc - ls, lineLen);
+                    let cx = codeX0 + measureCodePrefix(lineText, relCur, charW, measureFn, fs);
+                    if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
+                        if (sc == cur && hasPreedit) {
+                            let preW = maxFloat(measureFn(preedit, fs), charW);
+                            let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
+                            drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
+                            drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
+                            drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
+                            drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                        } else if (blockCursor) {
+                            // Crisp Vim Normal/Visual Block Cursor
+                            let chW = if (relCur < lineLen) {
+                                let nxt = utf8StepRightOffset(lineText, relCur);
+                                let chStr = strSlice(lineText, relCur, nxt);
+                                maxFloat(if (isAsciiOnly(chStr)) charW else measureFn(chStr, fs), charW)
+                            } else charW;
+                            drawQuad(p, rect(cx, rowY + 1.5, chW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
+                        } else {
+                            drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                        }
+                    }
+                }
             }
         };
 
         ln <- lineIdx + 1
     };
 
-    // 7. Minimalist vertical scrollbar thumb (only when content exceeds viewport)
-    let totalH = intToFloat(lc) * lh + editorTopPad() * 2.0 + 80.0;
-    if (totalH > bounds.h && bounds.h > 32.0) {
-        let trackH = bounds.h - 12.0;
-        let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
-        let thumbH = maxFloat(28.0, trackH * ratio);
-        let maxScroll = maxFloat(totalH - bounds.h, 1.0);
-        let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
-        let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
-        let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
-        drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+    // 7. 120Hz GPU Vector Minimap OR minimalist scrollbar thumb
+    if (mmW > 0.0) {
+        paintMinimapRail(p, bounds, mmW, buf, vp, hlCache, lang, pal, isDark, caretCol, hairlineCol, searchMatches)
+    } else {
+        let totalH = intToFloat(lc) * lh + editorTopPad() * 2.0 + 80.0;
+        if (totalH > bounds.h && bounds.h > 32.0) {
+            let trackH = bounds.h - 12.0;
+            let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
+            let thumbH = maxFloat(28.0, trackH * ratio);
+            let maxScroll = maxFloat(totalH - bounds.h, 1.0);
+            let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
+            let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
+            let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
+            drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+        }
     }
 }
 
@@ -420,6 +592,9 @@ pub def editorCanvasView(
     matchesFn: () -> Vec (Int, Int),
     activeMatchFn: () -> Int,
     focusedFn: () -> Bool,
+    blockCursorFn: () -> Bool,
+    showMinimapFn: () -> Bool,
+    altHeldFn: () -> Bool,
     measureFn: (String, Float) -> Float,
     onInteract: () -> Void
 ): View / {Build, Env} = {
@@ -435,6 +610,8 @@ pub def editorCanvasView(
             matchesFn(),
             activeMatchFn(),
             focusedFn(),
+            blockCursorFn(),
+            showMinimapFn(),
             measureFn
         )
     });
@@ -444,6 +621,8 @@ pub def editorCanvasView(
             effect(() -> {
                 let vp = vpFn();
                 let _ = get(vp.paintTick);
+                let _ = showMinimapFn();
+                let _ = blockCursorFn();
                 let _ = theme();
                 markNodePaintDirty(cv.tree, cv.id)
             })
@@ -459,16 +638,34 @@ pub def editorCanvasView(
                 let vp = vpFn();
                 vp.interacted <- true;
                 vp.highlightLine <- -1;
-                let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
-                vp.dragAnchorOff <- off;
-                vp.dragging <- true;
-                bufSetSelection(buf, off, off);
-                editorBumpPaint(vp)
+                let r = @(vp.lastRect);
+                let mmW = editorMinimapWidth(r.w, showMinimapFn());
+                if (mmW > 0.0 && lx >= r.w - mmW) {
+                    vp.minimapDragging <- true;
+                    vp.dragging <- false;
+                    scrubMinimapAtY(buf, vp, ly)
+                } else {
+                    vp.minimapDragging <- false;
+                    let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
+                    if (altHeldFn()) {
+                        // Alt/Option + Click toggles/adds a Sublime multi-cursor!
+                        vp.dragging <- false;
+                        bufToggleCursorAt(buf, off);
+                        editorBumpPaint(vp)
+                    } else {
+                        vp.dragAnchorOff <- off;
+                        vp.dragging <- true;
+                        bufSetSelection(buf, off, off);
+                        editorBumpPaint(vp)
+                    }
+                }
             },
             (lx, ly, _, _) -> {
                 let buf = bufFn();
                 let vp = vpFn();
-                if (@(vp.dragging)) {
+                if (@(vp.minimapDragging)) {
+                    scrubMinimapAtY(buf, vp, ly)
+                } else if (@(vp.dragging)) {
                     let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
                     bufSetSelection(buf, @(vp.dragAnchorOff), off);
                     editorBumpPaint(vp)
@@ -477,15 +674,20 @@ pub def editorCanvasView(
         )
         |> onDragEnd((_, _) -> {
             let vp = vpFn();
-            vp.dragging <- false
+            vp.dragging <- false;
+            vp.minimapDragging <- false
         })
         |> onDoubleTap((lx, ly) -> {
             onInteract();
             let buf = bufFn();
             let vp = vpFn();
-            let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
-            bufSelectWordAt(buf, off);
-            editorBumpPaint(vp)
+            let r = @(vp.lastRect);
+            let mmW = editorMinimapWidth(r.w, showMinimapFn());
+            if (!(mmW > 0.0 && lx >= r.w - mmW)) {
+                let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
+                bufSelectWordAt(buf, off);
+                editorBumpPaint(vp)
+            }
         })
         |> onWheel((_, _, dx, dy) -> {
             let buf = bufFn();

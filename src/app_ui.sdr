@@ -23,7 +23,7 @@ use carafe_ui.theme.{T, theme, FieldSubtle}
 use carafe_ui.icon.{
     icon, iconSize, iconPlus, iconClose, iconSun, iconMoon, iconSearch,
     iconChevronUp, iconChevronDown, iconFolderOpen, iconSave, iconCommand,
-    iconCode, iconBraces, iconColumns
+    iconCode, iconBraces, iconColumns, iconTerminal, iconLayers
 }
 use carafe_ui.ui.{
     IntoView, intoView, textField, fieldStyle, fieldHeight, fieldFontSize, fieldMono,
@@ -42,12 +42,16 @@ use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, forma
 use tamp.highlight.languageDisplayName
 use tamp.editor_view.editorCanvasView
 use tamp.structured_view.structuredPanelView
+use tamp.vim_kernel.{VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch}
+use tamp.vim.{vimModeBadge, vimShouldUseBlockCursor}
 use tamp.app_state.{
     ViewMode, ModeSource, ModeStructured, ModeSplit, viewModeLabel,
     TabDoc, AppState, formatByteSize,
     appActiveTab, appActiveTabReactive, appNewScratchTab, appOpenPath, appOpenVirtual,
     appCloseTab, appSaveActive, appSaveActiveAs, appSetViewMode, appSetStructuredFormat,
-    appToggleTheme, appJumpToLine, appRunFind, appFindNext, appReplaceCurrent, appReplaceAll,
+    appToggleTheme, appToggleVimMode, appToggleMinimap,
+    appSelectNextOccurrence, appSplitSelectionIntoLines,
+    appJumpToLine, appRunFind, appFindNext, appReplaceCurrent, appReplaceAll,
     appOpenFind, appOpenGoto, appCloseBars, appSubmitGoto, appNotify, appNotifyError,
     appHandleEditorKey
 }
@@ -301,10 +305,69 @@ def gotoBarView(app: AppState): View / {Build, Env} = {
     )
 }
 
+/// Contextual Vim Command-Line Strip (`:` or `/`) anchored cleanly right above the status bar.
+def vimCmdLineView(app: AppState): View / {Build, Env} = {
+    when(
+        () -> get(app.vim.enabled) && (get(app.vim.mode) == VimCmdLine || get(app.vim.mode) == VimSearch),
+        () -> row([
+            text(() -> get(app.vim.cmdPrefix))
+                |> size(12.5)
+                |> mono
+                |> weight(600)
+                |> ink(T.accent),
+            text(() -> get(app.vim.cmdInput))
+                |> size(12.5)
+                |> mono
+                |> ink(T.ink),
+            emptyBox() |> width(2.0) |> height(14.0) |> bg(T.accent),
+            spacer(),
+            text("Enter to run  ·  Esc to cancel")
+                |> size(11.0)
+                |> ink(T.inkSubtle),
+        ])
+            |> fillW
+            |> height(26.0)
+            |> padXY(12.0, 0.0)
+            |> gap(2.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(1.0, 0.0, 0.0, 0.0, T.lineSubtle)
+            |> testId("tamp-vim-cmdline")
+    )
+}
+
 /// Whisper-thin single-line bottom status bar (`24px` tall, 1px top hairline).
 def statusBarView(app: AppState): View / {Build, Env} = {
     row([
-        // Left: active file path or scratch indicator
+        // Leftmost: concise Vim mode badge (shown ONLY when Vim Mode is active)
+        when(() -> get(app.vim.enabled), () ->
+            row([
+                row([
+                    text(() -> vimModeBadge(get(app.vim.mode)))
+                        |> size(10.0)
+                        |> mono
+                        |> weight(600)
+                        |> ink(() -> match get(app.vim.mode) {
+                            VimInsert -> theme().success,
+                            VimVisualChar -> theme().accent,
+                            VimVisualLine -> theme().accent,
+                            _ -> theme().ink,
+                        }),
+                ])
+                    |> padXY(6.0, 2.0)
+                    |> radius(3.5)
+                    |> bg(T.surfaceHover)
+                    |> testId("tamp-vim-badge"),
+                when(() -> strLen(get(app.vim.statusPending)) > 0, () ->
+                    text(() -> get(app.vim.statusPending))
+                        |> size(11.0)
+                        |> mono
+                        |> ink(T.accent)
+                ),
+            ]) |> gap(6.0) |> alignMid
+        ),
+
+        // Active file path or scratch indicator
         text(() -> match appActiveTabReactive(app) {
             Some(tab) -> {
                 let p = get(tab.filePath);
@@ -319,8 +382,17 @@ def statusBarView(app: AppState): View / {Build, Env} = {
             |> maxLines(1)
             |> growW(1.0),
 
-        // Right: Ln:Col, file size, language, view mode, theme toggle
+        // Right: multi-cursor pill, Ln:Col, file size, language, view mode, VIM toggle, Minimap toggle, theme toggle
         row([
+            when(() -> get(app.cursorCount) > 1, () ->
+                text(() -> intToStr(get(app.cursorCount)) + " cursors")
+                    |> size(11.0)
+                    |> tabularNums
+                    |> weight(500)
+                    |> ink(T.accent)
+                    |> testId("tamp-multicursor-badge")
+            ),
+
             text(() -> match appActiveTabReactive(app) {
                 Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
                 None -> "Ln 1, Col 1",
@@ -371,6 +443,32 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                 }),
 
             row([
+                text("VIM")
+                    |> size(10.0)
+                    |> mono
+                    |> weight(600)
+                    |> ink(() -> if (get(app.vim.enabled)) theme().accent else theme().inkSubtle),
+            ])
+                |> padXY(5.0, 2.0)
+                |> radius(3.5)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-vim-toggle")
+                |> onClick(() -> appToggleVimMode(app)),
+
+            row([
+                text("Map")
+                    |> size(10.5)
+                    |> ink(() -> if (get(app.showMinimap)) theme().inkMuted else theme().inkSubtle),
+            ])
+                |> padXY(5.0, 2.0)
+                |> radius(3.5)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-minimap-toggle")
+                |> onClick(() -> appToggleMinimap(app)),
+
+            row([
                 switchView(
                     () -> if (theme().isDark) 1 else 0,
                     d -> if (d == 1) icon(iconSun()) |> iconSize(12.0) |> ink(T.inkMuted)
@@ -383,12 +481,12 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                 |> cursor(CursorPointer)
                 |> testId("tamp-theme-toggle")
                 |> onClick(() -> appToggleTheme(app)),
-        ]) |> gap(14.0) |> alignMid,
+        ]) |> gap(12.0) |> alignMid,
     ])
         |> fillW
         |> height(24.0)
         |> padXY(12.0, 0.0)
-        |> gap(12.0)
+        |> gap(10.0)
         |> alignMid
         |> bg(T.surface)
         |> borderTRBL(1.0, 0.0, 0.0, 0.0, T.lineSubtle)
@@ -419,6 +517,14 @@ def buildCommandItems(app: AppState): List CommandItem = {
             |> cmdGroup("Edit") |> cmdShortcut(sc + "F") |> cmdIcon(iconSearch()),
         commandItem("goto-line", "Go to Line...", () -> appOpenGoto(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "G") |> cmdIcon(iconCode()),
+        commandItem("select-next", "Multi-Select: Add Next Occurrence", () -> appSelectNextOccurrence(app))
+            |> cmdGroup("Edit") |> cmdShortcut(sc + "D") |> cmdIcon(iconLayers()),
+        commandItem("split-lines", "Multi-Select: Split Selection into Lines", () -> appSplitSelectionIntoLines(app))
+            |> cmdGroup("Edit") |> cmdShortcut(sc + "⇧L") |> cmdIcon(iconLayers()),
+        commandItem("toggle-vim", "Toggle Vim Mode", () -> appToggleVimMode(app))
+            |> cmdGroup("Editor") |> cmdIcon(iconTerminal()),
+        commandItem("toggle-minimap", "Toggle Code Minimap", () -> appToggleMinimap(app))
+            |> cmdGroup("View") |> cmdShortcut(sc + "M") |> cmdIcon(iconColumns()),
         commandItem("mode-source", "View: Source Mode", () -> appSetViewMode(app, ModeSource))
             |> cmdGroup("View") |> cmdShortcut(sc + "1") |> cmdIcon(iconCode()),
         commandItem("mode-structured", "View: Structured Mode", () -> appSetViewMode(app, ModeStructured))
@@ -506,7 +612,11 @@ def pathDialogView(app: AppState): View / {Build, Env} = {
 }
 
 /// Root `tamp` application view (pure L1 DSL, zero FFI, works in both native GPU & headless `Tester`).
-pub def tampAppView(app: AppState, measureFn: (String, Float) -> Float): View / {Build, Env} = {
+pub def tampAppView(
+    app: AppState,
+    measureFn: (String, Float) -> Float,
+    altHeldFn: () -> Bool
+): View / {Build, Env} = {
     let vpSig = viewportSignal();
     let splitDragStartW = cell 1000.0;
     let splitDragStartRatio = cell 0.54;
@@ -519,6 +629,13 @@ pub def tampAppView(app: AppState, measureFn: (String, Float) -> Float): View / 
             () -> @(app.findMatches),
             () -> get(app.findActiveIdx),
             () -> @(app.editorActive),
+            () -> {
+                let _ = get(app.vim.enabled);
+                let _ = get(app.vim.mode);
+                vimShouldUseBlockCursor(app.vim)
+            },
+            () -> get(app.showMinimap),
+            altHeldFn,
             measureFn,
             () -> { app.editorActive <- true }
         );
@@ -589,6 +706,7 @@ pub def tampAppView(app: AppState, measureFn: (String, Float) -> Float): View / 
                 }
             ) |> fillW |> growH(1.0) |> clip,
 
+            vimCmdLineView(app),
             statusBarView(app),
         ]) |> fill |> bg(T.canvas),
 

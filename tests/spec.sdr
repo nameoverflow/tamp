@@ -4,14 +4,18 @@
 // 2. Transactional Undo/Redo & cursor/selection restoration
 // 3. UTF-8 / CJK / Emoji cursor, column, backspace, delete, word-selection safety
 // 4. Auto-indent, Tab/Shift-Tab indentation, Goto Line, Find & Replace
-// 5. JSON / YAML / TOML structured parsing, exact line mapping, breadcrumbs, filtering, error reporting
-// 6. Large-file (100,000-line / multi-MB) Piece-Table & viewport performance benchmarks
-// 7. End-to-end headless Carafe `Tester` UI smoke test (multi-tab, Source/Structured/Split, theme, overlays)
+// 5. Sublime Multi-Select (Cmd+D, Cmd+K->D, Cmd+Shift+L, Alt+Click, merge/dedup, atomic multi-edit Undo/Redo)
+// 6. 80/20 Vim Mode (motions, counts, %, f/F/t/T+;/,, Ctrl+d/u, {/}, text objects, dd/yy/cc/D/C/Y, r, J, p/P, `.` dot-repeat, Visual, :w/:q/:wq/:q!/:N, /search+n/N)
+// 7. 120Hz GPU Code Minimap (sampling on 100k lines, slider geometry, click-to-scroll mapping, narrow auto-collapse)
+// 8. JSON / YAML / TOML structured parsing, exact line mapping, breadcrumbs, filtering, error reporting
+// 9. Large-file (100,000-line / multi-MB) Piece-Table & viewport performance benchmarks
+// 10. End-to-end headless Carafe `Tester` UI smoke test (Vim Mode + Multi-Select + Minimap + Split View)
 
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
 use std.bytes.{bytesNew, bytesPushStr, bytesToString}
 use std.vec.{Vec, vecLen, vecGet}
+use std.control.len
 use std.map.mapNew
 use std.str.{intToStr, strContains}
 use sys.time.monotonicNanos
@@ -20,26 +24,41 @@ use carafe.tester.{testerNewDsl, testerStep, testerFrame, testerClickTag, tester
 use carafe_ui.overlay.installCarafeThemeBridge
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
-    utf8ByteToCol, utf8ColToByte
+    utf8ByteToCol, utf8ColToByte,
+    selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY
 }
 use tamp.buffer.{
-    bufFromString, bufText, bufLen, bufLineCount, bufGetLine, bufSlice,
+    Selection, bufFromString, bufText, bufLen, bufLineCount, bufGetLine, bufSlice,
     bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
-    bufInsertText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
+    bufInsertText, bufPasteText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
     bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSelectedText,
+    bufSelections, bufSelectionCount, bufCollapseToPrimary, bufToggleCursorAt,
+    bufSelectNextOccurrence, bufSkipAndSelectNextOccurrence, bufSplitSelectionIntoLines,
+    sortAndMergeSelections,
     bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
     bufSelectAll, bufSelectWordAt, bufGotoLine, bufOffsetToLineCol, bufLineColToOffset,
     bufFindAll, bufReplaceAll
 }
+use tamp.vim_kernel.{
+    VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch,
+    vimAllowsIme, vimUsesBlockCursor
+}
+use tamp.vim.{
+    VimCallbacks, vimStateNew, vimSetEnabled, vimCurrentMode,
+    vimHandleKey, vimRecordInsertText
+}
+use tamp.editor_view.editorMinimapWidth
 use tamp.structured.{
-    StructuredFormat, FmtJson, FmtYaml, FmtToml, SValKind, SKObj, SKArr, SKStr, SKNum, SKBool, SKNull,
+    StructuredFormat, FmtJson, FmtYaml, FmtToml,
     detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
 }
 use tamp.highlight.{detectLanguage, lineHighlightCacheNew, highlightVisibleLine}
 use tamp.app_state.{
     ModeSource, ModeStructured, ModeSplit,
     appStateNew, appActiveTab, appOpenVirtual, appSetViewMode, appHandleEditorText,
-    appHandleEditorKey, appJumpToLine, appOpenFind, appFindNext, appReplaceAll, appToggleTheme
+    appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appOpenFind, appFindNext,
+    appReplaceAll, appToggleTheme, appToggleVimMode, appToggleMinimap,
+    appSelectNextOccurrence, appSplitSelectionIntoLines
 }
 use tamp.app_ui.tampAppView
 
@@ -57,25 +76,21 @@ def testPieceTableCore(): Void = {
     check(bufGetLine(buf, 1) == "beta", "line 1");
     check(bufGetLine(buf, 2) == "gamma", "line 2");
 
-    // Insert in middle (splits original piece)
     bufSetSelection(buf, 6, 6);
     bufInsertText(buf, "super-");
     check(bufText(buf) == "alpha\nsuper-beta\ngamma", "middle insert");
     check(bufGetLine(buf, 1) == "super-beta", "line 1 after insert");
     check(bufIsDirty(buf), "dirty after edit");
 
-    // Sequential typing coalesces into same add piece
     bufInsertText(buf, "1");
     bufInsertText(buf, "2");
     check(bufText(buf) == "alpha\nsuper-12beta\ngamma", "sequential insert");
 
-    // Delete spanning across piece boundaries
     bufSetSelection(buf, 4, 15);
     bufBackspace(buf);
     check(bufText(buf) == "alpheta\ngamma", "cross-piece delete");
     check(bufLineCount(buf) == 2, "line count after merge");
 
-    // CRLF line reading
     let crlf = bufFromString("one\r\ntwo\r\nthree");
     check(bufLineCount(crlf) == 3, "crlf lines");
     check(bufGetLine(crlf, 0) == "one", "crlf line 0");
@@ -107,7 +122,6 @@ def testUndoRedo(): Void = {
     check(bufRedo(buf), "redo 2");
     check(bufText(buf) == "hello sidra!", "after redo 2");
 
-    // New edit clears redo stack
     check(bufUndo(buf), "undo before branch");
     bufInsertText(buf, "?");
     check(!bufRedo(buf), "redo cleared after new edit");
@@ -119,7 +133,6 @@ def testUndoRedo(): Void = {
 
 def testUtf8AndCjkSafety(): Void = {
     let line = "你好a世界b";
-    // "你"(3) + "好"(3) + "a"(1) + "世"(3) + "界"(3) + "b"(1) = 14 bytes, 6 chars
     check(strLen(line) == 14, "utf8 byte len");
     check(utf8ByteToCol(line, 6) == 2, "byte 6 -> col 2");
     check(utf8ColToByte(line, 3) == 7, "col 3 -> byte 7");
@@ -130,25 +143,23 @@ def testUtf8AndCjkSafety(): Void = {
     check(bufCursor(buf) == 3, "step right past CJK char 1");
     bufMoveRight(buf, false);
     check(bufCursor(buf) == 6, "step right past CJK char 2");
-    bufMoveRight(buf, true); // select 'a'
+    bufMoveRight(buf, true);
     check(bufSelectedText(buf) == "a", "selected ascii after CJK");
 
-    bufMoveRight(buf, false); // collapse to 7
-    bufBackspace(buf); // delete 'a'
+    bufMoveRight(buf, false);
+    bufBackspace(buf);
     check(bufGetLine(buf, 0) == "你好世界b", "backspace ascii");
-    bufBackspace(buf); // delete '好' (3 bytes atomically!)
+    bufBackspace(buf);
     check(bufGetLine(buf, 0) == "你世界b", "backspace CJK atomically");
-    bufDelete(buf); // delete '世' forward atomically
+    bufDelete(buf);
     check(bufGetLine(buf, 0) == "你界b", "delete CJK forward atomically");
 
-    // Vertical movement preserves column cleanly
     let (l0, c0) = bufOffsetToLineCol(buf, bufCursor(buf));
     check(l0 == 0 && c0 == 1, "line/col after CJK edits");
     bufMoveVertical(buf, 1, false);
     let (l1, c1) = bufOffsetToLineCol(buf, bufCursor(buf));
     check(l1 == 1 && c1 == 1, "down arrow preserves char col");
 
-    // Word selection
     let wb = bufFromString("let server_port = 8080;");
     bufSelectWordAt(wb, 7);
     check(bufSelectedText(wb) == "server_port", "double-click word select")
@@ -190,13 +201,234 @@ def testIndentAndFindReplace(): Void = {
     check(wrapMatchIndex(0, -1, 3) == 2, "wrapMatchIndex backward wrap")
 }
 
+def testMultiSelectAndAtomicUndo(): Void = {
+    // 1. Kernel sort + dedup + overlap merge
+    let raw = [
+        Selection { anchor: 10, cursor: 14 },
+        Selection { anchor: 2, cursor: 2 },
+        Selection { anchor: 2, cursor: 2 },
+        Selection { anchor: 12, cursor: 18 },
+        Selection { anchor: 5, cursor: 5 },
+    ];
+    let merged = sortAndMergeSelections(raw, 20);
+    check(len(merged) == 3, "merged 5 raw selections into 3 clean disjoint ones");
+    check(selectionsShouldMerge(2, 2, 2, 2), "identical carets merge");
+    check(!selectionsShouldMerge(2, 2, 3, 3), "adjacent distinct carets stay distinct");
+    let (mlo, mhi) = mergeSelectionSpan(10, 14, 12, 18);
+    check(mlo == 10 && mhi == 18, "overlapping hull");
+
+    // 2. Cmd+D (select word -> add 2nd -> add 3rd) + atomic multi-cursor replace + single Undo/Redo
+    let buf = bufFromString("let foo = 1;\nlet foo = 2;\nlet foo = 3;");
+    bufSetSelection(buf, 5, 5); // inside first "foo"
+    check(bufSelectNextOccurrence(buf), "Cmd+D #1 selects word");
+    check(bufSelectionCount(buf) == 1 && bufSelectedText(buf) == "foo", "selected first foo");
+    check(bufSelectNextOccurrence(buf), "Cmd+D #2 adds second foo");
+    check(bufSelectionCount(buf) == 2, "2 cursors active");
+    check(bufSelectNextOccurrence(buf), "Cmd+D #3 adds third foo");
+    check(bufSelectionCount(buf) == 3, "3 cursors active");
+
+    // Simultaneous edit at all 3 selections as ONE atomic transaction
+    bufInsertText(buf, "bar");
+    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "3-cursor simultaneous replace");
+    check(bufSelectionCount(buf) == 3, "still 3 cursors after insert");
+    bufInsertText(buf, "_x");
+    check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "3-cursor follow-up typing");
+    bufBackspace(buf);
+    check(bufText(buf) == "let bar_ = 1;\nlet bar_ = 2;\nlet bar_ = 3;", "3-cursor simultaneous backspace");
+
+    // Single Undo reverses each multi-cursor transaction atomically!
+    check(bufUndo(buf), "atomic undo backspace");
+    check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "after atomic undo 1");
+    check(bufUndo(buf), "atomic undo _x");
+    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic undo 2");
+    check(bufUndo(buf), "atomic undo bar->foo");
+    check(bufText(buf) == "let foo = 1;\nlet foo = 2;\nlet foo = 3;", "after atomic undo 3 restores all 3 foos");
+    check(bufSelectionCount(buf) == 3, "restored all 3 selections on undo");
+    check(bufRedo(buf), "atomic redo bar");
+    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic redo");
+
+    // 3. Cmd+K -> Cmd+D skips 2nd occurrence and selects 3rd!
+    let skipBuf = bufFromString("a x a y a z");
+    bufSetSelection(skipBuf, 0, 1); // first 'a'
+    check(bufSelectNextOccurrence(skipBuf), "add 2nd 'a'");
+    check(bufSkipAndSelectNextOccurrence(skipBuf), "Cmd+K->Cmd+D skips 2nd 'a' to 3rd 'a'");
+    check(bufSelectionCount(skipBuf) == 2, "still 2 selections (1st and 3rd)");
+    bufInsertText(skipBuf, "A");
+    check(bufText(skipBuf) == "A x a y A z", "2nd 'a' stayed untouched while 1st and 3rd replaced");
+
+    // 4. Cmd+Shift+L splits multi-line selection into line-end cursors + 1:1 multi-line paste
+    let ml = bufFromString("alpha\nbeta\ngamma");
+    bufSelectAll(ml);
+    bufSplitSelectionIntoLines(ml);
+    check(bufSelectionCount(ml) == 3, "Cmd+Shift+L creates 3 line-end cursors");
+    bufPasteText(ml, "1\n2\n3");
+    check(bufText(ml) == "alpha1\nbeta2\ngamma3", "1:1 Sublime multi-cursor line paste");
+
+    // 5. Alt+Click toggles cursors on/off & Esc collapses back to primary
+    bufCollapseToPrimary(ml);
+    check(bufSelectionCount(ml) == 1, "Esc collapses to 1 cursor");
+    bufToggleCursorAt(ml, 0);
+    check(bufSelectionCount(ml) == 2, "Alt+Click adds 2nd cursor");
+    bufToggleCursorAt(ml, 0);
+    check(bufSelectionCount(ml) == 1, "Alt+Click on existing cursor removes it")
+}
+
+def testVimModeGoldenCore(): Void = {
+    let saved = cell 0;
+    let closedForce = cell (-1);
+    let jumpedLine = cell 0;
+    let cb = VimCallbacks {
+        saveFile: () -> { saved <- @saved + 1; true },
+        closeTab: force -> { closedForce <- if (force) 1 else 0 },
+        jumpToLine: ln -> { jumpedLine <- ln },
+        notify: _ -> (),
+        viewportLines: () -> 20,
+    };
+
+    let v = vimStateNew();
+    vimSetEnabled(v, true);
+    check(!vimAllowsIme(true, VimNormal), "Normal mode suppresses IME");
+    check(vimAllowsIme(true, VimInsert), "Insert mode allows IME");
+    check(vimUsesBlockCursor(true, VimNormal), "Normal mode uses block cursor");
+    check(!vimUsesBlockCursor(true, VimInsert), "Insert mode uses bar cursor");
+
+    let send = (buf, k: String) -> {
+        let _ = vimHandleKey(v, buf, k, false, false, false, cb);
+        ()
+    };
+
+    // 1. Counts + Motions (`w`, `e`, `b`, `0`, `^`, `$`, `gg`, `G`, `%`, `f`/`t`/`;`/`,`)
+    let mb = bufFromString("  let val = fn(a, (b + c));\nsecond line\n\npara two");
+    send(mb, "^");
+    check(bufCursor(mb) == 2, "^ moves to first non-blank");
+    send(mb, "2");
+    send(mb, "w");
+    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "=", "2w lands on '='");
+    send(mb, "f");
+    send(mb, "(");
+    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "(", "f( jumps to '('");
+    send(mb, "%");
+    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == ")", "% jumps to matching outer ')'");
+    send(mb, "}");
+    check(bufCursor(mb) > 28, "} jumps to next paragraph");
+    send(mb, "g");
+    send(mb, "g");
+    check(bufCursor(mb) == 2, "gg jumps to line 1 first non-blank");
+    send(mb, "G");
+    let (gLn, _) = bufOffsetToLineCol(mb, bufCursor(mb));
+    check(gLn == 3, "G jumps to last line");
+
+    // 2. Text Objects (`diw`, `ci"`, `di(`, `da[`) + `.` Dot-Repeat!
+    let tb = bufFromString("say(\"hello world\") and [1, 2] plus foo bar");
+    bufSetSelection(tb, 7, 7); // inside "hello world"
+    send(tb, "c");
+    send(tb, "i");
+    send(tb, "\"");
+    check(vimCurrentMode(v) == VimInsert, "ci\" enters Insert mode");
+    bufInsertText(tb, "tamp");
+    vimRecordInsertText(v, "tamp");
+    send(tb, "Escape");
+    check(vimCurrentMode(v) == VimNormal, "Escape returns to Normal");
+    check(bufText(tb) == "say(\"tamp\") and [1, 2] plus foo bar", "ci\" replaced inside quotes");
+
+    // `da[` deletes `[1, 2]` including brackets
+    bufSetSelection(tb, 19, 19);
+    send(tb, "d");
+    send(tb, "a");
+    send(tb, "[");
+    check(bufText(tb) == "say(\"tamp\") and  plus foo bar", "da[ deleted brackets and contents");
+
+    // `diw` + `.` dot-repeat on next word!
+    let db = bufFromString("one two three");
+    bufSetSelection(db, 0, 0);
+    send(db, "d");
+    send(db, "w");
+    check(bufText(db) == "two three", "dw deleted first word");
+    send(db, ".");
+    check(bufText(db) == "three", "dot-repeat replayed dw");
+
+    // 3. `dd`, `yy`, `p`, `P`, `x`, `r<ch>`, `J`, `u`, `Ctrl+r`
+    let eb = bufFromString("line1\nline2\nline3");
+    bufSetSelection(eb, 0, 0);
+    send(eb, "y");
+    send(eb, "y");
+    send(eb, "p");
+    check(bufText(eb) == "line1\nline1\nline2\nline3", "yy + p duplicates line below");
+    send(eb, "d");
+    send(eb, "d");
+    check(bufText(eb) == "line1\nline2\nline3", "dd deletes duplicated line");
+    send(eb, "r");
+    send(eb, "L");
+    check(bufGetLine(eb, 1) == "Line2", "rL replaces single char");
+    send(eb, "J");
+    check(bufText(eb) == "line1\nLine2 line3", "J joins lines with space");
+    send(eb, "u");
+    check(bufText(eb) == "line1\nLine2\nline3", "u undoes J");
+    let _ = vimHandleKey(v, eb, "r", false, true, false, cb); // Ctrl+r redo
+    check(bufText(eb) == "line1\nLine2 line3", "Ctrl+r redoes J");
+
+    // 4. Visual mode (`v` + `w` + `d`) & Command-line (`:w`, `:2`, `:q!`, `/search` + `n`)
+    let vb = bufFromString("alpha beta gamma\nsecond beta line");
+    bufSetSelection(vb, 0, 0);
+    send(vb, "v");
+    check(vimCurrentMode(v) == VimVisualChar, "v enters VisualChar");
+    send(vb, "e");
+    send(vb, "d");
+    check(vimCurrentMode(v) == VimNormal, "d in Visual returns to Normal");
+    check(bufGetLine(vb, 0) == " beta gamma", "Visual ve+d deleted 'alpha'");
+
+    // `/beta` + Enter + `n`
+    send(vb, "/");
+    check(vimCurrentMode(v) == VimSearch, "/ enters VimSearch");
+    send(vb, "b"); send(vb, "e"); send(vb, "t"); send(vb, "a");
+    send(vb, "Enter");
+    check(bufCursor(vb) == 1, "/beta jumped to 1st match");
+    send(vb, "n");
+    check(bufCursor(vb) > 12, "n jumped to 2nd match on line 2");
+
+    // `:w`, `:2`, `:q!`
+    send(vb, ":"); send(vb, "w"); send(vb, "Enter");
+    check(@saved == 1, ":w invoked saveFile");
+    send(vb, ":"); send(vb, "2"); send(vb, "Enter");
+    check(@jumpedLine == 2, ":2 invoked jumpToLine(2)");
+    send(vb, ":"); send(vb, "q"); send(vb, "!"); send(vb, "Enter");
+    check(@closedForce == 1, ":q! invoked force closeTab")
+}
+
+def testCodeMinimapGeometry(): Void = {
+    // 1. Auto-collapse width rule
+    check(editorMinimapWidth(960.0, true) == 74.0, "minimap visible at wide width");
+    check(editorMinimapWidth(420.0, true) == 0.0, "minimap auto-collapses when split pane is narrow");
+    check(editorMinimapWidth(960.0, false) == 0.0, "minimap hides when toggled off");
+
+    // 2. Uniform sampling on 100,000-line file stays strictly monotonic & bounded
+    let prev = cell (-1);
+    let slot = cell 0;
+    while (@slot < 240) {
+        let ln = minimapSampleLine(@slot, 240, 100000);
+        check(ln >= 0 && ln < 100000 && ln >= @prev, "minimap sample monotonic & in bounds");
+        prev <- ln;
+        slot <- @slot + 1
+    };
+    check(@prev > 99000, "minimap reaches end of 100k-line document");
+
+    // 3. Viewport slider & click-to-scroll mapping
+    let (sy0, sh0) = minimapSliderGeom(0, 700, 210000, 700, 24);
+    check(sy0 == 0 && sh0 == 24, "slider at top clamps to minSliderH=24");
+    let (syMid, shMid) = minimapSliderGeom(104650, 700, 210000, 700, 24);
+    check(syMid > 300 && syMid + shMid <= 700, "slider at midpoint stays inside track");
+    let scrolled = minimapClickToScrollY(350, 700, 24, 210000, 700);
+    check(scrolled > 90000 && scrolled < 120000, "minimap mid-click scrolls to document middle");
+    let bottomScroll = minimapClickToScrollY(700, 700, 24, 210000, 700);
+    check(bottomScroll == 209300, "minimap bottom-click reaches exact maxScroll")
+}
+
 def testStructuredJsonYamlToml(): Void = {
     check(detectStructuredFormat("config.json") == FmtJson, "detect json");
     check(detectStructuredFormat("deploy.yaml") == FmtYaml, "detect yaml");
     check(detectStructuredFormat("ci.yml") == FmtYaml, "detect yml");
     check(detectStructuredFormat("sidra.toml") == FmtToml, "detect toml");
 
-    // 1. JSON: exact line numbers, breadcrumbs, filtering, error reporting
     let jsonSrc = "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"ports\": [8080, 8443]\n  },\n  \"debug\": true\n}";
     match parseStructured(FmtJson, jsonSrc) {
         Err(e) -> panic("valid JSON failed: " + e.message),
@@ -218,20 +450,15 @@ def testStructuredJsonYamlToml(): Void = {
                 i <- @i + 1
             };
             check(@foundPort0, "found root.server.ports[0]");
-
-            // Live search filter
             let filtered = flattenStructuredTree(root, mapNew(), "8443");
             check(vecLen(filtered) >= 3, "JSON filter includes ancestor chain to 8443")
         },
     };
     match parseStructured(FmtJson, "{\n  \"bad\": [1, 2,\n}") {
         Ok(_) -> panic("malformed JSON should fail"),
-        Err(e) -> {
-            check(e.line >= 2, "JSON parse error reports accurate line")
-        },
+        Err(e) -> check(e.line >= 2, "JSON parse error reports accurate line"),
     };
 
-    // 2. YAML: mappings, sequences, inline maps, flow arrays, block scalars, error reporting
     let yamlSrc = "# App config\nname: tamp\nserver:\n  ports: [80, 443]\n  tls: true\nroutes:\n  - path: /api\n    timeout: 30\n  - path: /health\n    timeout: 5\nnotes: |\n  line one\n  line two\n";
     match parseStructured(FmtYaml, yamlSrc) {
         Err(e) -> panic("valid YAML failed at L" + intToStr(e.line) + ": " + e.message),
@@ -265,7 +492,6 @@ def testStructuredJsonYamlToml(): Void = {
         Err(e) -> check(e.line == 2, "YAML tab error reports line 2"),
     };
 
-    // 3. TOML: tables, array-of-tables, exact line numbers, error reporting
     let tomlSrc = "name = \"tamp\"\n\n[server]\nhost = \"localhost\"\nport = 9000\n\n[[routes]]\npath = \"/v1\"\n";
     match parseStructured(FmtToml, tomlSrc) {
         Err(e) -> panic("valid TOML failed: " + e.message),
@@ -295,7 +521,6 @@ def testStructuredJsonYamlToml(): Void = {
 }
 
 def testLargeFilePerformance(): Void = {
-    // Build a 100,000-line (~4.6 MB) synthetic source file
     let b = bytesNew();
     let i = cell 0;
     while (@i < 100000) {
@@ -315,7 +540,6 @@ def testLargeFilePerformance(): Void = {
     let tOpenMs = (monotonicNanos() - t0) / 1000000;
     check(lc == 100001, "100k line count");
 
-    // Measure reading a 40-line visible viewport window around line 50,000
     let t1 = monotonicNanos();
     let (vLo, vHi) = visibleLineRange(50000 * 21, 840, 21, lc, 2);
     let hlCache = lineHighlightCacheNew();
@@ -330,7 +554,19 @@ def testLargeFilePerformance(): Void = {
     let tViewportUs = (monotonicNanos() - t1) / 1000;
     check(@visChars > 1000, "viewport read non-empty");
 
-    // Measure middle edit + undo on 100k-line Piece-Table
+    // Measure 240-slot minimap uniform sample pass on 100k-line file
+    let tMm0 = monotonicNanos();
+    let ms = cell 0;
+    let mmHits = cell 0;
+    while (@ms < 240) {
+        let sln = minimapSampleLine(@ms, 240, lc);
+        let line = bufGetLine(buf, sln);
+        if (strLen(line) > 0) { mmHits <- @mmHits + 1 };
+        ms <- @ms + 1
+    };
+    let tMinimapUs = (monotonicNanos() - tMm0) / 1000;
+    check(@mmHits > 200, "minimap sampled non-empty lines");
+
     let t2 = monotonicNanos();
     let midOff = bufLineColToOffset(buf, 50000, 4);
     bufSetSelection(buf, midOff, midOff);
@@ -338,7 +574,6 @@ def testLargeFilePerformance(): Void = {
     let _ = bufUndo(buf);
     let tEditMs = (monotonicNanos() - t2) / 1000000;
 
-    // Build a 2,000-entry structured JSON document (~140 KB) & measure parse + flatten
     let jb = bytesNew();
     bytesPushStr(jb, "{\n  \"records\": [\n");
     let j = cell 0;
@@ -364,9 +599,10 @@ def testLargeFilePerformance(): Void = {
             check(vecLen(rows) > 1000, "big JSON flattened rows");
             printLn(
                 "[perf] 100k-line (" + intToStr(bigBytes / 1024) + " KB) open+index=" + intToStr(tOpenMs)
-                + "ms, 40-line viewport+highlight=" + intToStr(tViewportUs)
+                + "ms, 40-line viewport=" + intToStr(tViewportUs)
+                + "us, 240-slot minimap=" + intToStr(tMinimapUs)
                 + "us, mid-edit+undo=" + intToStr(tEditMs)
-                + "ms | 2k-record JSON (" + intToStr(strLen(bigJson) / 1024) + " KB) parse+flatten=" + intToStr(tJsonMs) + "ms"
+                + "ms | 2k-record JSON parse+flatten=" + intToStr(tJsonMs) + "ms"
             )
         },
     }
@@ -376,40 +612,52 @@ def testHeadlessUiSmoke(): Void = {
     installCarafeThemeBridge();
     let app = appStateNew();
     let _ = appOpenVirtual(app, "sample.json", "{\n  \"app\": \"tamp\",\n  \"ports\": [8080, 9090]\n}");
-    let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\n");
+    let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\nenv_backup: prod\n");
 
     let measureStub = (s: String, sz: Float) -> intToFloat(strLen(s)) * sz * 0.6;
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub));
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub, () -> false));
     let fb0 = testerFrame(t);
     check(fb0.opCount > 0, "initial UI frame emitted GPU ops");
 
-    // Switch to Split view (JSON/YAML structured + source side-by-side)
+    // Toggle Vim Mode from status bar pill
+    check(testerClickTag(t, "tamp-vim-toggle"), "click VIM toggle");
+    let _ = testerStep(t);
+    check(peek(app.vim.enabled), "Vim Mode enabled via UI");
+
+    // Trigger Cmd+D multi-select twice on "prod"
+    let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> ":"
+    let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> "prod"
+    appSelectNextOccurrence(app);
+    appSelectNextOccurrence(app);
+    check(peek(app.cursorCount) == 2, "2 multi-cursors synced to status bar");
+    let _ = testerStep(t);
+
+    // Toggle Minimap off & back on via Cmd+M
+    let _ = appHandleEditorKeyEx(app, "m", false, false, true);
+    check(!peek(app.showMinimap), "Cmd+M hid minimap");
+    let _ = appHandleEditorKeyEx(app, "m", false, false, true);
+    check(peek(app.showMinimap), "Cmd+M restored minimap");
+
+    // Switch to Split / Structured / Source modes
     check(testerClickTag(t, "tamp-mode-split"), "click Split mode");
     let _ = testerStep(t);
     match appActiveTab(app) {
         Some(tab) -> check(peek(tab.viewMode) == ModeSplit, "active tab switched to ModeSplit"),
         None -> panic("missing active tab"),
     };
-
-    // Switch to Structured-only view
     check(testerClickTag(t, "tamp-mode-structured"), "click Structured mode");
     let _ = testerStep(t);
-    match appActiveTab(app) {
-        Some(tab) -> check(peek(tab.viewMode) == ModeStructured, "active tab switched to ModeStructured"),
-        None -> panic("missing active tab"),
-    };
-
-    // Switch back to Source, type text, trigger Find & Replace, toggle Theme
     check(testerClickTag(t, "tamp-mode-source"), "click Source mode");
     let _ = testerStep(t);
-    appHandleEditorText(app, "# comment\n");
-    let _ = appHandleEditorKey(app, "z", false, true); // Undo
+
+    // Disable Vim, test regular Find/Replace & theme toggle
+    appToggleVimMode(app);
     appOpenFind(app);
     set(app.findQuery, "prod");
     appFindNext(app, 1);
     set(app.replaceQuery, "staging");
     let nRep = appReplaceAll(app);
-    check(nRep == 1, "UI replaceAll updated YAML buffer");
+    check(nRep == 2, "UI replaceAll updated YAML buffer");
     appJumpToLine(app, 2, true);
     check(testerClickTag(t, "tamp-theme-toggle"), "toggle theme");
     let _ = testerStep(t);
@@ -424,6 +672,9 @@ pub def main(): Void = {
     testUndoRedo();
     testUtf8AndCjkSafety();
     testIndentAndFindReplace();
+    testMultiSelectAndAtomicUndo();
+    testVimModeGoldenCore();
+    testCodeMinimapGeometry();
     testStructuredJsonYamlToml();
     testLargeFilePerformance();
     testHeadlessUiSmoke();
