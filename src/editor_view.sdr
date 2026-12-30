@@ -21,7 +21,7 @@ use carafe.reactive.Env
 use carafe.dsl.{Build, canvas}
 use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
 use carafe.view.{
-    View, withNode, fill, cursor, onDrag, onDragEnd, onDoubleTap, onWheel, testId
+    View, withNode, fill, cursor, onDrag, onDragEnd, onDoubleTap, onWheel, onPointerMove, onHover, testId
 }
 use carafe.signal.{Signal, get, set, peek, effect, withOwner}
 use carafe_ui.theme.{Theme, theme, peekTheme}
@@ -60,6 +60,9 @@ pub data EditorViewport {
     fontSize: Cell Float,
     lineHeight: Cell Float,
     charWidth: Cell Float,
+    showLineNumbers: Cell Bool,
+    wordWrap: Cell Bool,
+    minimapHover: Cell Bool,
     lastRect: Cell Rect,
     dragAnchorOff: Cell Int,
     dragging: Cell Bool,
@@ -72,9 +75,12 @@ pub data EditorViewport {
 pub def editorViewportNew(): EditorViewport = EditorViewport {
     scrollY: cell 0.0,
     scrollX: cell 0.0,
-    fontSize: cell 13.5,
-    lineHeight: cell 21.0,
-    charWidth: cell 8.1,
+    fontSize: cell 14.0,
+    lineHeight: cell 22.4,
+    charWidth: cell 8.4,
+    showLineNumbers: cell true,
+    wordWrap: cell false,
+    minimapHover: cell false,
     lastRect: cell rect(0.0, 0.0, 800.0, 600.0),
     dragAnchorOff: cell 0,
     dragging: cell false,
@@ -82,6 +88,48 @@ pub def editorViewportNew(): EditorViewport = EditorViewport {
     highlightLine: cell (-1),
     interacted: cell false,
     paintTick: carafe.signal.signal(0),
+}
+
+/// Exact Carafe `OP_TEXT` vertical centering formula matching `carafe.layout.lineTextY`.
+def centeredTextY(rowY: Float, lh: Float, fontSz: Float): Float =
+    rowY + (lh - (fontSz * 1.44 + 2.0)) * 0.5
+
+def effectiveGutterWidth(vp: EditorViewport, lineCount: Int, extraPx: Float): Float =
+    if (@(vp.showLineNumbers)) editorGutterWidth(lineCount) + extraPx else 0.0
+
+def paintCaretOrPreedit(
+    p: Painter,
+    cx: Float,
+    rowY: Float,
+    lh: Float,
+    fs: Float,
+    charW: Float,
+    monoFont: FontSpec,
+    preedit: String,
+    hasPreedit: Bool,
+    blockCursor: Bool,
+    blockW: Float,
+    isDark: Bool,
+    inkCol: Color,
+    caretCol: Color,
+    blockCaretBg: Color,
+    measureFn: (String, Float) -> Float
+): Void = {
+    let caretH = minFloat(lh - 4.0, fs * 1.24);
+    let caretY = rowY + (lh - caretH) * 0.5;
+    if (hasPreedit) {
+        let preW = maxFloat(measureFn(preedit, fs), charW);
+        let preBg = if (isDark) rgba(96, 165, 250, 38) else rgba(37, 99, 235, 22);
+        let ulY = minFloat(rowY + lh - 2.5, rowY + lh * 0.5 + fs * 0.48);
+        drawQuad(p, rect(cx - 1.0, rowY + 1.5, preW + 2.0, lh - 3.0), preBg, preBg, edgesZero(), 3.0);
+        drawTextRunEx(p, cx, centeredTextY(rowY, lh, fs), preW + 12.0, monoFont, inkCol, preedit, false);
+        drawLine(p, cx, ulY, cx + preW, ulY, 1.5, caretCol);
+        drawQuad(p, rect(cx + preW, caretY, 1.8, caretH), caretCol, caretCol, edgesZero(), 0.9)
+    } else if (blockCursor) {
+        drawQuad(p, rect(cx, rowY + 2.0, blockW, lh - 4.0), blockCaretBg, caretCol, edgesAll(1.0), 2.0)
+    } else {
+        drawQuad(p, rect(cx, caretY, 1.8, caretH), caretCol, caretCol, edgesZero(), 0.9)
+    }
 }
 
 pub def editorBumpPaint(vp: EditorViewport): Void = {
@@ -182,7 +230,7 @@ pub def editorPointToOffsetFull(
         else {
             let lh = maxFloat(@(vp.lineHeight), 1.0);
             let totalLc = bufLineCount(buf);
-            let gutterW = editorGutterWidth(totalLc);
+            let gutterW = effectiveGutterWidth(vp, totalLc, 0.0);
             let rawRow = roundInt(floor((ly + @(vp.scrollY) - editorTopPad()) / lh));
             let dispRow = clampLineIndex(rawRow, projCnt);
             let srcLine = lensDispRowToSrcLine(lens, dispRow, totalLc);
@@ -218,7 +266,7 @@ pub def editorPointToOffsetEx(
             Some(tape) -> {
                 let lc = vpDisplayLineCount(vpPretty);
                 let lh = maxFloat(@(vp.lineHeight), 1.0);
-                let gutterW = editorGutterWidth(lc) + 14.0;
+                let gutterW = effectiveGutterWidth(vp, lc, 14.0);
                 let rawLine = roundInt(floor((ly + @(vp.scrollY) - editorTopPad()) / lh));
                 let dispLine = clampLineIndex(rawLine, lc);
                 let codeX = lx - gutterW - editorCodeLeftPad() + @(vp.scrollX);
@@ -242,7 +290,7 @@ pub def editorPointToOffset(
 ): Int = {
     let lc = bufLineCount(buf);
     let lh = maxFloat(@(vp.lineHeight), 1.0);
-    let gutterW = editorGutterWidth(lc);
+    let gutterW = effectiveGutterWidth(vp, lc, 0.0);
     let rawLine = roundInt(floor((ly + @(vp.scrollY) - editorTopPad()) / lh));
     let lineIdx = clampLineIndex(rawLine, lc);
     let (ls, le) = bufLineRange(buf, lineIdx);
@@ -424,7 +472,7 @@ pub def editorCaretScreenRectEx(
                 let r = @(vp.lastRect);
                 let lc = vpDisplayLineCount(vpPretty);
                 let lh = maxFloat(@(vp.lineHeight), 1.0);
-                let gutterW = editorGutterWidth(lc) + 14.0;
+                let gutterW = effectiveGutterWidth(vp, lc, 14.0);
                 let (dispLine, dispCol) = vpSrcByteToDisplayLineCol(vpPretty, tape, bufCursor(buf));
                 let pre = bufPreedit(buf);
                 let preW = if (strLen(pre) > 0) measureFn(pre, @(vp.fontSize)) else 0.0;
@@ -448,7 +496,7 @@ pub def editorCaretScreenRect(
     let r = @(vp.lastRect);
     let lc = bufLineCount(buf);
     let lh = maxFloat(@(vp.lineHeight), 1.0);
-    let gutterW = editorGutterWidth(lc);
+    let gutterW = effectiveGutterWidth(vp, lc, 0.0);
     let cur = bufCursor(buf);
     let lineIdx = bufByteToLine(buf, cur);
     let (ls, le) = bufLineRange(buf, lineIdx);
@@ -565,27 +613,26 @@ def paintMinimapRail(
     pal: SyntaxPalette,
     isDark: Bool,
     accentCol: Color,
-    hairlineCol: Color,
     searchMatches: Vec (Int, Int)
 ): Void = {
+    // Frameless, borderless, zero-background minimap floating seamlessly over the editor canvas.
     let mmX = bounds.x + bounds.w - mmW;
     let lc = bufLineCount(buf);
     let docVer = bufVersion(buf);
-
-    drawLine(p, mmX, bounds.y, mmX, bounds.y + bounds.h, 1.0, hairlineCol);
+    let active = @(vp.minimapHover) || @(vp.minimapDragging);
 
     let trackTop = bounds.y + 8.0;
     let trackHf = maxFloat(bounds.h - 16.0, 20.0);
     let trackHInt = if (roundInt(trackHf) < 1) 1 else if (roundInt(trackHf) > 100000) 100000 else roundInt(trackHf);
-    let maxBarW = maxFloat(mmW - 16.0, 12.0);
+    let maxBarW = maxFloat(mmW - 18.0, 12.0);
     let barLeft = mmX + 8.0;
 
-    // 1. Sampled 2px vector syntax bars (3px vertical pitch -> at most ~240 bars, <=144B read each)
+    // 1. Sampled ultra-subtle vector syntax bars (whisper-low alpha at rest, gently brightened on hover)
     let slotPitch = 3.0;
     let rawSlots = roundInt(floor(trackHf / slotPitch));
     let slotCount = if (rawSlots < 1) 1 else if (rawSlots > 320) 320 else rawSlots;
     let drawnSlots = if (lc < slotCount) lc else slotCount;
-    let barAlpha = if (isDark) 115 else 100;
+    let barAlpha = if (active) (if (isDark) 104 else 92) else (if (isDark) 48 else 42);
     let lcCapped = if (lc < 1) 1 else if (lc > 100000000) 100000000 else lc;
 
     for (si = 0) {
@@ -656,13 +703,14 @@ def paintMinimapRail(
     let sels = bufSelectionsVec(buf);
     let sCount = vecLen(sels);
     let sStep = if (sCount > 240) sCount / 240 else 1;
+    let cursorTickAlpha = if (active) 170 else 95;
     for (ci = 0) {
         if (ci < sCount) {
             match vecGet(sels, ci) {
                 Some(s) -> {
                     let cln = bufByteToLine(buf, s.cursor);
                     let cy = trackTop + (intToFloat(cln) / intToFloat(lcCapped)) * trackHf;
-                    drawFillRect(p, rect(mmX + 2.0, cy, 4.5, 2.2), withAlpha(accentCol, 210))
+                    drawFillRect(p, rect(mmX + 2.0, cy, 3.5, 2.0), withAlpha(accentCol, cursorTickAlpha))
                 },
                 None -> (),
             };
@@ -670,20 +718,26 @@ def paintMinimapRail(
         } else ()
     };
 
-    // 4. Translucent viewport slider pill (via verified `minimapSliderGeom`)
+    // 4. Frameless, borderless translucent viewport slider pill — shown ONLY when scrollable
+    //    (or faintly on hover), so short files stay 100% pure & borderless with zero grey box!
     let totalH = editorTotalContentHInt(buf, vp);
     let vpH = if (bounds.h > 1.0 && bounds.h <= 1000000.0) roundInt(bounds.h) else 600;
-    let (slY, slH) = minimapSliderGeom(roundInt(@(vp.scrollY)), vpH, totalH, trackHInt, 24);
-    let sliderBg = if (isDark) rgba(255, 255, 255, 22) else rgba(15, 23, 42, 16);
-    let sliderBorder = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 32);
-    drawQuad(
-        p,
-        rect(mmX + 3.0, trackTop + intToFloat(slY), mmW - 6.0, intToFloat(slH)),
-        sliderBg,
-        sliderBorder,
-        edgesAll(1.0),
-        3.0
-    )
+    if (totalH > vpH + 8) {
+        let (slY, slH) = minimapSliderGeom(roundInt(@(vp.scrollY)), vpH, totalH, trackHInt, 24);
+        let sliderBg = if (active) {
+            if (isDark) rgba(255, 255, 255, 26) else rgba(15, 23, 42, 18)
+        } else {
+            if (isDark) rgba(255, 255, 255, 11) else rgba(15, 23, 42, 8)
+        };
+        drawQuad(
+            p,
+            rect(mmX + 4.0, trackTop + intToFloat(slY), mmW - 10.0, intToFloat(slH)),
+            sliderBg,
+            sliderBg,
+            edgesZero(),
+            4.0
+        )
+    }
 }
 
 /// Render 120Hz Virtual Pretty-Print view directly from pure-Sidra SIMD `JsonTape` (zero source mutation,
@@ -752,8 +806,6 @@ def paintVirtualPrettyCanvas(
     let monoFont = fontMono(fs);
     let gutterFont = fontSansTabular(11.5);
     let badgeFont = fontSansTabular(11.0);
-    let textBaselineOffset = (lh - fs) * 0.42;
-    let gutterBaselineOffset = (lh - 11.5) * 0.46;
     let preedit = bufPreedit(buf);
     let hasPreedit = strLen(preedit) > 0;
 
@@ -789,14 +841,14 @@ def paintVirtualPrettyCanvas(
             let numW = intToFloat(strLen(numStr)) * 7.0;
             let numX = bounds.x + gutterW - 22.0 - numW;
             let numCol = if (dispIdx == caretDispLine) gutterActiveInk else gutterInk;
-            drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+            drawTextRunEx(p, numX, centeredTextY(rowY, lh, 11.5), gutterW, gutterFont, numCol, numStr, false);
 
             match vpProjectDisplayLine(vpPretty, tape, dispIdx) {
                 Some(vln) -> {
                     // 3. Clickable fold chevron (`▾` / `▸`) for non-empty containers
                     if (vln.isFoldable) {
                         let glyph = if (vln.isFolded) "▸" else "▾";
-                        drawTextRunEx(p, bounds.x + gutterW - 15.0, rowY + gutterBaselineOffset, 14.0, badgeFont, chevCol, glyph, false)
+                        drawTextRunEx(p, bounds.x + gutterW - 15.0, centeredTextY(rowY, lh, 11.0), 14.0, badgeFont, chevCol, glyph, false)
                     };
 
                     // 4. Subtle vertical indent guides (capped at 24 levels)
@@ -836,7 +888,7 @@ def paintVirtualPrettyCanvas(
                 // 6. Syntax-colored projected JSON tokens (zero re-lexing!)
                 let indDraw = if (vln.depth > 64) 64 else vln.depth;
                 let penX = cell (codeX0 + intToFloat(indDraw * 2) * charW);
-                let textY = rowY + textBaselineOffset;
+                let textY = centeredTextY(rowY, lh, fs);
 
                 if (vln.keyTapeIdx >= 0) {
                     let keyStr = tapeSliceTokenCapped(tape, buf, vln.keyTapeIdx, valCap);
@@ -895,18 +947,10 @@ def paintVirtualPrettyCanvas(
         if (isFocused && dispIdx == caretDispLine) {
             let cx = codeX0 + intToFloat(caretDispCol) * charW;
             if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
-                if (hasPreedit) {
-                    let preW = maxFloat(measureFn(preedit, fs), charW);
-                    let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
-                    drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
-                    drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
-                    drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
-                    drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                } else if (blockCursor) {
-                    drawQuad(p, rect(cx, rowY + 1.5, charW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
-                } else {
-                    drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                }
+                paintCaretOrPreedit(
+                    p, cx, rowY, lh, fs, charW, monoFont, preedit, hasPreedit,
+                    blockCursor, charW, isDark, th.colors.ink, caretCol, blockCaretBg, measureFn
+                )
             }
         };
 
@@ -980,8 +1024,6 @@ def paintFilterLensCanvas(
 
     let monoFont = fontMono(fs);
     let gutterFont = fontSansTabular(11.5);
-    let textBaselineOffset = (lh - fs) * 0.42;
-    let gutterBaselineOffset = (lh - 11.5) * 0.46;
 
     if (projCnt == 0) {
         let msg = "No matching lines for \"" + peek(lens.query) + "\"  ·  Esc to exit Filter Lens";
@@ -1047,7 +1089,7 @@ def paintFilterLensCanvas(
                 let numW = intToFloat(strLen(numStr)) * 7.0;
                 let numX = bounds.x + gutterW - 14.0 - numW;
                 let numCol = if (srcLine == caretSrcLine) gutterActiveInk else gutterInk;
-                drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+                drawTextRunEx(p, numX, centeredTextY(rowY, lh, 11.5), gutterW, gutterFont, numCol, numStr, false);
 
                 // Syntax-highlighted projected line text
                 if (winLen > 0) {
@@ -1060,7 +1102,7 @@ def paintFilterLensCanvas(
                             if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
                                 let availW = maxFloat(codeRightX - @penX, 0.0);
                                 let c = tokenColor(tk, pal, isDark);
-                                drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
+                                drawTextRunEx(p, @penX, centeredTextY(rowY, lh, fs), minFloat(adv + 16.0, availW), monoFont, c, slice, false)
                             };
                             penX <- @penX + adv
                         }
@@ -1078,18 +1120,11 @@ def paintFilterLensCanvas(
                                         let relCur = clampOffset(sc - winStart, winLen);
                                         let cx = winX0 + measureCodePrefix(winText, relCur, charW, measureFn, fs);
                                         if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
-                                            if (sc == cur && hasPreedit) {
-                                                let preW = maxFloat(measureFn(preedit, fs), charW);
-                                                let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
-                                                drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
-                                                drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
-                                                drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
-                                                drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                                            } else if (blockCursor) {
-                                                drawQuad(p, rect(cx, rowY + 1.5, charW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
-                                            } else {
-                                                drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                                            }
+                                            paintCaretOrPreedit(
+                                                p, cx, rowY, lh, fs, charW, monoFont, preedit,
+                                                sc == cur && hasPreedit, blockCursor, charW,
+                                                isDark, th.colors.ink, caretCol, blockCaretBg, measureFn
+                                            )
                                         }
                                     }
                                 },
@@ -1189,9 +1224,10 @@ def paintRawEditorCanvas(
     } else @(vp.charWidth);
 
     let lc = bufLineCount(buf);
-    let gutterW = editorGutterWidth(lc);
+    let showGutter = @(vp.showLineNumbers);
+    let gutterW = effectiveGutterWidth(vp, lc, 0.0);
     let mmW = editorMinimapWidth(bounds.w, showMinimap);
-    let codeAreaW = maxFloat(bounds.w - gutterW - mmW - 1.0, 0.0);
+    let codeAreaW = maxFloat(bounds.w - gutterW - mmW - (if (showGutter) 1.0 else 0.0), 0.0);
     let codeRightX = bounds.x + bounds.w - mmW;
     let codeX0 = bounds.x + gutterW + editorCodeLeftPad() - @(vp.scrollX);
     let sy = @(vp.scrollY);
@@ -1209,7 +1245,9 @@ def paintRawEditorCanvas(
     let blockCaretBg = withAlpha(caretCol, if (isDark) 145 else 125);
 
     drawFillRect(p, bounds, editorBg);
-    drawLine(p, bounds.x + gutterW, bounds.y, bounds.x + gutterW, bounds.y + bounds.h, 1.0, hairlineCol);
+    if (showGutter) {
+        drawLine(p, bounds.x + gutterW, bounds.y, bounds.x + gutterW, bounds.y + bounds.h, 1.0, hairlineCol)
+    };
 
     let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
     let lhInt = if (lh >= 1.0) roundInt(lh) else 21;
@@ -1224,8 +1262,6 @@ def paintRawEditorCanvas(
 
     let monoFont = fontMono(fs);
     let gutterFont = fontSansTabular(11.5);
-    let textBaselineOffset = (lh - fs) * 0.42;
-    let gutterBaselineOffset = (lh - 11.5) * 0.46;
 
     let matchCount = vecLen(searchMatches);
     let preedit = bufPreedit(buf);
@@ -1320,14 +1356,17 @@ def paintRawEditorCanvas(
                 } else ()
             };
 
-            // 4. Right-aligned muted `tabularNums` line number in gutter
-            let numStr = intToStr(lineIdx + 1);
-            let numW = intToFloat(strLen(numStr)) * 7.0;
-            let numX = bounds.x + gutterW - 14.0 - numW;
-            let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
-            drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+            // 4. Right-aligned muted `tabularNums` line number in gutter (when enabled)
+            if (showGutter) {
+                let numStr = intToStr(lineIdx + 1);
+                let numW = intToFloat(strLen(numStr)) * 7.0;
+                let numX = bounds.x + gutterW - 14.0 - numW;
+                let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
+                drawTextRunEx(p, numX, centeredTextY(rowY, lh, 11.5), gutterW, gutterFont, numCol, numStr, false)
+            };
 
             // 5. Dual-Checkpoint incremental syntax-highlighted text runs strictly for `[winStart, winEnd)`
+            let textY = centeredTextY(rowY, lh, fs);
             if (winLen > 0) {
                 let toks = highlightViewportWindow(hlCache, buf, lang, lineIdx, winStart, winEnd);
                 let penX = cell winX0;
@@ -1338,15 +1377,15 @@ def paintRawEditorCanvas(
                         if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
                             let availW = maxFloat(codeRightX - @penX, 0.0);
                             let c = tokenColor(tk, pal, isDark);
-                            drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
+                            drawTextRunEx(p, @penX, textY, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
                         };
                         penX <- @penX + adv
                     }
                 }
             } else if (lc == 1 && lineIdx == 0 && fullLineLen == 0 && !(@(vp.interacted)) && !hasPreedit) {
                 let mod = if (hostOs() == "macos") "⌘" else "Ctrl+";
-                let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "P for commands";
-                drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(codeAreaW - 24.0, 80.0), monoFont, gutterInk, hint, false)
+                let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "⇧P for commands";
+                drawTextRunEx(p, codeX0 + 6.0, textY, maxFloat(codeAreaW - 24.0, 80.0), monoFont, gutterInk, hint, false)
             };
 
             // 6. O(log K) Viewport-Clipped Multi-Cursors + Vim Block Cursor + IME preedit
@@ -1360,23 +1399,16 @@ def paintRawEditorCanvas(
                                     let relCur = clampOffset(sc - winStart, winLen);
                                     let cx = winX0 + measureCodePrefix(winText, relCur, charW, measureFn, fs);
                                     if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
-                                        if (sc == cur && hasPreedit) {
-                                            let preW = maxFloat(measureFn(preedit, fs), charW);
-                                            let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
-                                            drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
-                                            drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
-                                            drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
-                                            drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                                        } else if (blockCursor) {
-                                            let chW = if (relCur < winLen) {
-                                                let nxt = utf8StepRightOffset(winText, relCur);
-                                                let chStr = strSlice(winText, relCur, nxt);
-                                                maxFloat(if (isAsciiOnly(chStr)) charW else measureFn(chStr, fs), charW)
-                                            } else charW;
-                                            drawQuad(p, rect(cx, rowY + 1.5, chW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
-                                        } else {
-                                            drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                                        }
+                                        let blkW = if (blockCursor && relCur < winLen) {
+                                            let nxt = utf8StepRightOffset(winText, relCur);
+                                            let chStr = strSlice(winText, relCur, nxt);
+                                            maxFloat(if (isAsciiOnly(chStr)) charW else measureFn(chStr, fs), charW)
+                                        } else charW;
+                                        paintCaretOrPreedit(
+                                            p, cx, rowY, lh, fs, charW, monoFont, preedit,
+                                            sc == cur && hasPreedit, blockCursor, blkW,
+                                            isDark, th.colors.ink, caretCol, blockCaretBg, measureFn
+                                        )
                                     }
                                 }
                             },
@@ -1391,9 +1423,9 @@ def paintRawEditorCanvas(
         } else ()
     };
 
-    // 7. 120Hz GPU Vector Minimap OR minimalist scrollbar thumb
+    // 7. 120Hz Frameless GPU Vector Minimap OR minimalist scrollbar thumb
     if (mmW > 0.0) {
-        paintMinimapRail(p, bounds, mmW, buf, vp, hlCache, lang, pal, isDark, caretCol, hairlineCol, searchMatches)
+        paintMinimapRail(p, bounds, mmW, buf, vp, hlCache, lang, pal, isDark, caretCol, searchMatches)
     } else {
         let totalH = intToFloat(lc) * lh + editorTopPad() * 2.0 + 80.0;
         if (totalH > bounds.h && bounds.h > 32.0) {
@@ -1467,6 +1499,25 @@ pub def editorCanvasView(
         |> fill
         |> cursor(CursorText)
         |> testId("tamp-editor-canvas")
+        |> onPointerMove((lx, _) -> {
+            let vp = vpFn();
+            let r = @(vp.lastRect);
+            let mmW = editorMinimapWidth(r.w, showMinimapFn());
+            let nextHov = mmW > 0.0 && lx >= r.w - mmW;
+            if (@(vp.minimapHover) != nextHov) {
+                vp.minimapHover <- nextHov;
+                editorBumpPaint(vp)
+            }
+        })
+        |> onHover(inside -> {
+            if (!inside) {
+                let vp = vpFn();
+                if (@(vp.minimapHover)) {
+                    vp.minimapHover <- false;
+                    editorBumpPaint(vp)
+                }
+            }
+        })
         |> onDrag(
             (lx, ly) -> {
                 onInteract();

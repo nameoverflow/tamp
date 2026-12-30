@@ -91,9 +91,10 @@ jobs:
           sidra verify --check-wired --timeout 15000
           sidra test
 
-          mkdir -p build/Tamp.app/Contents/MacOS dist
+          mkdir -p build/Tamp.app/Contents/MacOS build/Tamp.app/Contents/Resources dist
           sidra build --target native --release -o build/Tamp.app/Contents/MacOS/tamp
           chmod 755 build/Tamp.app/Contents/MacOS/tamp
+          cp assets/AppIcon.icns build/Tamp.app/Contents/Resources/AppIcon.icns
 
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -105,9 +106,28 @@ jobs:
             "<key>CFBundleVersion</key><string>${APP_VERSION}</string>" \
             "<key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>" \
             '<key>CFBundleExecutable</key><string>tamp</string>' \
+            '<key>CFBundleIconFile</key><string>AppIcon</string>' \
             '<key>CFBundlePackageType</key><string>APPL</string>' \
             '<key>NSHighResolutionCapable</key><true/>' \
             '<key>LSMinimumSystemVersion</key><string>14.0</string>' \
+            '<key>CFBundleDocumentTypes</key><array>' \
+            '  <dict>' \
+            '    <key>CFBundleTypeName</key><string>Text and Source Document</string>' \
+            '    <key>CFBundleTypeRole</key><string>Editor</string>' \
+            '    <key>LSHandlerRank</key><string>Alternate</string>' \
+            '    <key>LSItemContentTypes</key><array>' \
+            '      <string>public.plain-text</string>' \
+            '      <string>public.text</string>' \
+            '      <string>public.source-code</string>' \
+            '      <string>public.json</string>' \
+            '      <string>public.yaml</string>' \
+            '      <string>public.xml</string>' \
+            '      <string>public.data</string>' \
+            '      <string>public.item</string>' \
+            '      <string>public.folder</string>' \
+            '    </array>' \
+            '  </dict>' \
+            '</array>' \
             '</dict></plist>' > build/Tamp.app/Contents/Info.plist
 
           codesign --force --deep --sign - build/Tamp.app

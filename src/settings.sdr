@@ -1,0 +1,201 @@
+// `tamp` Persistent User Settings (`src/settings.sdr`)
+// 100% pure Sidra, zero `while` loops:
+// Stores appearance and editor preferences atomically at `~/.config/tamp/settings.json`.
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.codec.{Value, VObj, VStr, VInt, VFloat, VBool}
+use std.path.{pathJoin, pathDirname}
+use std.str.intToStr
+use sys.env.{getEnv, hostOs}
+use sys.fs.{fileExists, readFile, mkdirAll, writeFileAtomic}
+use json.parse as parseJson
+use carafe.signal.{Signal, signal, set, peek, setEq}
+
+pub data ThemePref {
+    ThemeSystem,
+    ThemeLight,
+    ThemeDark,
+} : Eq
+
+pub data TampSettings {
+    themePref: Signal ThemePref,
+    fontSize: Signal Int,
+    lineHeightPct: Signal Int,
+    indentSize: Signal Int,
+    useTabs: Signal Bool,
+    wordWrap: Signal Bool,
+    showMinimap: Signal Bool,
+    vimEnabled: Signal Bool,
+    showLineNumbers: Signal Bool,
+}
+
+pub def settingsClampFontSize(sz: Int): Int =
+    if (sz < 12) 12 else if (sz > 22) 22 else sz
+
+pub def settingsClampLineHeightPct(pct: Int): Int =
+    if (pct < 130) 130 else if (pct > 200) 200 else pct
+
+pub def settingsClampIndentSize(n: Int): Int =
+    if (n == 4) 4 else if (n == 8) 8 else 2
+
+pub def settingsLineHeightPx(fontSize: Int, pct: Int): Float = {
+    let fs = intToFloat(settingsClampFontSize(fontSize));
+    let p = intToFloat(settingsClampLineHeightPct(pct)) / 100.0;
+    let raw = fs * p;
+    if (raw < 18.0) 18.0 else raw
+}
+
+pub def settingsNew(): TampSettings = TampSettings {
+    themePref: signal(ThemeSystem),
+    fontSize: signal(14),
+    lineHeightPct: signal(160),
+    indentSize: signal(2),
+    useTabs: signal(false),
+    wordWrap: signal(false),
+    showMinimap: signal(true),
+    vimEnabled: signal(false),
+    showLineNumbers: signal(true),
+}
+
+pub def settingsResolveDark(pref: ThemePref, sysDark: Bool): Bool = match pref {
+    ThemeSystem -> sysDark,
+    ThemeLight -> false,
+    ThemeDark -> true,
+}
+
+pub def themePrefToString(pref: ThemePref): String = match pref {
+    ThemeSystem -> "system",
+    ThemeLight -> "light",
+    ThemeDark -> "dark",
+}
+
+pub def themePrefFromString(s: String): ThemePref =
+    if (s == "light") ThemeLight
+    else if (s == "dark") ThemeDark
+    else ThemeSystem
+
+pub def settingsConfigPath(): String = {
+    let home = match getEnv("HOME") {
+        Some(h) if (strLen(h) > 0) -> h,
+        _ -> match getEnv("USERPROFILE") {
+            Some(h) if (strLen(h) > 0) -> h,
+            _ -> "",
+        },
+    };
+    if (strLen(home) == 0) ""
+    else pathJoin(pathJoin(pathJoin(home, ".config"), "tamp"), "settings.json")
+}
+
+def boolToJsonStr(b: Bool): String = if (b) "true" else "false"
+
+pub def settingsSerializeJson(s: TampSettings): String =
+    "{\n"
+    + "  \"theme\": \"" + themePrefToString(peek(s.themePref)) + "\",\n"
+    + "  \"fontSize\": " + intToStr(settingsClampFontSize(peek(s.fontSize))) + ",\n"
+    + "  \"lineHeightPct\": " + intToStr(settingsClampLineHeightPct(peek(s.lineHeightPct))) + ",\n"
+    + "  \"indentSize\": " + intToStr(settingsClampIndentSize(peek(s.indentSize))) + ",\n"
+    + "  \"useTabs\": " + boolToJsonStr(peek(s.useTabs)) + ",\n"
+    + "  \"wordWrap\": " + boolToJsonStr(peek(s.wordWrap)) + ",\n"
+    + "  \"showMinimap\": " + boolToJsonStr(peek(s.showMinimap)) + ",\n"
+    + "  \"vimEnabled\": " + boolToJsonStr(peek(s.vimEnabled)) + ",\n"
+    + "  \"showLineNumbers\": " + boolToJsonStr(peek(s.showLineNumbers)) + "\n"
+    + "}\n"
+
+pub def settingsApplyJson(s: TampSettings, raw: String): Bool = {
+    match parseJson(raw) {
+        Ok(VObj(pairs)) -> {
+            for (k, v) in pairs {
+                if (k == "theme") {
+                    match v {
+                        VStr(ts) -> { let _ = setEq(s.themePref, themePrefFromString(ts)); () },
+                        _ -> (),
+                    }
+                } else if (k == "fontSize") {
+                    match v {
+                        VInt(n) -> { let _ = setEq(s.fontSize, settingsClampFontSize(n)); () },
+                        VFloat(f) -> { let _ = setEq(s.fontSize, settingsClampFontSize(floatToInt(f))); () },
+                        _ -> (),
+                    }
+                } else if (k == "lineHeightPct") {
+                    match v {
+                        VInt(n) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(n)); () },
+                        VFloat(f) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(floatToInt(f))); () },
+                        _ -> (),
+                    }
+                } else if (k == "indentSize") {
+                    match v {
+                        VInt(n) -> { let _ = setEq(s.indentSize, settingsClampIndentSize(n)); () },
+                        _ -> (),
+                    }
+                } else if (k == "useTabs") {
+                    match v {
+                        VBool(b) -> { let _ = setEq(s.useTabs, b); () },
+                        _ -> (),
+                    }
+                } else if (k == "wordWrap") {
+                    match v {
+                        VBool(b) -> { let _ = setEq(s.wordWrap, b); () },
+                        _ -> (),
+                    }
+                } else if (k == "showMinimap") {
+                    match v {
+                        VBool(b) -> { let _ = setEq(s.showMinimap, b); () },
+                        _ -> (),
+                    }
+                } else if (k == "vimEnabled") {
+                    match v {
+                        VBool(b) -> { let _ = setEq(s.vimEnabled, b); () },
+                        _ -> (),
+                    }
+                } else if (k == "showLineNumbers") {
+                    match v {
+                        VBool(b) -> { let _ = setEq(s.showLineNumbers, b); () },
+                        _ -> (),
+                    }
+                }
+            };
+            true
+        },
+        _ -> false,
+    }
+}
+
+pub def settingsLoadFromPath(s: TampSettings, path: String): Bool = {
+    if (strLen(path) == 0 || !fileExists(path)) false
+    else match readFile(path) {
+        Ok(raw) -> settingsApplyJson(s, raw),
+        Err(_) -> false,
+    }
+}
+
+pub def settingsSaveToPath(s: TampSettings, path: String): Bool = {
+    if (strLen(path) == 0) false
+    else {
+        let dir = pathDirname(path);
+        if (strLen(dir) > 0) {
+            let _ = mkdirAll(dir);
+            ()
+        };
+        match writeFileAtomic(path, settingsSerializeJson(s)) {
+            Ok(_) -> true,
+            Err(_) -> false,
+        }
+    }
+}
+
+pub def settingsLoadFromDisk(s: TampSettings): Bool =
+    settingsLoadFromPath(s, settingsConfigPath())
+
+pub def settingsSaveToDisk(s: TampSettings): Bool =
+    settingsSaveToPath(s, settingsConfigPath())
+
+pub def settingsIndentUnit(s: TampSettings): String = {
+    if (peek(s.useTabs)) "\t"
+    else {
+        let n = settingsClampIndentSize(peek(s.indentSize));
+        if (n == 4) "    "
+        else if (n == 8) "        "
+        else "  "
+    }
+}

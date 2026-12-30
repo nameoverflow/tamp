@@ -5,15 +5,15 @@ version = 2
 name = "carafe"
 url = "github.com/sidra-lang/carafe"
 version = "0.2.0"
-rev = "49c7f297cb79dad7c22518869505b41d661b125f"
-sha256 = "674a02cdde988b249cd6fe098acffcdbc0261a81da47b3fc4b5ea6fe6fd8eec2"
+rev = "a6dbf85640576e5ae73dc35c7467684ce4fc8a7c"
+sha256 = "55246f08325eecdf80b4116596adcc52df114c5c548fb9f90f02b705552b7625"
 
 [[pkg]]
 name = "carafe_ui"
 url = "github.com/sidra-lang/carafe-ui"
 version = "0.1.0"
-rev = "e6588f33ed3ec4cde8d3c5aad1725ba8c6174d72"
-sha256 = "6cb3e2737030836194f48c56b587980e898f28311fb36c7da244fbb07e59eb12"
+rev = "ea4e391415ea844f534b949e4ec00a320ff4fbc2"
+sha256 = "c2cbbd56d90f9c485c2d10a3427513f337ef83d5a683946650990fda05d51472"
 
 [[pkg]]
 name = "json"

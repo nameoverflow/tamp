@@ -19,6 +19,7 @@
 
 /* Sidra exports provided by tamp (`src/main.sdr`) */
 extern void tamp_linux_set_modifiers(int32_t mods);
+extern int32_t tamp_host_modifiers(void);
 extern void __sidra_carafe_boot(void);
 extern void carafe_init(double w, double h, void *fv);
 extern uint8_t carafe_step_frame(double w, double h, void *fv);
@@ -34,6 +35,9 @@ extern void carafe_ime_commit(const char *txt, void *fv);
 extern void carafe_blur(void *fv);
 extern void carafe_on_timer(int32_t timerId, void *fv);
 extern void carafe_on_clipboard(const char *txt, void *fv);
+extern void carafe_on_path_dialog(int32_t reqId, const char *path, int32_t isLast, const char *err, void *fv);
+extern uint8_t carafe_on_open_file_path(const char *path, void *fv);
+extern uint8_t carafe_on_menu_action(int32_t actionId, void *fv);
 extern void carafe_set_system_dark(uint8_t dark, void *fv);
 
 /* Captured frame display list */
@@ -305,8 +309,58 @@ void carafe_host_request_redraw(void) { g_redraw_needed = 1; }
 int32_t carafe_host_reduced_motion(void) { return 0; }
 int32_t carafe_host_dark_mode(void) { return 1; }
 int32_t carafe_host_native_input_edit_menu(void) { return 0; }
+int32_t carafe_host_modifiers(void) { return tamp_host_modifiers(); }
 const char *carafe_host_system_locale(void) { return "en-US"; }
 void carafe_host_pick_files(int32_t id, const char *a, int32_t m, int32_t mb) { (void)id;(void)a;(void)m;(void)mb; }
+
+static void linux_run_path_dialog(int32_t reqId, const char *cmd) {
+    FILE *fp = popen(cmd, "r");
+    if (!fp) {
+        carafe_on_path_dialog(reqId, "", 1, "dialog unavailable", NULL);
+        g_redraw_needed = 1;
+        return;
+    }
+    char lines[64][4096];
+    int count = 0;
+    while (count < 64 && fgets(lines[count], sizeof(lines[count]), fp)) {
+        size_t len = strlen(lines[count]);
+        while (len > 0 && (lines[count][len - 1] == '\n' || lines[count][len - 1] == '\r')) {
+            lines[count][--len] = '\0';
+        }
+        if (len > 0) count++;
+    }
+    int rc = pclose(fp);
+    if (rc != 0 || count == 0) {
+        carafe_on_path_dialog(reqId, "", 1, "cancelled", NULL);
+    } else {
+        for (int i = 0; i < count; i++) {
+            carafe_on_path_dialog(reqId, lines[i], (i + 1 == count) ? 1 : 0, "", NULL);
+        }
+    }
+    g_redraw_needed = 1;
+}
+
+void carafe_host_open_path_dialog(int32_t reqId, const char *title, int32_t flags) {
+    (void)title;
+    int multiple = (flags & 1) != 0;
+    int dirsOnly = (flags & 2) != 0;
+    if (dirsOnly) {
+        linux_run_path_dialog(reqId, "zenity --file-selection --directory 2>/dev/null || kdialog --getexistingdirectory . 2>/dev/null");
+    } else if (multiple) {
+        linux_run_path_dialog(reqId, "zenity --file-selection --multiple --separator='\n' 2>/dev/null || kdialog --getopenfilename . --multiple --separate-output 2>/dev/null");
+    } else {
+        linux_run_path_dialog(reqId, "zenity --file-selection 2>/dev/null || kdialog --getopenfilename . 2>/dev/null");
+    }
+}
+
+void carafe_host_save_path_dialog(int32_t reqId, const char *title, const char *suggestedName) {
+    (void)title; (void)suggestedName;
+    linux_run_path_dialog(reqId, "zenity --file-selection --save --confirm-overwrite 2>/dev/null || kdialog --getsavefilename . 2>/dev/null");
+}
+
+void carafe_host_add_menu_item(const char *m, const char *i, const char *k, int32_t mod, int32_t id) {
+    (void)m; (void)i; (void)k; (void)mod; (void)id;
+}
 void carafe_host_set_file_drop(int32_t e, int32_t mb) { (void)e; (void)mb; }
 void carafe_host_upload_image(const char *u, const char *b) { (void)u; (void)b; }
 void carafe_host_configure_font_slot(int32_t f, const char *n, float s, int32_t w, int32_t b) { (void)f;(void)n;(void)s;(void)w;(void)b; }

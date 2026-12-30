@@ -39,10 +39,13 @@ use tamp.diff_engine.{
     diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId, diffSyncAfterEdit
 }
 
-def diffLineHeight(): Float = 21.0
-def diffFontSize(): Float = 13.0
+def diffLineHeight(): Float = 22.0
+def diffFontSize(): Float = 13.5
 def diffTopPad(): Float = 8.0
 def diffCodeLeftPad(): Float = 12.0
+
+def diffCenteredTextY(rowY: Float, lh: Float, fontSz: Float): Float =
+    rowY + (lh - (fontSz * 1.44 + 2.0)) * 0.5
 
 def diffGutterW(lineCount: Int): Float = {
     let digits = if (lineCount >= 10000000) 8
@@ -199,8 +202,8 @@ def paintDiffPaneRow(
     let codeRightX = paneX + paneW - 6.0;
     let monoFont = fontMono(fs);
     let gutterFont = fontSansTabular(11.0);
-    let textBase = (lh - fs) * 0.42;
-    let gutterBase = (lh - 11.0) * 0.46;
+    let textY = diffCenteredTextY(rowY, lh, fs);
+    let gutterY = diffCenteredTextY(rowY, lh, 11.0);
 
     // 1. Row background tint (or subtle filler tint when lineIdx < 0)
     match rowBg {
@@ -223,7 +226,7 @@ def paintDiffPaneRow(
         let numW = intToFloat(strLen(numStr)) * 6.8;
         let numX = paneX + gutterW - 10.0 - numW;
         let numCol = if (isSideFocused && lineIdx == caretLine) gutterActiveInk else gutterInk;
-        drawTextRunEx(p, numX, rowY + gutterBase, gutterW, gutterFont, numCol, numStr, false);
+        drawTextRunEx(p, numX, gutterY, gutterW, gutterFont, numCol, numStr, false);
 
         // 3. Zero-line-materialization horizontal window slice
         let (ls, le) = bufLineRange(buf, lineIdx);
@@ -293,7 +296,7 @@ def paintDiffPaneRow(
                     if (@penX + adv >= paneX + gutterW && @penX < codeRightX) {
                         let availW = maxFloat(codeRightX - @penX, 0.0);
                         let c = tokenColor(tk, pal, isDark);
-                        drawTextRunEx(p, @penX, rowY + textBase, minFloat(adv + 12.0, availW), monoFont, c, slice, false)
+                        drawTextRunEx(p, @penX, textY, minFloat(adv + 12.0, availW), monoFont, c, slice, false)
                     };
                     penX <- @penX + adv
                 }
@@ -421,7 +424,7 @@ pub def diffCanvasView(
                     drawLine(p, bounds.x, rowY, bounds.x + bounds.w, rowY, 1.0, hairlineCol);
                     drawLine(p, bounds.x, rowY + lh - 1.0, bounds.x + bounds.w, rowY + lh - 1.0, 1.0, hairlineCol);
                     let msg = "⋯  " + intToStr(vrow.hiddenCount) + " unchanged lines (click to expand)  ⋯";
-                    drawTextRunEx(p, bounds.x + lGutterW + 16.0, rowY + (lh - 11.5) * 0.46, bounds.w - 40.0, bannerFont, foldInk, msg, false)
+                    drawTextRunEx(p, bounds.x + lGutterW + 16.0, diffCenteredTextY(rowY, lh, 11.5), bounds.w - 40.0, bannerFont, foldInk, msg, false)
                 } else {
                     let isAct = vrow.hunkIdx >= 0 && vrow.hunkIdx == activeHunk;
                     let (lIntra, rIntra) = if (vrow.rowKind == 2 && vrow.leftLine >= 0 && vrow.rightLine >= 0) {

@@ -295,6 +295,8 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
     let keyFont = fontMono(12.5);
     let valFont = fontMono(12.5);
     let tagFont = fontSansTabular(11.0);
+    let keyOffY = (rowH - (12.5 * 1.44 + 2.0)) * 0.5;
+    let tagOffY = (rowH - (11.0 * 1.44 + 2.0)) * 0.5;
 
     let totalRows = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
     let (firstRow, endRow) = visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, totalRows, 2);
@@ -324,23 +326,23 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                 let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
                                 if (r.hasChildren) {
                                     let glyph = if (r.isExpanded) "▾" else "▸";
-                                    drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                                    drawTextRunEx(p, xBase, y + tagOffY, 16.0, tagFont, chevCol, glyph, false)
                                 };
                                 let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
                                 let keyX = xBase + 16.0;
                                 let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
                                 let kc = if (isArrIdx) idxCol else keyCol;
                                 let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
-                                drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
+                                drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
 
                                 let sepX = keyX + keyW + 2.0;
-                                drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+                                drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, colonCol, ":", false);
 
                                 let valX = sepX + 12.0;
                                 let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
                                 let vc = valKindColor(kind, isDark);
                                 let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
-                                drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+                                drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
                                 let locTag = if (r.isBucket) ""
                                              else if (singleLine) formatCompactByteTag(r.srcByteOffset)
@@ -350,7 +352,7 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                              };
                                 if (strLen(locTag) > 0) {
                                     let tagW = intToFloat(strLen(locTag)) * 6.5;
-                                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, locTag, false)
+                                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, lineTagCol, locTag, false)
                                 }
                             },
                             None -> (),
@@ -381,26 +383,26 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                         let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
                     if (r.hasChildren) {
                         let glyph = if (r.isExpanded) "▾" else "▸";
-                        drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                        drawTextRunEx(p, xBase, y + tagOffY, 16.0, tagFont, chevCol, glyph, false)
                     };
                     let keyX = xBase + 16.0;
                     let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
                     let kc = if (isArrIdx) idxCol else keyCol;
                     let keyW = intToFloat(strLen(r.key)) * 7.6;
-                    drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
+                    drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
 
                     let sepX = keyX + keyW + 2.0;
-                    drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+                    drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, colonCol, ":", false);
 
                     let valX = sepX + 12.0;
                     let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
                     let vc = valKindColor(r.kind, isDark);
                     let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
-                    drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+                    drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
                     let lineTag = "L" + intToStr(r.line);
                     let tagW = intToFloat(strLen(lineTag)) * 6.5;
-                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
+                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
                 },
                 None -> (),
             };

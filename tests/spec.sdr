@@ -18,10 +18,15 @@ use std.vec.{Vec, vecLen, vecGet, vecAt}
 use std.control.len
 use std.map.{Map, mapNew, mapInsert}
 use std.str.{intToStr, strContains}
-use sys.fs.{writeFile, writeFileBytes, removeFile, readFile, renameFile}
+use sys.fs.{writeFile, writeFileBytes, removeFile, readFile, renameFile, mkdirAll, removeDirAll}
 use sys.time.monotonicNanos
 use carafe.signal.{peek, set}
-use carafe.tester.{testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt}
+use carafe.tester.{
+    testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt,
+    testerOpenPathRequests, testerSavePathRequests, testerDeliverPathDialog,
+    testerDeliverOpenFilePath, testerKey, testerHasDrawnText, testerImeText, testerType
+}
+use carafe.async.onOpenFilePath
 use carafe_ui.overlay.installCarafeThemeBridge
 use carafe_ui.syntax.{HlTok, HtComment, HtString, HtProp, HtKeyword}
 use tamp.buffer_kernel.{
@@ -84,14 +89,20 @@ use tamp.highlight.{
 }
 use tamp.app_state.{
     ModeSource, ModeStructured, ModeSplit,
-    appStateNew, appActiveTab, appOpenVirtual, appSetViewMode, appHandleEditorText,
+    appStateNew, appActiveTab, appOpenVirtual, appOpenPath, appOpenPathOrFolder, appOpenFolder,
+    appSetViewMode, appHandleEditorText,
     appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
     appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
     appToggleMinimap, appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
     appSelectNextOccurrence, appSplitSelectionIntoLines,
     appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
-    appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse
+    appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
+    appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings
 }
+use tamp.settings.{
+    ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
+}
+use tamp.folder_tree.{folderTreeNew, folderOpenRoot, folderToggleDir}
 use tamp.filter_lens_kernel.{
     lensClampDispRow, lensValidateMonotonicStep, lensMapDispColToSrcByte,
     lensMapSrcByteToDispCol, lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
@@ -1335,6 +1346,144 @@ def testWave2cSideBySideDiffAndFuzz(): Void = {
     check(match peek(app.diffSession) { None -> true, Some(_) -> false }, "Diff view closed cleanly")
 }
 
+def testNativeDesktopFeatures(): Void = {
+    // 1. Settings JSON persistence round-trip
+    let tmpCfg = "/tmp/tamp_test_settings_spec.json";
+    let s1 = settingsNew();
+    set(s1.themePref, ThemeDark);
+    set(s1.fontSize, 16);
+    set(s1.lineHeightPct, 175);
+    set(s1.indentSize, 4);
+    set(s1.useTabs, true);
+    set(s1.wordWrap, true);
+    set(s1.showMinimap, false);
+    set(s1.vimEnabled, true);
+    set(s1.showLineNumbers, false);
+    check(settingsSaveToPath(s1, tmpCfg), "save settings json");
+    let s2 = settingsNew();
+    check(settingsLoadFromPath(s2, tmpCfg), "load settings json");
+    check(peek(s2.themePref) == ThemeDark, "restored themePref");
+    check(peek(s2.fontSize) == 16, "restored fontSize");
+    check(peek(s2.lineHeightPct) == 175, "restored lineHeightPct");
+    check(peek(s2.indentSize) == 4, "restored indentSize");
+    check(peek(s2.useTabs), "restored useTabs");
+    check(peek(s2.wordWrap), "restored wordWrap");
+    check(!peek(s2.showMinimap), "restored showMinimap");
+    check(peek(s2.vimEnabled), "restored vimEnabled");
+    check(!peek(s2.showLineNumbers), "restored showLineNumbers");
+    let _ = removeFile(tmpCfg);
+
+    // 2. Real `.txt` files (including spaces & CJK) + Lazy Folder Tree sorting & noise skip
+    let dirRoot = "/tmp/tamp_test_folder_spec";
+    let _ = removeDirAll(dirRoot);
+    let _ = mkdirAll(dirRoot + "/sub_dir");
+    let _ = mkdirAll(dirRoot + "/.git");
+    let txtPath = dirRoot + "/中文 笔记.txt";
+    let _ = writeFile(txtPath, "Hello Tamp!\n第二行内容\n");
+    let _ = writeFile(dirRoot + "/sub_dir/inside.txt", "nested file\n");
+    let _ = writeFile(dirRoot + "/.git/HEAD", "ref: refs/heads/main\n");
+
+    let ft = folderTreeNew();
+    check(folderOpenRoot(ft, dirRoot), "open folder root");
+    let r0 = @(ft.rows);
+    check(vecLen(r0) == 2, "noise .git skipped, 1 dir + 1 file shown");
+    check(match vecGet(r0, 0) { Some(r) -> r.isDir && r.name == "sub_dir", None -> false }, "directory sorted first");
+    check(match vecGet(r0, 1) { Some(r) -> !r.isDir && r.name == "中文 笔记.txt", None -> false }, "file sorted after dir");
+    folderToggleDir(ft, dirRoot + "/sub_dir");
+    check(vecLen(@(ft.rows)) == 3, "lazy expand revealed nested file");
+
+    // 3. Native Open/Folder/Save path dialogs + onOpenFilePath + Command Palette focus & context filtering
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    onOpenFilePath(p -> { let _ = appOpenPathOrFolder(app, p); () });
+    let _ = testerStep(t);
+
+    // Plain scratch tab must NOT be classified as JSON or Structured
+    match appActiveTab(app) {
+        Some(tab) -> {
+            check(!appTabIsJson(tab), "blank scratch is not JSON");
+            check(!appTabIsStructured(tab), "blank scratch is not Structured")
+        },
+        None -> check(false, "active tab exists"),
+    };
+
+    // Cmd+O directly triggers native OS openFilePathDialog (NO fake File Path modal!)
+    let _ = appHandleEditorKey(app, "o", false, true);
+    let _ = testerStep(t);
+    let oReqs = testerOpenPathRequests(t);
+    check(vecLen(oReqs) == 1, "Cmd+O dispatched native openFilePathDialog");
+    match vecGet(oReqs, 0) {
+        Some(r) -> {
+            check(!r.directories && r.multiple, "Cmd+O opens multi-file picker");
+            testerDeliverPathDialog(t, r.id, txtPath, true, "")
+        },
+        None -> check(false, "open req present"),
+    };
+    match appActiveTab(app) {
+        Some(tab) -> {
+            check(peek(tab.filePath) == txtPath, "picked txt file opened in tab");
+            check(strContains(bufText(tab.buf), "第二行内容"), "txt file content loaded accurately")
+        },
+        None -> check(false, "txt tab active"),
+    };
+
+    // Cmd+Shift+O triggers native folder dialog -> opens sidebar tree
+    let _ = appHandleEditorKey(app, "o", true, true);
+    let _ = testerStep(t);
+    check(vecLen(testerOpenPathRequests(t)) == 2, "Cmd+Shift+O dispatched openFolderPathDialog");
+    match vecGet(testerOpenPathRequests(t), 1) {
+        Some(r) -> {
+            check(r.directories, "Cmd+Shift+O requests directories");
+            testerDeliverPathDialog(t, r.id, dirRoot, true, "")
+        },
+        None -> check(false, "folder req present"),
+    };
+    check(peek(app.folderTree.sidebarOpen) && peek(app.folderTree.rootPath) == dirRoot, "sidebar opened folder");
+
+    // Cmd+Shift+S triggers native saveFilePathDialog
+    let _ = appHandleEditorKey(app, "s", true, true);
+    let _ = testerStep(t);
+    let sReqs = testerSavePathRequests(t);
+    check(vecLen(sReqs) == 1, "Cmd+Shift+S dispatched native saveFilePathDialog");
+    let savedCopy = dirRoot + "/saved_copy.txt";
+    match vecGet(sReqs, 0) {
+        Some(r) -> testerDeliverPathDialog(t, r.id, savedCopy, true, ""),
+        None -> check(false, "save req present"),
+    };
+    match readFile(savedCopy) {
+        Ok(c) -> check(strContains(c, "Hello Tamp!"), "saved file written atomically via native Save As"),
+        Err(e) -> panic("saved copy missing: " + e),
+    };
+
+    // OS-initiated open (Finder Open With / Drag-Drop) opens nested file immediately
+    check(testerDeliverOpenFilePath(t, dirRoot + "/sub_dir/inside.txt"), "onOpenFilePath handled");
+    match appActiveTab(app) {
+        Some(tab) -> check(strContains(bufText(tab.buf), "nested file"), "dropped/opened file active"),
+        None -> check(false, "dropped tab active"),
+    };
+
+    // Cmd+P opens Command Palette AND auto-focuses its search input on frame 1 (type works immediately!)
+    let _ = appHandleEditorKey(app, "p", false, true);
+    let _ = testerStep(t);
+    testerType(t, "vim");
+    let _ = testerStep(t);
+    check(testerImeText(t) == "vim", "Cmd+P auto-focused palette search input on frame 1");
+    let _ = appHandleEditorKey(app, "Escape", false, false);
+    let _ = testerStep(t);
+
+    // Settings modal opens via Cmd+, and closes cleanly
+    let _ = appHandleEditorKey(app, ",", false, true);
+    let _ = testerStep(t);
+    check(peek(app.settingsOpen), "Cmd+, opened Settings modal");
+    appCloseSettings(app);
+    let _ = testerStep(t);
+    check(!peek(app.settingsOpen), "Settings modal closed cleanly");
+
+    let _ = removeDirAll(dirRoot);
+    ()
+}
+
 pub def main(): Void = {
     testPieceTableCore();
     testUndoRedo();
@@ -1350,5 +1499,6 @@ pub def main(): Void = {
     testWave2cSideBySideDiffAndFuzz();
     testLargeFilePerformance();
     testHeadlessUiSmoke();
+    testNativeDesktopFeatures();
     printLn("tamp tests: ALL PASS")
 }

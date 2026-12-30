@@ -9,15 +9,16 @@ use std.list.{listRev, listAppend}
 use std.vec.{Vec, vecNew, vecLen, vecGet}
 use std.path.pathBasename
 use std.str.{intToStr, parseInt, strTrim}
-use sys.fs.fileExists
-use carafe.async.{copyText, pasteText}
+use sys.fs.{fileExists, isDir}
+use carafe.async.{copyText, pasteText, openFilePathDialog, openFolderPathDialog, saveFilePathDialog}
+use carafe.app.blurActiveInput
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
 use carafe.view.{FocusController, focusController, focusInput}
 use carafe.overlay.{ToastController, toastController, showToastIn, ToastOptions, toastOptions, ToastNeutral, ToastSuccess, ToastDanger}
 use carafe_ui.theme.{theme, setDarkTheme}
 use tamp.buffer_kernel.wrapMatchIndex
 use tamp.buffer.{
-    TextBuffer, bufFromString, bufOpenFile, bufSaveStreamingAtomic, bufLen, bufLineCount,
+    TextBuffer, bufFromString, bufOpenFile, bufSaveStreamingAtomic, bufLen, bufLineCount, bufSlice,
     bufVersion, bufIsDirty, bufMarkSaved,
     bufCursor, bufAnchor, bufByteToLine, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufPasteText, bufInsertNewlineAutoIndent,
     bufBackspace, bufDelete, bufIndentLines, bufUndo, bufRedo,
@@ -60,6 +61,15 @@ use tamp.diff_engine.{
     DiffSession, diffSessionCreate, diffSyncAfterEdit, diffStepHunk, diffToggleCollapseContext
 }
 use tamp.diff_view.diffScrollToRow
+use tamp.settings.{
+    ThemePref, ThemeSystem, ThemeLight, ThemeDark, TampSettings,
+    settingsNew, settingsClampFontSize, settingsClampLineHeightPct, settingsClampIndentSize,
+    settingsLineHeightPx, settingsResolveDark, settingsLoadFromDisk, settingsSaveToDisk,
+    settingsIndentUnit
+}
+use tamp.folder_tree.{
+    FolderTreeState, folderTreeNew, folderOpenRoot, folderToggleDir, folderRefresh, folderToggleSidebar
+}
 use carafe.geom.roundInt
 
 pub data ViewMode {
@@ -101,6 +111,9 @@ pub data AppState {
     activeTabId: Signal Int,
     nextTabId: Cell Int,
     vim: VimState,
+    settings: TampSettings,
+    folderTree: FolderTreeState,
+    sysDark: Cell Bool,
     showMinimap: Signal Bool,
     cursorCount: Signal Int,
     chordCmdK: Cell Bool,
@@ -125,8 +138,7 @@ pub data AppState {
     gotoOpen: Signal Bool,
     gotoQuery: Signal String,
     paletteOpen: Signal Bool,
-    pathDialogMode: Signal Int,
-    pathDialogInput: Signal String,
+    settingsOpen: Signal Bool,
     splitRatio: Signal Float,
     toastCtrl: ToastController,
     imeGen: Cell Int,
@@ -135,7 +147,6 @@ pub data AppState {
     lensFocus: FocusController,
     diffLeftFocus: FocusController,
     gotoFocus: FocusController,
-    pathFocus: FocusController,
 }
 
 pub def formatByteSize(bytes: Int): String = {
@@ -186,12 +197,16 @@ def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc =
 
 pub def appStateNew(): AppState = {
     let firstTab = makeTabDoc(1, "Untitled", "", "");
+    let s = settingsNew();
     AppState {
         tabs: signal(Cons(firstTab, Nil)),
         activeTabId: signal(1),
         nextTabId: cell 2,
         vim: vimStateNew(),
-        showMinimap: signal(true),
+        settings: s,
+        folderTree: folderTreeNew(),
+        sysDark: cell false,
+        showMinimap: s.showMinimap,
         cursorCount: signal(1),
         chordCmdK: cell false,
         findOpen: signal(false),
@@ -215,8 +230,7 @@ pub def appStateNew(): AppState = {
         gotoOpen: signal(false),
         gotoQuery: signal(""),
         paletteOpen: signal(false),
-        pathDialogMode: signal(0),
-        pathDialogInput: signal(""),
+        settingsOpen: signal(false),
         splitRatio: signal(0.54),
         toastCtrl: toastController(),
         imeGen: cell 1,
@@ -225,9 +239,198 @@ pub def appStateNew(): AppState = {
         lensFocus: focusController(),
         diffLeftFocus: focusController(),
         gotoFocus: focusController(),
-        pathFocus: focusController(),
     }
 }
+
+def applySettingsToViewport(s: TampSettings, vp: EditorViewport): Void = {
+    let fsInt = settingsClampFontSize(peek(s.fontSize));
+    let lhPct = settingsClampLineHeightPct(peek(s.lineHeightPct));
+    vp.fontSize <- intToFloat(fsInt);
+    vp.lineHeight <- settingsLineHeightPx(fsInt, lhPct);
+    vp.showLineNumbers <- peek(s.showLineNumbers);
+    vp.wordWrap <- peek(s.wordWrap);
+    editorBumpPaint(vp)
+}
+
+pub def appSyncSettingsToTabs(app: AppState): Void = {
+    let s = app.settings;
+    let wantDark = settingsResolveDark(peek(s.themePref), @(app.sysDark));
+    setDarkTheme(wantDark);
+    vimSetEnabled(app.vim, peek(s.vimEnabled));
+    for tab in peek(app.tabs) {
+        applySettingsToViewport(s, tab.vp)
+    }
+}
+
+pub def appLoadSettings(app: AppState, sysDark: Bool): Void = {
+    app.sysDark <- sysDark;
+    let _ = settingsLoadFromDisk(app.settings);
+    appSyncSettingsToTabs(app)
+}
+
+pub def appApplySystemDark(app: AppState, sysDark: Bool): Void = {
+    app.sysDark <- sysDark;
+    if (peek(app.settings.themePref) == ThemeSystem) {
+        setDarkTheme(sysDark);
+        for tab in peek(app.tabs) { editorBumpPaint(tab.vp) }
+    }
+}
+
+pub def appSetThemePref(app: AppState, pref: ThemePref): Void = {
+    let _ = setEq(app.settings.themePref, pref);
+    appSyncSettingsToTabs(app);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetFontSize(app: AppState, sz: Int): Void = {
+    let clamped = settingsClampFontSize(sz);
+    let _ = setEq(app.settings.fontSize, clamped);
+    appSyncSettingsToTabs(app);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetLineHeightPct(app: AppState, pct: Int): Void = {
+    let clamped = settingsClampLineHeightPct(pct);
+    let _ = setEq(app.settings.lineHeightPct, clamped);
+    appSyncSettingsToTabs(app);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetIndentSize(app: AppState, n: Int): Void = {
+    let _ = setEq(app.settings.indentSize, settingsClampIndentSize(n));
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetUseTabs(app: AppState, useTabs: Bool): Void = {
+    let _ = setEq(app.settings.useTabs, useTabs);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetWordWrap(app: AppState, on: Bool): Void = {
+    let _ = setEq(app.settings.wordWrap, on);
+    appSyncSettingsToTabs(app);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appSetShowLineNumbers(app: AppState, on: Bool): Void = {
+    let _ = setEq(app.settings.showLineNumbers, on);
+    appSyncSettingsToTabs(app);
+    let _ = settingsSaveToDisk(app.settings);
+    ()
+}
+
+pub def appOpenSettings(app: AppState): Void = {
+    set(app.paletteOpen, false);
+    set(app.settingsOpen, true);
+    app.editorActive <- false;
+    blurActiveInput()
+}
+
+pub def appCloseSettings(app: AppState): Void = {
+    set(app.settingsOpen, false);
+    app.editorActive <- true;
+    blurActiveInput()
+}
+
+pub def appToggleSidebar(app: AppState): Void = {
+    let _ = folderToggleSidebar(app.folderTree);
+    ()
+}
+
+pub def appOpenFolder(app: AppState, rawPath: String): Bool = {
+    if (folderOpenRoot(app.folderTree, rawPath)) {
+        appNotify(app, "Opened folder " + peek(app.folderTree.rootName));
+        true
+    } else {
+        appNotifyError(app, "Folder not found: " + rawPath);
+        false
+    }
+}
+
+pub def appOpenPathOrFolder(app: AppState, rawPath: String): Bool = {
+    let p = strTrim(rawPath);
+    if (strLen(p) == 0) false
+    else if (isDir(p)) appOpenFolder(app, p)
+    else appOpenPath(app, p)
+}
+
+pub def appPromptOpenFile(app: AppState): Void = {
+    let _ = openFilePathDialog("Open File", true, (path, err) -> {
+        if (strLen(err) > 0) {
+            if (err != "cancelled") { appNotifyError(app, "Open dialog failed: " + err) }
+        } else if (strLen(path) > 0) {
+            let _ = appOpenPathOrFolder(app, path);
+            ()
+        }
+    });
+    ()
+}
+
+pub def appPromptOpenFolder(app: AppState): Void = {
+    let _ = openFolderPathDialog("Open Folder", (path, err) -> {
+        if (strLen(err) > 0) {
+            if (err != "cancelled") { appNotifyError(app, "Folder dialog failed: " + err) }
+        } else if (strLen(path) > 0) {
+            let _ = appOpenFolder(app, path);
+            ()
+        }
+    });
+    ()
+}
+
+pub def appPromptSaveAs(app: AppState): Void = {
+    let suggested = match appActiveTab(app) {
+        Some(tab0) -> {
+            let tab: TabDoc = tab0;
+            let p = peek(tab.filePath);
+            if (strLen(p) > 0) pathBasename(p)
+            else {
+                let t = peek(tab.title);
+                if (strLen(t) > 0) t + ".txt" else "Untitled.txt"
+            }
+        },
+        None -> "Untitled.txt",
+    };
+    let _ = saveFilePathDialog("Save File", suggested, (path, err) -> {
+        if (strLen(err) > 0) {
+            if (err != "cancelled") { appNotifyError(app, "Save dialog failed: " + err) }
+        } else if (strLen(path) > 0) {
+            let _ = appSaveActiveAs(app, path);
+            ()
+        }
+    });
+    ()
+}
+
+/// Sniff whether `tab` is JSON / JSONL (by extension, language, or trimmed leading `{` / `[`).
+pub def appTabIsJson(tab: TabDoc): Bool = {
+    let lang = peek(tab.lang);
+    let fmt = peek(tab.structuredFmt);
+    if (fmt == FmtJson || lang == "json") true
+    else {
+        let total = bufLen(tab.buf);
+        if (total == 0) false
+        else {
+            let probeLen = if (total > 64) 64 else total;
+            let sample = strTrim(bufSlice(tab.buf, 0, probeLen));
+            if (strLen(sample) == 0) false
+            else {
+                let b0 = strByteAt(sample, 0) & 255;
+                b0 == 123 || b0 == 91
+            }
+        }
+    }
+}
+
+/// Whether `tab` is a structured document (JSON / YAML / TOML) or already viewing Structured/Split.
+pub def appTabIsStructured(tab: TabDoc): Bool =
+    peek(tab.structuredFmt) != FmtNone || peek(tab.viewMode) != ModeSource || appTabIsJson(tab)
 
 pub def appNotify(app: AppState, msg: String): Void = {
     let _ = showToastIn(app.toastCtrl, msg, ToastOptions { ..toastOptions(), tone: ToastNeutral });
@@ -547,6 +750,8 @@ pub def appDiffToggleCollapse(app: AppState): Void = match peek(app.diffSession)
 
 pub def appToggleVimMode(app: AppState): Void = {
     let on = vimToggleEnabled(app.vim);
+    let _ = setEq(app.settings.vimEnabled, on);
+    let _ = settingsSaveToDisk(app.settings);
     app.imeGen <- @(app.imeGen) + 1;
     match appActiveTab(app) {
         Some(tab) -> editorBumpPaint(tab.vp),
@@ -558,6 +763,7 @@ pub def appToggleVimMode(app: AppState): Void = {
 pub def appToggleMinimap(app: AppState): Void = {
     let next = !peek(app.showMinimap);
     set(app.showMinimap, next);
+    let _ = settingsSaveToDisk(app.settings);
     match appActiveTab(app) {
         Some(tab) -> editorBumpPaint(tab.vp),
         None -> (),
@@ -682,6 +888,7 @@ pub def appNewScratchTab(app: AppState): TabDoc = {
     let id = @(app.nextTabId);
     app.nextTabId <- id + 1;
     let tab = makeTabDoc(id, "Untitled-" + intToStr(id), "", "");
+    applySettingsToViewport(app.settings, tab.vp);
     set(app.tabs, listAppend(peek(app.tabs), Cons(tab, Nil)));
     set(app.activeTabId, id);
     let _ = setEq(app.cursorCount, 1);
@@ -714,6 +921,7 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
                     let id = @(app.nextTabId);
                     app.nextTabId <- id + 1;
                     let newTab = makeTabDocWithBuf(id, title, p, buf);
+                    applySettingsToViewport(app.settings, newTab.vp);
                     let curTabs = peek(app.tabs);
                     let nextTabs = match curTabs {
                         Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
@@ -735,6 +943,7 @@ pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
     let id = @(app.nextTabId);
     app.nextTabId <- id + 1;
     let newTab = makeTabDoc(id, name, name, content);
+    applySettingsToViewport(app.settings, newTab.vp);
     let curTabs = peek(app.tabs);
     let nextTabs = match curTabs {
         Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
@@ -806,10 +1015,7 @@ pub def appSaveActive(app: AppState): Bool = match appActiveTab(app) {
     Some(tab) -> {
         let p = peek(tab.filePath);
         if (strLen(p) == 0) {
-            set(app.pathDialogInput, peek(tab.title) + ".txt");
-            set(app.pathDialogMode, 2);
-            app.editorActive <- false;
-            focusInput(app.pathFocus);
+            appPromptSaveAs(app);
             false
         } else {
             appSaveActiveAs(app, p)
@@ -847,11 +1053,7 @@ pub def appSetStructuredFormat(app: AppState, fmt: StructuredFormat): Void = mat
 
 pub def appToggleTheme(app: AppState): Void = {
     let nextDark = !(theme().isDark);
-    setDarkTheme(nextDark);
-    match appActiveTab(app) {
-        Some(tab) -> editorBumpPaint(tab.vp),
-        None -> (),
-    }
+    appSetThemePref(app, if (nextDark) ThemeDark else ThemeLight)
 }
 
 pub def appJumpToLine(app: AppState, line1: Int, flashHighlight: Bool): Void = match appActiveTab(app) {
@@ -959,18 +1161,19 @@ pub def appOpenGoto(app: AppState): Void = {
 
 pub def appCloseBars(app: AppState): Bool = {
     let anyOpen = peek(app.findOpen) || peek(app.gotoOpen) || peek(app.paletteOpen)
-        || peek(app.pathDialogMode) != 0 || peek(app.diffDialogOpen) || peek(app.lensBarOpen);
+        || peek(app.settingsOpen) || peek(app.diffDialogOpen) || peek(app.lensBarOpen);
     if (anyOpen) {
         set(app.findOpen, false);
         set(app.gotoOpen, false);
         set(app.paletteOpen, false);
-        set(app.pathDialogMode, 0);
+        set(app.settingsOpen, false);
         set(app.diffDialogOpen, false);
         if (peek(app.lensBarOpen)) { appExitFilterLens(app) };
         app.findMatches <- vecNew();
         let _ = setEq(app.findMatchCount, 0);
         let _ = setEq(app.findActiveIdx, -1);
         app.editorActive <- true;
+        blurActiveInput();
         match appActiveTab(app) {
             Some(tab) -> editorBumpPaint(tab.vp),
             None -> (),
@@ -984,6 +1187,7 @@ pub def appSubmitGoto(app: AppState): Void = {
         Ok(line1) if (line1 >= 1) -> {
             set(app.gotoOpen, false);
             app.editorActive <- true;
+            blurActiveInput();
             appJumpToLine(app, line1, true)
         },
         _ -> appNotifyError(app, "Enter a valid line number"),
@@ -1021,21 +1225,29 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
         app.chordCmdK <- false;
         appSplitSelectionIntoLines(app);
         true
+    } else if (key == ",") {
+        app.chordCmdK <- false;
+        if (peek(app.settingsOpen)) { appCloseSettings(app) } else { appOpenSettings(app) };
+        true
+    } else if (key == "b" || key == "B") {
+        app.chordCmdK <- false;
+        appToggleSidebar(app);
+        true
     } else if (key == "m" || key == "M") {
         app.chordCmdK <- false;
         appToggleMinimap(app);
         true
     } else if (key == "p" || key == "P") {
         app.chordCmdK <- false;
-        if (shift) {
-            let _ = appToggleVirtualPretty(app);
-            true
-        } else {
-            let next = !peek(app.paletteOpen);
-            set(app.paletteOpen, next);
-            app.editorActive <- !next;
-            true
-        }
+        let next = !peek(app.paletteOpen);
+        set(app.paletteOpen, next);
+        app.editorActive <- !next;
+        if (!next) { blurActiveInput() };
+        true
+    } else if (shift && (key == "j" || key == "J")) {
+        app.chordCmdK <- false;
+        let _ = appToggleVirtualPretty(app);
+        true
     } else if (key == "f" || key == "F") {
         app.chordCmdK <- false;
         if (shift) { appOpenFilterLens(app) } else { appOpenFind(app) };
@@ -1047,10 +1259,7 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
     } else if (key == "s" || key == "S") {
         app.chordCmdK <- false;
         if (shift) {
-            set(app.pathDialogInput, match appActiveTab(app) { Some(t) -> peek(t.filePath), None -> "" });
-            set(app.pathDialogMode, 2);
-            app.editorActive <- false;
-            focusInput(app.pathFocus)
+            appPromptSaveAs(app)
         } else {
             let _ = appSaveActive(app);
             ()
@@ -1058,10 +1267,11 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
         true
     } else if (key == "o" || key == "O") {
         app.chordCmdK <- false;
-        set(app.pathDialogInput, "");
-        set(app.pathDialogMode, 1);
-        app.editorActive <- false;
-        focusInput(app.pathFocus);
+        if (shift) {
+            appPromptOpenFolder(app)
+        } else {
+            appPromptOpenFile(app)
+        };
         true
     } else if (key == "n" || key == "N") {
         app.chordCmdK <- false;
@@ -1231,8 +1441,14 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                     vimRecordInsertText(app.vim, "\n");
                     true
                 } else if (key == "Tab") {
-                    bufIndentLines(buf, shift);
-                    if (!shift) { vimRecordInsertText(app.vim, "  ") };
+                    if (!shift && bufAnchor(buf) == bufCursor(buf) && !bufHasMultiCursor(buf)) {
+                        let u = settingsIndentUnit(app.settings);
+                        bufInsertText(buf, u);
+                        vimRecordInsertText(app.vim, u)
+                    } else {
+                        bufIndentLines(buf, shift);
+                        if (!shift) { vimRecordInsertText(app.vim, "  ") }
+                    };
                     true
                 } else if (key == "ArrowLeft") {
                     bufMoveLeft(buf, shift);

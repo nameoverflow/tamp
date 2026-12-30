@@ -1,0 +1,220 @@
+// `tamp` Lazy File Tree Sidebar Engine (`src/folder_tree.sdr`)
+// 100% pure Sidra, zero `while` loops:
+// - Lazy directory loading: reads children via `sys.fs.readDir` strictly on demand when expanded.
+// - Deterministic sorting: directories first, then files, case-insensitive alphabetical merge sort.
+// - Automatically filters noisy VCS/build metadata (`.git`, `.DS_Store`, `node_modules`, etc.).
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.list.listRev
+use std.vec.{Vec, vecNew, vecPush, vecClear}
+use std.map.{Map, mapNew, mapGet, mapInsert, mapRemove, mapClear}
+use std.path.{pathBasename, pathJoin}
+use std.str.strTrim
+use sys.fs.{isDir, readDir}
+use carafe.signal.{Signal, signal, set, peek}
+
+pub data FolderEntry {
+    name: String,
+    path: String,
+    isDir: Bool,
+}
+
+pub data FolderRow {
+    name: String,
+    path: String,
+    isDir: Bool,
+    depth: Int,
+    expanded: Bool,
+}
+
+pub data FolderTreeState {
+    rootPath: Signal String,
+    rootName: Signal String,
+    sidebarOpen: Signal Bool,
+    sidebarWidth: Signal Float,
+    expandedDirs: Cell (Map String Bool),
+    dirCache: Cell (Map String (List FolderEntry)),
+    rows: Cell (Vec FolderRow),
+    version: Signal Int,
+}
+
+pub def folderTreeNew(): FolderTreeState = FolderTreeState {
+    rootPath: signal(""),
+    rootName: signal(""),
+    sidebarOpen: signal(false),
+    sidebarWidth: signal(236.0),
+    expandedDirs: cell mapNew(),
+    dirCache: cell mapNew(),
+    rows: cell vecNew(),
+    version: signal(0),
+}
+
+def isNoiseEntryName(name: String): Bool =
+    name == ".git" || name == ".DS_Store" || name == "node_modules"
+        || name == ".svn" || name == ".hg" || name == "__pycache__"
+
+def lowerAsciiByte(b: Int): Int =
+    if (b >= 65 && b <= 90) b + 32 else b
+
+def strLessCaseInsensitive(a: String, b: String): Bool = {
+    let la = strLen(a);
+    let lb = strLen(b);
+    let lim = if (la < lb) la else lb;
+    for (i = 0) {
+        if (i < lim) {
+            let ca = lowerAsciiByte(strByteAt(a, i) & 255);
+            let cb = lowerAsciiByte(strByteAt(b, i) & 255);
+            if (ca != cb) ca < cb
+            else continue(i + 1)
+        } else la < lb
+    }
+}
+
+def entryPrecedes(a: FolderEntry, b: FolderEntry): Bool = {
+    if (a.isDir != b.isDir) a.isDir
+    else strLessCaseInsensitive(a.name, b.name)
+}
+
+def mergeEntries(left: List FolderEntry, right: List FolderEntry): List FolderEntry = {
+    let rev = for (xs = left, ys = right, acc: List FolderEntry = Nil) {
+        match (xs, ys) {
+            (Nil, Nil) -> acc,
+            (Cons(h, t), Nil) -> continue(t, Nil, Cons(h, acc)),
+            (Nil, Cons(h, t)) -> continue(Nil, t, Cons(h, acc)),
+            (Cons(x, xt), Cons(y, yt)) ->
+                if (entryPrecedes(x, y)) continue(xt, ys, Cons(x, acc))
+                else continue(xs, yt, Cons(y, acc)),
+        }
+    };
+    listRev(rev)
+}
+
+def splitEntries(xs: List FolderEntry): (List FolderEntry, List FolderEntry) = {
+    let (a, b) = for (cur = xs, left: List FolderEntry = Nil, right: List FolderEntry = Nil, flip = false) {
+        match cur {
+            Nil -> (left, right),
+            Cons(h, t) ->
+                if (flip) continue(t, left, Cons(h, right), false)
+                else continue(t, Cons(h, left), right, true),
+        }
+    };
+    (listRev(a), listRev(b))
+}
+
+pub def sortFolderEntries(xs: List FolderEntry): List FolderEntry = match xs {
+    Nil -> Nil,
+    Cons(_, Nil) -> xs,
+    _ -> {
+        let (l, r) = splitEntries(xs);
+        mergeEntries(sortFolderEntries(l), sortFolderEntries(r))
+    },
+}
+
+def loadDirEntriesCached(ft: FolderTreeState, dirPath: String): List FolderEntry = {
+    match mapGet(@(ft.dirCache), dirPath) {
+        Some(cached) -> cached,
+        None -> {
+            let entries = match readDir(dirPath) {
+                Err(_) -> Nil,
+                Ok(names) -> {
+                    let raw = cell Nil;
+                    for nm in names {
+                        if (strLen(nm) > 0 && !isNoiseEntryName(nm)) {
+                            let full = pathJoin(dirPath, nm);
+                            raw <- Cons(FolderEntry {
+                                name: nm,
+                                path: full,
+                                isDir: isDir(full),
+                            }, @raw)
+                        }
+                    };
+                    sortFolderEntries(@raw)
+                },
+            };
+            mapInsert(@(ft.dirCache), dirPath, entries);
+            entries
+        },
+    }
+}
+
+def appendDirRows(
+    ft: FolderTreeState,
+    dirPath: String,
+    depth: Int,
+    out: Vec FolderRow,
+    maxRows: Int
+): Void = {
+    if (depth <= 16) {
+        let entries = loadDirEntriesCached(ft, dirPath);
+        for e in entries {
+            if (std.vec.vecLen(out) < maxRows) {
+                let isExp = e.isDir && match mapGet(@(ft.expandedDirs), e.path) {
+                    Some(v) -> v,
+                    None -> false,
+                };
+                vecPush(out, FolderRow {
+                    name: e.name,
+                    path: e.path,
+                    isDir: e.isDir,
+                    depth: depth,
+                    expanded: isExp,
+                });
+                if (isExp) {
+                    appendDirRows(ft, e.path, depth + 1, out, maxRows)
+                }
+            }
+        }
+    }
+}
+
+pub def folderRebuildRows(ft: FolderTreeState): Void = {
+    let root = peek(ft.rootPath);
+    let out: Vec FolderRow = vecNew();
+    if (strLen(root) > 0 && isDir(root)) {
+        appendDirRows(ft, root, 0, out, 4000)
+    };
+    ft.rows <- out;
+    set(ft.version, peek(ft.version) + 1)
+}
+
+pub def folderOpenRoot(ft: FolderTreeState, rawPath: String): Bool = {
+    let p = strTrim(rawPath);
+    if (strLen(p) == 0 || !isDir(p)) false
+    else {
+        let base = pathBasename(p);
+        set(ft.rootPath, p);
+        set(ft.rootName, if (strLen(base) > 0) base else p);
+        mapClear(@(ft.expandedDirs));
+        mapClear(@(ft.dirCache));
+        mapInsert(@(ft.expandedDirs), p, true);
+        set(ft.sidebarOpen, true);
+        folderRebuildRows(ft);
+        true
+    }
+}
+
+pub def folderToggleDir(ft: FolderTreeState, dirPath: String): Void = {
+    let cur = match mapGet(@(ft.expandedDirs), dirPath) {
+        Some(v) -> v,
+        None -> false,
+    };
+    if (cur) {
+        let _ = mapRemove(@(ft.expandedDirs), dirPath);
+        ()
+    } else {
+        mapInsert(@(ft.expandedDirs), dirPath, true)
+    };
+    folderRebuildRows(ft)
+}
+
+pub def folderRefresh(ft: FolderTreeState): Void = {
+    mapClear(@(ft.dirCache));
+    folderRebuildRows(ft)
+}
+
+pub def folderToggleSidebar(ft: FolderTreeState): Bool = {
+    let next = !peek(ft.sidebarOpen);
+    set(ft.sidebarOpen, next);
+    next
+}

@@ -1,61 +1,71 @@
 // `tamp` Ultra-Minimalist Flat Desktop UI (`src/app_ui.sdr`)
 // Zero gradients, zero card clutter, zero shadows on flat surfaces, crisp 1px hairlines,
-// optical breathing room, restrained floating surfaces only for Command Palette / Dialogs / Toasts.
+// optical breathing room, native OS file/folder dialogs, lazy sidebar, settings modal,
+// and restrained floating surfaces only for Command Palette / Dialogs / Toasts.
 
 use std.option.{Option, Some, None}
-use std.list.listRev
+use std.list.{listRev, listAppend}
+use std.vec.{vecLen, vecGet}
 use std.str.intToStr
 use sys.env.hostOs
 use carafe.geom.{CursorPointer, CursorColResize, clampFloat, maxFloat}
 use carafe.color.transparent
-use carafe.async.pickFiles
+use carafe.async.openFilePathDialog
+use carafe.app.{windowChromeSignal, blurActiveInput}
+use carafe.viewport.{viewportSignal, ChromeMacOS}
 use carafe.reactive.Env
-use carafe.dsl.{Build, col, row, stack, text, spacer, emptyBox, when, switchView, each}
+use carafe.dsl.{Build, col, row, stack, scrollBox, text, spacer, emptyBox, when, switchView}
 use carafe.view.{
-    View, fill, fillW, fillH, growW, growH, width, height, minWidth,
-    pad, padXY, padTRBL, gap, alignMid, alignStretch, justifyBetween, clip,
-    bg, hoverBg, borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
-    cursor, onClick, onDrag, onKey, windowDrag, focusInput, testId
+    View, fill, fillW, fillH, growW, growH, width, height, minWidth, maxWidth,
+    pad, padXY, padTRBL, gap, alignMid, alignStretch, justifyMid, justifyBetween, clip,
+    bg, hoverBg, border, borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
+    cursor, onClick, onDrag, onKey, windowDrag, testId
 }
-use carafe.viewport.viewportSignal
 use carafe.signal.{get, set, peek}
 use carafe_ui.theme.{T, theme, FieldSubtle}
 use carafe_ui.icon.{
-    icon, iconSize, iconPlus, iconClose, iconSun, iconMoon, iconSearch, iconFilter,
-    iconChevronUp, iconChevronDown, iconFolderOpen, iconSave, iconCommand,
-    iconCode, iconBraces, iconColumns, iconTerminal, iconLayers, iconPlay
+    icon, iconSize, iconPlus, iconMinus, iconClose, iconSun, iconMoon, iconSearch, iconFilter,
+    iconChevronUp, iconChevronDown, iconChevronRight, iconFolderOpen, iconFolder, iconFile,
+    iconSave, iconCode, iconBraces, iconColumns, iconTerminal, iconLayers, iconPlay,
+    iconSidebar, iconSettings, iconRefresh
 }
 use carafe_ui.ui.{
     IntoView, intoView, textField, fieldStyle, fieldHeight, fieldFontSize, fieldMono,
     fieldSubmitOnEnter, fieldOnSubmit, fieldFocus, iconButton, iconBtnDim, iconBtnIconSize,
-    button, subtle, sm, btnMetrics
+    button, subtle, ghost, sm, btnMetrics
 }
 use carafe_ui.overlay.{
     dialogOn, dialogBody, dialogPrimary, dialogSecondary, dialogWidth, themedToastHost
 }
 use carafe_ui.command_palette.{
     CommandItem, commandItem, cmdGroup, cmdShortcut, cmdIcon,
-    commandPalette, palettePlaceholder, paletteWidth
+    commandPaletteOn, palettePlaceholder, paletteWidth
 }
-use tamp.buffer.{bufText, bufLen}
-use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, formatLabel}
+use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone}
 use tamp.highlight.languageDisplayName
 use tamp.editor_view.editorCanvasView
 use tamp.structured_view.structuredPanelView
 use tamp.diff_view.{diffToolbarView, diffCanvasView}
 use tamp.vim_kernel.{VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch}
 use tamp.vim.{vimModeBadge, vimShouldUseBlockCursor}
+use tamp.settings.{ThemePref, ThemeSystem, ThemeLight, ThemeDark}
+use tamp.folder_tree.{folderToggleDir, folderRefresh}
 use tamp.app_state.{
-    ViewMode, ModeSource, ModeStructured, ModeSplit, viewModeLabel,
+    ViewMode, ModeSource, ModeStructured, ModeSplit,
     TabDoc, AppState, formatByteSize,
-    appActiveTab, appActiveTabReactive, appNewScratchTab, appOpenPath, appOpenVirtual,
-    appCloseTab, appSaveActive, appSaveActiveAs, appSaveFormattedJson,
+    appActiveTab, appActiveTabReactive, appNewScratchTab, appOpenPath,
+    appCloseTab, appSaveActive, appSaveFormattedJson,
+    appPromptOpenFile, appPromptOpenFolder, appPromptSaveAs,
     appSetViewMode, appSetStructuredFormat,
-    appToggleTheme, appToggleVimMode, appToggleMinimap,
+    appToggleTheme, appToggleVimMode, appToggleMinimap, appToggleSidebar,
+    appSetThemePref, appSetFontSize, appSetLineHeightPct, appSetIndentSize,
+    appSetUseTabs, appSetWordWrap, appSetShowLineNumbers,
+    appOpenSettings, appCloseSettings,
+    appTabIsJson, appTabIsStructured,
     appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
     appSelectNextOccurrence, appSplitSelectionIntoLines,
     appJumpToLine, appJumpToByte, appRunFind, appFindNext, appReplaceCurrent, appReplaceAll,
-    appOpenFind, appOpenGoto, appCloseBars, appSubmitGoto, appNotify, appNotifyError,
+    appOpenFind, appOpenGoto, appCloseBars, appSubmitGoto, appNotify,
     appHandleEditorKey,
     appOpenFilterLens, appApplyFilterLens, appExitFilterLens,
     appLensSelectAllMatches, appLensReplaceAll,
@@ -63,15 +73,54 @@ use tamp.app_state.{
     appOpenDiffDialog, appOpenDiffPaths, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse
 }
 
-/// Top tab bar (`36px` tall, flat hairline border, macOS traffic-light clearance,
-/// unsaved dot, `+` new tab, and contextual `Source | Structured | Split` segmented switch).
+/// Top tab bar (`52px` on macOS unified titlebar so traffic lights sit mathematically centered,
+/// `42px` on Linux/Windows/fullscreen; sleek floating pill tabs with crisp hairlines).
 def tabBarView(app: AppState): View / {Build, Env} = {
-    let leftInset = if (hostOs() == "macos") 78.0 else 10.0;
+    let chromeSig = windowChromeSignal();
     let isMac = hostOs() == "macos";
-    let modHint = if (isMac) "⌘P" else "Ctrl+P";
+    let paletteHint = if (isMac) "⇧⌘P" else "Ctrl+Shift+P";
+    let barH = () -> {
+        let ch = get(chromeSig);
+        if (ch.kind == ChromeMacOS && !ch.fullscreen) {
+            maxFloat(46.0, if (ch.insetTop > 1.0) ch.insetTop else 52.0)
+        } else if (isMac && !ch.fullscreen) {
+            52.0
+        } else {
+            42.0
+        }
+    };
+    let leftInset = () -> {
+        let ch = get(chromeSig);
+        if (ch.kind == ChromeMacOS && !ch.fullscreen) {
+            maxFloat(78.0, ch.insetLeft)
+        } else if (isMac && !ch.fullscreen) {
+            82.0
+        } else {
+            10.0
+        }
+    };
+
     row([
         emptyBox() |> width(leftInset) |> height(1.0),
-        // Horizontal tabs strip
+
+        // Quiet Sidebar toggle button
+        row([
+            icon(iconSidebar())
+                |> iconSize(14.0)
+                |> ink(() -> if (get(app.folderTree.sidebarOpen)) theme().ink else theme().inkMuted),
+        ])
+            |> width(28.0)
+            |> height(28.0)
+            |> alignMid
+            |> justifyMid
+            |> radius(7.0)
+            |> bg(() -> if (get(app.folderTree.sidebarOpen)) theme().surfaceHover else transparent())
+            |> hoverBg(T.surfaceHover)
+            |> cursor(CursorPointer)
+            |> testId("tamp-sidebar-toggle")
+            |> onClick(() -> appToggleSidebar(app)),
+
+        // Horizontal lightweight pill tabs strip
         switchView(
             () -> {
                 let ids = cell Nil;
@@ -83,34 +132,40 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                 for tab in peek(app.tabs) {
                     let isActive = () -> get(app.activeTabId) == tab.id;
                     let tabView = row([
-                        // Unsaved indicator dot
                         when(() -> get(tab.dirty), () ->
-                            emptyBox() |> width(5.5) |> height(5.5)
+                            emptyBox()
+                                |> width(5.5)
+                                |> height(5.5)
                                 |> radius(3.0)
                                 |> bg(T.accent)
                         ),
                         text(() -> get(tab.title))
-                            |> size(12.0)
+                            |> size(12.5)
                             |> weight(500)
                             |> ink(() -> if (isActive()) theme().ink else theme().inkMuted)
                             |> noWrap
-                            |> maxLines(1),
+                            |> maxLines(1)
+                            |> maxWidth(180.0),
                         row([
-                            icon(iconClose()) |> iconSize(10.5) |> ink(T.inkSubtle),
+                            icon(iconClose()) |> iconSize(11.0) |> ink(T.inkSubtle),
                         ])
-                            |> pad(3.0)
-                            |> radius(4.0)
-                            |> hoverBg(T.surfaceHover)
+                            |> width(18.0)
+                            |> height(18.0)
+                            |> alignMid
+                            |> justifyMid
+                            |> radius(4.5)
+                            |> hoverBg(T.surfaceActive)
                             |> cursor(CursorPointer)
                             |> onClick(() -> appCloseTab(app, tab.id)),
                     ])
-                        |> height(35.0)
-                        |> padTRBL(0.0, 8.0, 0.0, 12.0)
+                        |> height(28.0)
+                        |> padTRBL(0.0, 6.0, 0.0, 11.0)
                         |> gap(6.0)
                         |> alignMid
+                        |> radius(7.0)
                         |> bg(() -> if (isActive()) theme().canvas else transparent())
-                        |> hoverBg(T.surfaceHover)
-                        |> borderTRBL(0.0, 1.0, 0.0, 0.0, T.lineSubtle)
+                        |> hoverBg(() -> if (isActive()) theme().canvas else theme().surfaceHover)
+                        |> border(1.0, () -> if (isActive()) theme().border else transparent())
                         |> cursor(CursorPointer)
                         |> testId("tamp-tab-" + intToStr(tab.id))
                         |> onClick(() -> {
@@ -119,18 +174,40 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                         });
                     views <- Cons(tabView, @views)
                 };
-                row(listRev(@views)) |> alignMid
+                row(listRev(@views)) |> gap(4.0) |> alignMid
             }
         ),
-        // Subtle `+` new scratch tab
-        iconButton(iconPlus(), () -> { let _ = appNewScratchTab(app); () })
-            |> iconBtnDim(26.0)
-            |> iconBtnIconSize(13.0)
-            |> intoView,
+
+        // Subtle `+` new scratch tab & Open File button
+        row([
+            icon(iconPlus()) |> iconSize(13.5) |> ink(T.inkMuted),
+        ])
+            |> width(28.0)
+            |> height(28.0)
+            |> alignMid
+            |> justifyMid
+            |> radius(7.0)
+            |> hoverBg(T.surfaceHover)
+            |> cursor(CursorPointer)
+            |> testId("tamp-new-tab-btn")
+            |> onClick(() -> { let _ = appNewScratchTab(app); () }),
+
+        row([
+            icon(iconFolderOpen()) |> iconSize(13.5) |> ink(T.inkMuted),
+        ])
+            |> width(28.0)
+            |> height(28.0)
+            |> alignMid
+            |> justifyMid
+            |> radius(7.0)
+            |> hoverBg(T.surfaceHover)
+            |> cursor(CursorPointer)
+            |> testId("tamp-open-btn")
+            |> onClick(() -> appPromptOpenFile(app)),
 
         spacer(),
 
-        // Contextual Raw / Virtual Pretty toggle pill for JSON documents (0 source bytes mutated!)
+        // Contextual Raw / Virtual Pretty toggle pill for JSON documents
         switchView(
             () -> match appActiveTabReactive(app) {
                 Some(tab) -> if (get(tab.structuredFmt) == FmtJson || get(tab.lang) == "json") 1 else 0,
@@ -143,12 +220,14 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                 };
                 row([
                     text(() -> if (isPretty()) "Pretty" else "Raw")
-                        |> size(11.5)
+                        |> size(12.0)
                         |> weight(500)
                         |> ink(() -> if (isPretty()) theme().accent else theme().inkMuted),
                 ])
-                    |> padXY(9.0, 4.0)
-                    |> radius(5.0)
+                    |> height(26.0)
+                    |> padXY(10.0, 0.0)
+                    |> alignMid
+                    |> radius(6.0)
                     |> bg(() -> if (isPretty()) theme().accentSoft else theme().surfaceAlt)
                     |> hoverBg(T.surfaceHover)
                     |> cursor(CursorPointer)
@@ -177,14 +256,16 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     };
                     row([
                         text(lbl)
-                            |> size(11.5)
+                            |> size(12.0)
                             |> weight(500)
                             |> ink(() -> if (active()) theme().ink else theme().inkMuted),
                     ])
-                        |> padXY(9.0, 4.0)
+                        |> height(22.0)
+                        |> padXY(9.0, 0.0)
+                        |> alignMid
                         |> radius(5.0)
-                        |> bg(() -> if (active()) theme().surfaceHover else transparent())
-                        |> hoverBg(T.surfaceHover)
+                        |> bg(() -> if (active()) theme().canvas else transparent())
+                        |> hoverBg(() -> if (active()) theme().canvas else theme().surfaceHover)
                         |> cursor(CursorPointer)
                         |> testId(tid)
                         |> onClick(() -> appSetViewMode(app, m))
@@ -194,83 +275,236 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     segBtn(ModeStructured, "Structured", "tamp-mode-structured"),
                     segBtn(ModeSplit, "Split", "tamp-mode-split"),
                 ])
-                    |> padXY(2.0, 2.0)
+                    |> height(26.0)
+                    |> padXY(2.0, 0.0)
                     |> gap(2.0)
                     |> alignMid
-                    |> radius(6.0)
+                    |> radius(7.0)
                     |> bg(T.surfaceSubtle)
+                    |> border(1.0, T.lineSubtle)
             } else {
                 emptyBox()
             }
         ),
 
-        // Quiet Command Palette trigger pill
+        // Clean Command Palette shortcut pill (no duplicate `⌘` icon!)
         row([
-            icon(iconCommand()) |> iconSize(11.5) |> ink(T.inkSubtle),
-            text(modHint) |> size(11.0) |> mono |> ink(T.inkSubtle),
+            text(paletteHint) |> size(11.5) |> mono |> weight(500) |> ink(T.inkMuted),
         ])
-            |> padXY(7.0, 4.0)
-            |> gap(4.0)
+            |> height(26.0)
+            |> padXY(9.0, 0.0)
             |> alignMid
-            |> radius(5.0)
+            |> radius(6.0)
+            |> bg(T.surfaceSubtle)
             |> hoverBg(T.surfaceHover)
+            |> border(1.0, T.lineSubtle)
             |> cursor(CursorPointer)
             |> testId("tamp-palette-btn")
             |> onClick(() -> {
                 set(app.paletteOpen, true);
                 app.editorActive <- false
             }),
-        emptyBox() |> width(8.0) |> height(1.0),
+        emptyBox() |> width(12.0) |> height(1.0),
     ])
         |> fillW
-        |> height(36.0)
-        |> gap(8.0)
+        |> height(barH)
+        |> gap(6.0)
         |> alignMid
         |> bg(T.surface)
         |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
         |> windowDrag()
 }
 
-/// Contextual Inline Find & Replace Bar (appears only on `Cmd/Ctrl+F`).
+/// Minimalist collapsible lazy file-tree sidebar (`Cmd+B`).
+def sidebarView(app: AppState): View / {Build, Env} = {
+    let ft = app.folderTree;
+    let dragStartW = cell 236.0;
+    when(() -> get(ft.sidebarOpen), () ->
+        row([
+            col([
+                // Sidebar header
+                row([
+                    text(() -> {
+                        let rn = get(ft.rootName);
+                        if (strLen(rn) > 0) rn else "EXPLORER"
+                    })
+                        |> size(11.5)
+                        |> weight(600)
+                        |> ink(T.inkMuted)
+                        |> noWrap
+                        |> maxLines(1)
+                        |> growW(1.0),
+                    row([icon(iconFolderOpen()) |> iconSize(13.0) |> ink(T.inkMuted)])
+                        |> width(24.0) |> height(24.0) |> alignMid |> justifyMid |> radius(5.0)
+                        |> hoverBg(T.surfaceHover) |> cursor(CursorPointer)
+                        |> testId("tamp-sidebar-open-folder")
+                        |> onClick(() -> appPromptOpenFolder(app)),
+                    when(() -> strLen(get(ft.rootPath)) > 0, () ->
+                        row([icon(iconRefresh()) |> iconSize(12.5) |> ink(T.inkMuted)])
+                            |> width(24.0) |> height(24.0) |> alignMid |> justifyMid |> radius(5.0)
+                            |> hoverBg(T.surfaceHover) |> cursor(CursorPointer)
+                            |> testId("tamp-sidebar-refresh")
+                            |> onClick(() -> folderRefresh(ft))
+                    ),
+                ])
+                    |> fillW
+                    |> height(34.0)
+                    |> padTRBL(0.0, 8.0, 0.0, 12.0)
+                    |> gap(4.0)
+                    |> alignMid
+                    |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+
+                // Folder tree body OR minimalist Open Folder prompt
+                switchView(
+                    () -> get(ft.version),
+                    _ -> {
+                        let root = peek(ft.rootPath);
+                        if (strLen(root) == 0) {
+                            col([
+                                text("No folder open")
+                                    |> size(12.5)
+                                    |> ink(T.inkMuted),
+                                button("Open Folder…", () -> appPromptOpenFolder(app))
+                                    |> subtle |> sm |> btnMetrics(28.0, 12.0, 12.0) |> intoView,
+                            ])
+                                |> fillW
+                                |> padTRBL(24.0, 14.0, 16.0, 14.0)
+                                |> gap(10.0)
+                        } else {
+                            let rowsVec = @(ft.rows);
+                            let n = vecLen(rowsVec);
+                            let rowViews = for (i = 0, acc: List View = Nil) {
+                                if (i < n) {
+                                    let nextAcc = match vecGet(rowsVec, i) {
+                                        Some(r) -> {
+                                            let rPath = r.path;
+                                            let isDirRow = r.isDir;
+                                            let isActiveFile = () -> match appActiveTabReactive(app) {
+                                                Some(tab) -> !isDirRow && get(tab.filePath) == rPath,
+                                                None -> false,
+                                            };
+                                            let indent = 10.0 + intToFloat(r.depth) * 14.0;
+                                            let leadIcon = if (isDirRow) {
+                                                if (r.expanded) icon(iconChevronDown()) |> iconSize(11.5) |> ink(T.inkSubtle)
+                                                else icon(iconChevronRight()) |> iconSize(11.5) |> ink(T.inkSubtle)
+                                            } else {
+                                                emptyBox() |> width(11.5) |> height(1.0)
+                                            };
+                                            let kindIcon = if (isDirRow) {
+                                                icon(iconFolder()) |> iconSize(13.0) |> ink(T.inkMuted)
+                                            } else {
+                                                icon(iconFile()) |> iconSize(12.5) |> ink(T.inkSubtle)
+                                            };
+                                            let item = row([
+                                                leadIcon,
+                                                kindIcon,
+                                                text(r.name)
+                                                    |> size(12.5)
+                                                    |> weight(if (isDirRow) 500 else 400)
+                                                    |> ink(() -> if (isActiveFile()) theme().ink else if (isDirRow) theme().ink else theme().inkMuted)
+                                                    |> noWrap
+                                                    |> maxLines(1)
+                                                    |> growW(1.0),
+                                            ])
+                                                |> fillW
+                                                |> height(26.0)
+                                                |> padTRBL(0.0, 10.0, 0.0, indent)
+                                                |> gap(5.0)
+                                                |> alignMid
+                                                |> radius(5.0)
+                                                |> bg(() -> if (isActiveFile()) theme().surfaceHover else transparent())
+                                                |> hoverBg(T.surfaceHover)
+                                                |> cursor(CursorPointer)
+                                                |> onClick(() -> {
+                                                    if (isDirRow) {
+                                                        folderToggleDir(ft, rPath)
+                                                    } else {
+                                                        let _ = appOpenPath(app, rPath);
+                                                        ()
+                                                    }
+                                                });
+                                            Cons(item, acc)
+                                        },
+                                        None -> acc,
+                                    };
+                                    continue(i + 1, nextAcc)
+                                } else acc
+                            };
+                            scrollBox([
+                                col(listRev(rowViews))
+                                    |> fillW
+                                    |> padXY(6.0, 6.0)
+                                    |> gap(1.0)
+                                    |> alignStretch,
+                            ]) |> fillW |> growH(1.0)
+                        }
+                    }
+                ) |> fillW |> growH(1.0),
+            ])
+                |> width(() -> get(ft.sidebarWidth))
+                |> fillH
+                |> bg(T.surface),
+
+            // Crisp 1px draggable hairline divider
+            row([
+                emptyBox() |> width(1.0) |> fillH |> bg(T.lineSubtle),
+            ])
+                |> width(4.0)
+                |> fillH
+                |> padTRBL(0.0, 2.0, 0.0, 1.0)
+                |> cursor(CursorColResize)
+                |> onDrag(
+                    (_, _) -> { dragStartW <- peek(ft.sidebarWidth) },
+                    (_, _, dx, _) -> {
+                        set(ft.sidebarWidth, clampFloat(@dragStartW + dx, 170.0, 420.0))
+                    }
+                ),
+        ]) |> fillH
+    ) |> fillH
+}
+
+/// Contextual Inline Find & Replace Bar (appears on `Cmd/Ctrl+F`).
 def findBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.findOpen), () ->
         row([
             textField(app.findQuery, "Find...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(26.0)
-                |> fieldFontSize(12.0)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.5)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> appFindNext(app, 1))
                 |> fieldFocus(app.findFocus)
                 |> intoView
-                |> width(210.0),
+                |> width(220.0),
             text(() -> {
                 let cnt = get(app.findMatchCount);
                 let idx = get(app.findActiveIdx);
                 if (cnt == 0) "0 / 0" else intToStr(idx + 1) + " / " + intToStr(cnt)
             })
-                |> size(11.5)
+                |> size(12.0)
                 |> tabularNums
                 |> ink(T.inkMuted)
-                |> minWidth(46.0),
+                |> minWidth(48.0),
             iconButton(iconChevronUp(), () -> appFindNext(app, -1))
-                |> iconBtnDim(24.0)
-                |> iconBtnIconSize(12.0)
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
                 |> intoView,
             iconButton(iconChevronDown(), () -> appFindNext(app, 1))
-                |> iconBtnDim(24.0)
-                |> iconBtnIconSize(12.0)
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
                 |> intoView,
             row([
                 text("Aa")
-                    |> size(11.5)
+                    |> size(12.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.findCaseSensitive)) theme().accent else theme().inkMuted),
             ])
-                |> padXY(6.0, 3.0)
-                |> radius(4.0)
+                |> height(26.0)
+                |> padXY(7.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
                 |> bg(() -> if (get(app.findCaseSensitive)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -281,26 +515,26 @@ def findBarView(app: AppState): View / {Build, Env} = {
             emptyBox() |> width(6.0) |> height(1.0),
             textField(app.replaceQuery, "Replace...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(26.0)
-                |> fieldFontSize(12.0)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.5)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appReplaceCurrent(app); () })
                 |> intoView
-                |> width(180.0),
+                |> width(190.0),
             button("Replace", () -> { let _ = appReplaceCurrent(app); () })
-                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
             button("All", () -> { let _ = appReplaceAll(app); () })
-                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
             spacer(),
             iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
-                |> iconBtnDim(24.0)
-                |> iconBtnIconSize(12.0)
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
                 |> intoView,
         ])
             |> fillW
-            |> height(36.0)
-            |> padXY(12.0, 0.0)
+            |> height(40.0)
+            |> padXY(14.0, 0.0)
             |> gap(6.0)
             |> alignMid
             |> bg(T.surface)
@@ -308,16 +542,15 @@ def findBarView(app: AppState): View / {Build, Env} = {
     )
 }
 
-/// Contextual Inline Filter Lens Bar (appears on `Cmd/Ctrl+Shift+F` or Command Palette).
-/// Minimalist flat bar: filter query, Regex (`.*`), Case (`Aa`), live matched count, Replace in Lens, Exit.
+/// Contextual Inline Filter Lens Bar (appears on `Cmd/Ctrl+Shift+F`).
 def filterLensBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.lensBarOpen), () ->
         row([
-            icon(iconFilter()) |> iconSize(12.5) |> ink(T.accent),
+            icon(iconFilter()) |> iconSize(13.5) |> ink(T.accent),
             textField(app.lensQueryInput, "Filter lines (Lens)...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(26.0)
-                |> fieldFontSize(12.0)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.5)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appApplyFilterLens(app); () })
@@ -326,13 +559,15 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
                 |> width(220.0),
             row([
                 text(".*")
-                    |> size(11.5)
+                    |> size(12.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.lensRegexFlag)) theme().accent else theme().inkMuted),
             ])
-                |> padXY(6.0, 3.0)
-                |> radius(4.0)
+                |> height(26.0)
+                |> padXY(7.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
                 |> bg(() -> if (get(app.lensRegexFlag)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -343,13 +578,15 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
                 }),
             row([
                 text("Aa")
-                    |> size(11.5)
+                    |> size(12.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.lensCaseFlag)) theme().accent else theme().inkMuted),
             ])
-                |> padXY(6.0, 3.0)
-                |> radius(4.0)
+                |> height(26.0)
+                |> padXY(7.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
                 |> bg(() -> if (get(app.lensCaseFlag)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -359,41 +596,41 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
                     if (strLen(peek(app.lensQueryInput)) > 0) { let _ = appApplyFilterLens(app); () }
                 }),
             button("Filter", () -> { let _ = appApplyFilterLens(app); () })
-                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
             text(() -> match appActiveTabReactive(app) {
                 Some(tab) -> if (get(tab.lens.enabled)) {
                     intToStr(get(tab.lens.matchedCount)) + " / " + intToStr(get(tab.lineCount)) + " lines"
                 } else "",
                 None -> "",
             })
-                |> size(11.5)
+                |> size(12.0)
                 |> tabularNums
                 |> ink(T.inkMuted)
                 |> testId("tamp-lens-count"),
             emptyBox() |> width(6.0) |> height(1.0),
             textField(app.lensReplaceInput, "Replace in lens...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(26.0)
-                |> fieldFontSize(12.0)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.5)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appLensReplaceAll(app); () })
                 |> intoView
                 |> width(160.0),
             button("Replace", () -> { let _ = appLensReplaceAll(app); () })
-                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
             button("Select All", () -> { let _ = appLensSelectAllMatches(app); () })
-                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
             spacer(),
             iconButton(iconClose(), () -> appExitFilterLens(app))
-                |> iconBtnDim(24.0)
-                |> iconBtnIconSize(12.0)
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
                 |> intoView
                 |> testId("tamp-lens-close"),
         ])
             |> fillW
-            |> height(36.0)
-            |> padXY(12.0, 0.0)
+            |> height(40.0)
+            |> padXY(14.0, 0.0)
             |> gap(6.0)
             |> alignMid
             |> bg(T.surface)
@@ -401,32 +638,32 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
     )
 }
 
-/// Contextual Inline Goto Line Bar (appears only on `Cmd/Ctrl+G`).
+/// Contextual Inline Goto Line Bar (appears on `Cmd/Ctrl+G`).
 def gotoBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.gotoOpen), () ->
         row([
-            text("Go to line:") |> size(12.0) |> ink(T.inkMuted),
+            text("Go to line") |> size(12.5) |> ink(T.inkMuted),
             textField(app.gotoQuery, "Line number...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(26.0)
-                |> fieldFontSize(12.0)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.5)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> appSubmitGoto(app))
                 |> fieldFocus(app.gotoFocus)
                 |> intoView
-                |> width(140.0),
+                |> width(150.0),
             button("Go", () -> appSubmitGoto(app))
-                |> subtle |> sm |> btnMetrics(25.0, 10.0, 11.5) |> intoView,
+                |> subtle |> sm |> btnMetrics(27.0, 12.0, 12.0) |> intoView,
             spacer(),
             iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
-                |> iconBtnDim(24.0)
-                |> iconBtnIconSize(12.0)
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
                 |> intoView,
         ])
             |> fillW
-            |> height(36.0)
-            |> padXY(12.0, 0.0)
+            |> height(40.0)
+            |> padXY(14.0, 0.0)
             |> gap(8.0)
             |> alignMid
             |> bg(T.surface)
@@ -451,12 +688,12 @@ def vimCmdLineView(app: AppState): View / {Build, Env} = {
             emptyBox() |> width(2.0) |> height(14.0) |> bg(T.accent),
             spacer(),
             text("Enter to run  ·  Esc to cancel")
-                |> size(11.0)
+                |> size(11.5)
                 |> ink(T.inkSubtle),
         ])
             |> fillW
-            |> height(26.0)
-            |> padXY(12.0, 0.0)
+            |> height(28.0)
+            |> padXY(16.0, 0.0)
             |> gap(2.0)
             |> alignMid
             |> bg(T.surface)
@@ -465,53 +702,58 @@ def vimCmdLineView(app: AppState): View / {Build, Env} = {
     )
 }
 
-/// Whisper-thin single-line bottom status bar (`24px` tall, 1px top hairline).
+/// Native desktop-proportioned bottom status bar (`28px` tall, `12px` type, `14px` icons,
+/// generous `16px` horizontal padding clear of macOS window corner curves).
 def statusBarView(app: AppState): View / {Build, Env} = {
     row([
-        // Leftmost: concise Vim mode badge (shown ONLY when Vim Mode is active)
-        when(() -> get(app.vim.enabled), () ->
+        // Leftmost: unmistakable one-click Vim Mode toggle pill (`Vim Off` <-> `NORMAL` / `INSERT` / `VISUAL`)
+        row([
             row([
-                row([
-                    text(() -> vimModeBadge(get(app.vim.mode)))
-                        |> size(10.0)
-                        |> mono
-                        |> weight(600)
-                        |> ink(() -> match get(app.vim.mode) {
-                            VimInsert -> theme().success,
-                            VimVisualChar -> theme().accent,
-                            VimVisualLine -> theme().accent,
-                            _ -> theme().ink,
-                        }),
-                ])
-                    |> padXY(6.0, 2.0)
-                    |> radius(3.5)
-                    |> bg(T.surfaceHover)
-                    |> testId("tamp-vim-badge"),
-                when(() -> strLen(get(app.vim.statusPending)) > 0, () ->
-                    text(() -> get(app.vim.statusPending))
-                        |> size(11.0)
-                        |> mono
-                        |> ink(T.accent)
-                ),
-            ]) |> gap(6.0) |> alignMid
-        ),
+                text(() -> if (get(app.vim.enabled)) vimModeBadge(get(app.vim.mode)) else "Vim Off")
+                    |> size(11.5)
+                    |> mono
+                    |> weight(if (get(app.vim.enabled)) 600 else 500)
+                    |> ink(() -> if (!get(app.vim.enabled)) theme().inkMuted else match get(app.vim.mode) {
+                        VimInsert -> theme().success,
+                        VimVisualChar -> theme().accent,
+                        VimVisualLine -> theme().accent,
+                        _ -> theme().ink,
+                    }),
+            ])
+                |> height(20.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
+                |> bg(() -> if (get(app.vim.enabled)) theme().surfaceHover else transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-vim-toggle")
+                |> onClick(() -> appToggleVimMode(app)),
+
+            when(() -> get(app.vim.enabled) && strLen(get(app.vim.statusPending)) > 0, () ->
+                text(() -> get(app.vim.statusPending))
+                    |> size(12.0)
+                    |> mono
+                    |> ink(T.accent)
+            ),
+        ]) |> gap(6.0) |> alignMid,
 
         // Active file path or scratch indicator
         text(() -> match appActiveTabReactive(app) {
             Some(tab) -> {
                 let p = get(tab.filePath);
-                let base = if (strLen(p) > 0) p else get(tab.title) + " (scratch)";
+                let base = if (strLen(p) > 0) p else get(tab.title);
                 if (get(tab.dirty)) base + "  •" else base
             },
-            None -> "tamp",
+            None -> "Tamp",
         })
-            |> size(11.0)
+            |> size(12.0)
             |> ink(T.inkMuted)
             |> noWrap
             |> maxLines(1)
             |> growW(1.0),
 
-        // Right: tail badge, lens badge, multi-cursor pill, Ln:Col, file size, language, view mode, VIM toggle, Minimap toggle, theme toggle
+        // Right cluster: contextual badges, cursor position, size, language, Map, Theme, Settings
         row([
             when(() -> match appActiveTabReactive(app) { Some(t) -> get(t.tail.enabled), None -> false }, () ->
                 row([
@@ -519,7 +761,7 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                         Some(t) -> if (get(t.tail.followTail)) "TAIL · Live" else "TAIL · Paused",
                         None -> "TAIL",
                     })
-                        |> size(10.5)
+                        |> size(11.5)
                         |> mono
                         |> weight(600)
                         |> ink(() -> match appActiveTabReactive(app) {
@@ -527,8 +769,10 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                             None -> theme().inkMuted,
                         }),
                 ])
-                    |> padXY(6.0, 2.0)
-                    |> radius(3.5)
+                    |> height(20.0)
+                    |> padXY(7.0, 0.0)
+                    |> alignMid
+                    |> radius(5.0)
                     |> bg(T.surfaceHover)
                     |> cursor(CursorPointer)
                     |> testId("tamp-tail-badge")
@@ -541,13 +785,15 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                         Some(t) -> "LENS " + intToStr(get(t.lens.matchedCount)),
                         None -> "LENS",
                     })
-                        |> size(10.5)
+                        |> size(11.5)
                         |> mono
                         |> weight(600)
                         |> ink(T.accent),
                 ])
-                    |> padXY(6.0, 2.0)
-                    |> radius(3.5)
+                    |> height(20.0)
+                    |> padXY(7.0, 0.0)
+                    |> alignMid
+                    |> radius(5.0)
                     |> bg(T.accentSoft)
                     |> cursor(CursorPointer)
                     |> testId("tamp-lens-badge")
@@ -556,20 +802,27 @@ def statusBarView(app: AppState): View / {Build, Env} = {
 
             when(() -> get(app.cursorCount) > 1, () ->
                 text(() -> intToStr(get(app.cursorCount)) + " cursors")
-                    |> size(11.0)
+                    |> size(12.0)
                     |> tabularNums
                     |> weight(500)
                     |> ink(T.accent)
                     |> testId("tamp-multicursor-badge")
             ),
 
-            text(() -> match appActiveTabReactive(app) {
-                Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
-                None -> "Ln 1, Col 1",
-            })
-                |> size(11.0)
-                |> tabularNums
-                |> ink(T.inkMuted)
+            row([
+                text(() -> match appActiveTabReactive(app) {
+                    Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
+                    None -> "Ln 1, Col 1",
+                })
+                    |> size(12.0)
+                    |> tabularNums
+                    |> ink(T.inkMuted),
+            ])
+                |> height(22.0)
+                |> padXY(6.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
+                |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> onClick(() -> appOpenGoto(app)),
 
@@ -577,62 +830,39 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                 Some(tab) -> formatByteSize(get(tab.byteSize)),
                 None -> "0 B",
             })
-                |> size(11.0)
+                |> size(12.0)
                 |> tabularNums
                 |> ink(T.inkSubtle),
 
-            text(() -> match appActiveTabReactive(app) {
-                Some(tab) -> languageDisplayName(get(tab.lang)),
-                None -> "Plain Text",
-            })
-                |> size(11.0)
-                |> ink(T.inkMuted)
+            row([
+                text(() -> match appActiveTabReactive(app) {
+                    Some(tab) -> languageDisplayName(get(tab.lang)),
+                    None -> "Plain Text",
+                })
+                    |> size(12.0)
+                    |> ink(T.inkMuted),
+            ])
+                |> height(22.0)
+                |> padXY(6.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
+                |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> onClick(() -> {
                     set(app.paletteOpen, true);
                     app.editorActive <- false
                 }),
 
-            text(() -> match appActiveTabReactive(app) {
-                Some(tab) -> viewModeLabel(get(tab.viewMode)),
-                None -> "Source",
-            })
-                |> size(11.0)
-                |> ink(T.inkSubtle)
-                |> cursor(CursorPointer)
-                |> onClick(() -> match appActiveTab(app) {
-                    Some(tab) -> {
-                        let next = match peek(tab.viewMode) {
-                            ModeSource -> ModeSplit,
-                            ModeSplit -> ModeStructured,
-                            ModeStructured -> ModeSource,
-                        };
-                        appSetViewMode(app, next)
-                    },
-                    None -> (),
-                }),
-
-            row([
-                text("VIM")
-                    |> size(10.0)
-                    |> mono
-                    |> weight(600)
-                    |> ink(() -> if (get(app.vim.enabled)) theme().accent else theme().inkSubtle),
-            ])
-                |> padXY(5.0, 2.0)
-                |> radius(3.5)
-                |> hoverBg(T.surfaceHover)
-                |> cursor(CursorPointer)
-                |> testId("tamp-vim-toggle")
-                |> onClick(() -> appToggleVimMode(app)),
-
             row([
                 text("Map")
-                    |> size(10.5)
-                    |> ink(() -> if (get(app.showMinimap)) theme().inkMuted else theme().inkSubtle),
+                    |> size(12.0)
+                    |> weight(500)
+                    |> ink(() -> if (get(app.showMinimap)) theme().ink else theme().inkSubtle),
             ])
-                |> padXY(5.0, 2.0)
-                |> radius(3.5)
+                |> height(22.0)
+                |> padXY(7.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-minimap-toggle")
@@ -641,212 +871,346 @@ def statusBarView(app: AppState): View / {Build, Env} = {
             row([
                 switchView(
                     () -> if (theme().isDark) 1 else 0,
-                    d -> if (d == 1) icon(iconSun()) |> iconSize(12.0) |> ink(T.inkMuted)
-                         else icon(iconMoon()) |> iconSize(12.0) |> ink(T.inkMuted)
+                    d -> if (d == 1) icon(iconSun()) |> iconSize(14.0) |> ink(T.inkMuted)
+                         else icon(iconMoon()) |> iconSize(14.0) |> ink(T.inkMuted)
                 ),
             ])
-                |> padXY(5.0, 2.0)
-                |> radius(4.0)
+                |> width(24.0)
+                |> height(22.0)
+                |> alignMid
+                |> justifyMid
+                |> radius(5.0)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-theme-toggle")
                 |> onClick(() -> appToggleTheme(app)),
-        ]) |> gap(12.0) |> alignMid,
+
+            row([
+                icon(iconSettings()) |> iconSize(14.0) |> ink(T.inkMuted),
+            ])
+                |> width(24.0)
+                |> height(22.0)
+                |> alignMid
+                |> justifyMid
+                |> radius(5.0)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-settings-btn")
+                |> onClick(() -> appOpenSettings(app)),
+        ]) |> gap(6.0) |> alignMid,
     ])
         |> fillW
-        |> height(24.0)
-        |> padXY(12.0, 0.0)
+        |> height(28.0)
+        |> padXY(16.0, 0.0)
         |> gap(10.0)
         |> alignMid
         |> bg(T.surface)
         |> borderTRBL(1.0, 0.0, 0.0, 0.0, T.lineSubtle)
 }
 
-def buildCommandItems(app: AppState): List CommandItem = {
+/// Context-aware command list: keeps Plain Text clean and reveals JSON / Structured commands
+/// strictly when the active document matches.
+def buildCommandItems(app: AppState, isJson: Bool, isStructured: Bool): List CommandItem = {
     let sc = if (hostOs() == "macos") "⌘" else "Ctrl+";
-    [
+    let base: List CommandItem = [
+        commandItem("open-file", "Open File…", () -> appPromptOpenFile(app))
+            |> cmdGroup("File") |> cmdShortcut(sc + "O") |> cmdIcon(iconFolderOpen()),
+        commandItem("open-folder", "Open Folder…", () -> appPromptOpenFolder(app))
+            |> cmdGroup("File") |> cmdShortcut(sc + "⇧O") |> cmdIcon(iconFolder()),
         commandItem("new-tab", "New File", () -> { let _ = appNewScratchTab(app); () })
             |> cmdGroup("File") |> cmdShortcut(sc + "N") |> cmdIcon(iconPlus()),
-        commandItem("open-file", "Open File...", () -> {
-            set(app.pathDialogInput, "");
-            set(app.pathDialogMode, 1);
-            app.editorActive <- false;
-            focusInput(app.pathFocus)
-        }) |> cmdGroup("File") |> cmdShortcut(sc + "O") |> cmdIcon(iconFolderOpen()),
         commandItem("save-file", "Save", () -> { let _ = appSaveActive(app); () })
             |> cmdGroup("File") |> cmdShortcut(sc + "S") |> cmdIcon(iconSave()),
-        commandItem("save-as", "Save As...", () -> {
-            set(app.pathDialogInput, match appActiveTab(app) { Some(t) -> peek(t.filePath), None -> "" });
-            set(app.pathDialogMode, 2);
-            app.editorActive <- false;
-            focusInput(app.pathFocus)
-        }) |> cmdGroup("File") |> cmdShortcut(sc + "⇧S") |> cmdIcon(iconSave()),
-        commandItem("close-tab", "Close Active Tab", () -> appCloseTab(app, peek(app.activeTabId)))
+        commandItem("save-as", "Save As…", () -> appPromptSaveAs(app))
+            |> cmdGroup("File") |> cmdShortcut(sc + "⇧S") |> cmdIcon(iconSave()),
+        commandItem("close-tab", "Close Tab", () -> appCloseTab(app, peek(app.activeTabId)))
             |> cmdGroup("File") |> cmdShortcut(sc + "W") |> cmdIcon(iconClose()),
         commandItem("find", "Find & Replace", () -> appOpenFind(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "F") |> cmdIcon(iconSearch()),
-        commandItem("filter-lens", "Filter Lens: Live Editable Filter...", () -> appOpenFilterLens(app))
-            |> cmdGroup("Log & Filter") |> cmdShortcut(sc + "⇧F") |> cmdIcon(iconFilter()),
-        commandItem("filter-lens-exit", "Filter Lens: Exit Filter View", () -> appExitFilterLens(app))
-            |> cmdGroup("Log & Filter") |> cmdIcon(iconClose()),
-        commandItem("tail-toggle", "Tail: Toggle Live Follow (tail -f)", () -> { let _ = appToggleTailMode(app); () })
-            |> cmdGroup("Log & Filter") |> cmdIcon(iconPlay()),
-        commandItem("diff-open", "Diff: Compare Two Files Side-by-Side...", () -> appOpenDiffDialog(app))
-            |> cmdGroup("Diff") |> cmdIcon(iconColumns()),
-        commandItem("diff-next", "Diff: Next Difference", () -> appDiffStepHunk(app, 1))
-            |> cmdGroup("Diff") |> cmdShortcut("F7") |> cmdIcon(iconChevronDown()),
-        commandItem("diff-prev", "Diff: Previous Difference", () -> appDiffStepHunk(app, -1))
-            |> cmdGroup("Diff") |> cmdShortcut("⇧F7") |> cmdIcon(iconChevronUp()),
-        commandItem("diff-collapse", "Diff: Toggle Collapse Unchanged Context", () -> appDiffToggleCollapse(app))
-            |> cmdGroup("Diff") |> cmdIcon(iconLayers()),
-        commandItem("diff-close", "Diff: Exit Side-by-Side Diff", () -> appCloseDiff(app))
-            |> cmdGroup("Diff") |> cmdIcon(iconClose()),
-        commandItem("goto-line", "Go to Line...", () -> appOpenGoto(app))
+        commandItem("goto-line", "Go to Line…", () -> appOpenGoto(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "G") |> cmdIcon(iconCode()),
         commandItem("select-next", "Multi-Select: Add Next Occurrence", () -> appSelectNextOccurrence(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "D") |> cmdIcon(iconLayers()),
         commandItem("split-lines", "Multi-Select: Split Selection into Lines", () -> appSplitSelectionIntoLines(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "⇧L") |> cmdIcon(iconLayers()),
+        commandItem("filter-lens", "Live Filter Lens…", () -> appOpenFilterLens(app))
+            |> cmdGroup("Log & Filter") |> cmdShortcut(sc + "⇧F") |> cmdIcon(iconFilter()),
+        commandItem("filter-lens-exit", "Exit Filter Lens", () -> appExitFilterLens(app))
+            |> cmdGroup("Log & Filter") |> cmdIcon(iconClose()),
+        commandItem("tail-toggle", "Toggle Live Tail (tail -f)", () -> { let _ = appToggleTailMode(app); () })
+            |> cmdGroup("Log & Filter") |> cmdIcon(iconPlay()),
+        commandItem("diff-open", "Compare Two Files (Diff)…", () -> appOpenDiffDialog(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconColumns()),
+        commandItem("diff-next", "Next Difference", () -> appDiffStepHunk(app, 1))
+            |> cmdGroup("Diff") |> cmdShortcut("F7") |> cmdIcon(iconChevronDown()),
+        commandItem("diff-prev", "Previous Difference", () -> appDiffStepHunk(app, -1))
+            |> cmdGroup("Diff") |> cmdShortcut("⇧F7") |> cmdIcon(iconChevronUp()),
+        commandItem("diff-collapse", "Toggle Collapse Unchanged Context", () -> appDiffToggleCollapse(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconLayers()),
+        commandItem("diff-close", "Exit Side-by-Side Diff", () -> appCloseDiff(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconClose()),
+        commandItem("toggle-sidebar", "Toggle Sidebar", () -> appToggleSidebar(app))
+            |> cmdGroup("View") |> cmdShortcut(sc + "B") |> cmdIcon(iconSidebar()),
         commandItem("toggle-vim", "Toggle Vim Mode", () -> appToggleVimMode(app))
-            |> cmdGroup("Editor") |> cmdIcon(iconTerminal()),
+            |> cmdGroup("View") |> cmdIcon(iconTerminal()),
         commandItem("toggle-minimap", "Toggle Code Minimap", () -> appToggleMinimap(app))
-            |> cmdGroup("View") |> cmdShortcut(sc + "M") |> cmdIcon(iconColumns()),
-        commandItem("mode-source", "View: Source Mode", () -> appSetViewMode(app, ModeSource))
-            |> cmdGroup("View") |> cmdShortcut(sc + "1") |> cmdIcon(iconCode()),
-        commandItem("mode-structured", "View: Structured Mode", () -> appSetViewMode(app, ModeStructured))
-            |> cmdGroup("View") |> cmdShortcut(sc + "2") |> cmdIcon(iconBraces()),
-        commandItem("mode-split", "View: Split Mode (Source + Structured)", () -> appSetViewMode(app, ModeSplit))
-            |> cmdGroup("View") |> cmdShortcut(sc + "3") |> cmdIcon(iconColumns()),
-        commandItem("fmt-json", "Structured Format: JSON", () -> appSetStructuredFormat(app, FmtJson))
-            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
-        commandItem("fmt-yaml", "Structured Format: YAML", () -> appSetStructuredFormat(app, FmtYaml))
-            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
-        commandItem("fmt-toml", "Structured Format: TOML", () -> appSetStructuredFormat(app, FmtToml))
-            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
-        commandItem("json-virtual-pretty", "JSON: Toggle Virtual Pretty-Print (Zero-Copy)", () -> { let _ = appToggleVirtualPretty(app); () })
-            |> cmdGroup("JSON") |> cmdShortcut(sc + "⇧P") |> cmdIcon(iconBraces()),
-        commandItem("json-fold-top", "JSON: Fold Top-Level Containers", () -> appFoldJsonTopLevel(app))
-            |> cmdGroup("JSON") |> cmdIcon(iconLayers()),
-        commandItem("json-unfold-all", "JSON: Unfold All Containers", () -> appUnfoldJsonAll(app))
-            |> cmdGroup("JSON") |> cmdIcon(iconLayers()),
-        commandItem("json-save-formatted", "JSON: Save Pretty-Formatted (Streaming Atomic)", () -> { let _ = appSaveFormattedJson(app); () })
-            |> cmdGroup("JSON") |> cmdIcon(iconSave()),
+            |> cmdGroup("View") |> cmdIcon(iconColumns()),
+        commandItem("toggle-wrap", "Toggle Word Wrap", () -> appSetWordWrap(app, !peek(app.settings.wordWrap)))
+            |> cmdGroup("View") |> cmdIcon(iconCode()),
         commandItem("toggle-theme", "Toggle Light / Dark Theme", () -> appToggleTheme(app))
             |> cmdGroup("Appearance") |> cmdShortcut(sc + "⇧T") |> cmdIcon(iconSun()),
-    ]
+        commandItem("settings", "Settings…", () -> appOpenSettings(app))
+            |> cmdGroup("Preferences") |> cmdShortcut(sc + ",") |> cmdIcon(iconSettings()),
+    ];
+    let structuredCmds: List CommandItem = if (isStructured) [
+        commandItem("mode-source", "View: Source Mode", () -> appSetViewMode(app, ModeSource))
+            |> cmdGroup("Structured") |> cmdShortcut(sc + "1") |> cmdIcon(iconCode()),
+        commandItem("mode-structured", "View: Structured Tree", () -> appSetViewMode(app, ModeStructured))
+            |> cmdGroup("Structured") |> cmdShortcut(sc + "2") |> cmdIcon(iconBraces()),
+        commandItem("mode-split", "View: Split (Source + Tree)", () -> appSetViewMode(app, ModeSplit))
+            |> cmdGroup("Structured") |> cmdShortcut(sc + "3") |> cmdIcon(iconColumns()),
+        commandItem("fmt-json", "Interpret as JSON", () -> appSetStructuredFormat(app, FmtJson))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+        commandItem("fmt-yaml", "Interpret as YAML", () -> appSetStructuredFormat(app, FmtYaml))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+        commandItem("fmt-toml", "Interpret as TOML", () -> appSetStructuredFormat(app, FmtToml))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+    ] else Nil;
+    let jsonCmds: List CommandItem = if (isJson) [
+        commandItem("json-virtual-pretty", "Format / Virtual Pretty-Print", () -> { let _ = appToggleVirtualPretty(app); () })
+            |> cmdGroup("JSON") |> cmdShortcut(sc + "⇧J") |> cmdIcon(iconBraces()),
+        commandItem("json-fold-top", "Fold Top-Level", () -> appFoldJsonTopLevel(app))
+            |> cmdGroup("JSON") |> cmdIcon(iconLayers()),
+        commandItem("json-unfold-all", "Unfold All", () -> appUnfoldJsonAll(app))
+            |> cmdGroup("JSON") |> cmdIcon(iconLayers()),
+        commandItem("json-save-formatted", "Save Pretty-Formatted JSON", () -> { let _ = appSaveFormattedJson(app); () })
+            |> cmdGroup("JSON") |> cmdIcon(iconSave()),
+    ] else Nil;
+    listAppend(base, listAppend(structuredCmds, jsonCmds))
 }
 
-/// Open / Save As dialog supporting both direct path input and native OS file picker (`pickFiles`).
-def pathDialogView(app: AppState): View / {Build, Env} = {
+/// Minimalist flat Settings row helper.
+def settingsRow(title: String, subtitle: String, control: View): View / {Build, Env} = {
+    row([
+        col([
+            text(title) |> size(13.0) |> weight(500) |> ink(T.ink),
+            if (strLen(subtitle) > 0) {
+                text(subtitle) |> size(11.5) |> ink(T.inkSubtle)
+            } else emptyBox(),
+        ]) |> growW(1.0) |> gap(2.0),
+        control,
+    ])
+        |> fillW
+        |> padXY(0.0, 10.0)
+        |> gap(12.0)
+        |> alignMid
+        |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+}
+
+/// Clean flat boolean switch pill for Settings.
+def settingsTogglePill(isOn: () -> Bool, onToggle: () -> Void, tid: String): View / {Build, Env} = {
+    row([
+        emptyBox()
+            |> width(16.0)
+            |> height(16.0)
+            |> radius(8.0)
+            |> bg(() -> if (isOn()) theme().accentInk else theme().canvas),
+    ])
+        |> width(36.0)
+        |> height(22.0)
+        |> padTRBL(0.0, 3.0, 0.0, 3.0)
+        |> alignMid
+        |> justifyBetween
+        |> bg(() -> if (isOn()) theme().accent else theme().surfaceActive)
+        |> radius(11.0)
+        |> cursor(CursorPointer)
+        |> testId(tid)
+        |> onClick(onToggle)
+}
+
+/// Clean flat toggle chip (On / Off) with crisp alignment.
+def settingsSwitchControl(isOn: () -> Bool, onToggle: () -> Void, tid: String): View / {Build, Env} = {
+    row([
+        text(() -> if (isOn()) "On" else "Off")
+            |> size(12.0)
+            |> weight(500)
+            |> ink(() -> if (isOn()) theme().accentInk else theme().inkMuted),
+    ])
+        |> height(26.0)
+        |> minWidth(52.0)
+        |> padXY(12.0, 0.0)
+        |> alignMid
+        |> justifyMid
+        |> radius(6.0)
+        |> bg(() -> if (isOn()) theme().accent else theme().surfaceAlt)
+        |> border(1.0, () -> if (isOn()) transparent() else theme().border)
+        |> cursor(CursorPointer)
+        |> testId(tid)
+        |> onClick(onToggle)
+}
+
+/// Clean flat segmented choice option.
+def segOption(label: String, isActive: () -> Bool, onPick: () -> Void): View / {Build, Env} = {
+    row([
+        text(label)
+            |> size(12.0)
+            |> weight(500)
+            |> ink(() -> if (isActive()) theme().ink else theme().inkMuted),
+    ])
+        |> height(24.0)
+        |> padXY(10.0, 0.0)
+        |> alignMid
+        |> radius(5.0)
+        |> bg(() -> if (isActive()) theme().canvas else transparent())
+        |> hoverBg(() -> if (isActive()) theme().canvas else theme().surfaceHover)
+        |> cursor(CursorPointer)
+        |> onClick(onPick)
+}
+
+/// Minimalist flat Settings modal (`Cmd+,` / `Tamp -> Settings…`).
+def settingsDialogView(app: AppState): View / {Build, Env} = {
+    let s = app.settings;
     dialogOn(
-        () -> get(app.pathDialogMode) != 0,
-        () -> {
-            set(app.pathDialogMode, 0);
-            app.editorActive <- true
-        },
-        "File Path"
+        () -> get(app.settingsOpen),
+        () -> appCloseSettings(app),
+        "Settings"
     )
-        |> dialogWidth(460.0)
+        |> dialogWidth(500.0)
         |> dialogBody(() -> col([
-            text(() -> if (get(app.pathDialogMode) == 1) "Enter a local file path to open (or browse):" else "Enter destination path to save:")
-                |> size(12.5)
-                |> ink(T.inkMuted),
+            // Theme
+            settingsRow("Appearance", "Follow system or choose Light / Dark", row([
+                segOption("System", () -> get(s.themePref) == ThemeSystem, () -> appSetThemePref(app, ThemeSystem)),
+                segOption("Light", () -> get(s.themePref) == ThemeLight, () -> appSetThemePref(app, ThemeLight)),
+                segOption("Dark", () -> get(s.themePref) == ThemeDark, () -> appSetThemePref(app, ThemeDark)),
+            ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
+
+            // Font Size (12..22pt)
+            settingsRow("Font Size", "Editor monospace size (12–22 pt)", row([
+                row([icon(iconMinus()) |> iconSize(12.0) |> ink(T.inkMuted)])
+                    |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
+                    |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
+                    |> cursor(CursorPointer)
+                    |> onClick(() -> appSetFontSize(app, peek(s.fontSize) - 1)),
+                text(() -> intToStr(get(s.fontSize)) + " pt")
+                    |> size(12.5) |> tabularNums |> weight(500) |> ink(T.ink) |> minWidth(42.0),
+                row([icon(iconPlus()) |> iconSize(12.0) |> ink(T.inkMuted)])
+                    |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
+                    |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
+                    |> cursor(CursorPointer)
+                    |> onClick(() -> appSetFontSize(app, peek(s.fontSize) + 1)),
+            ]) |> gap(8.0) |> alignMid),
+
+            // Line Height
+            settingsRow("Line Height", "Vertical rhythm ratio", row([
+                segOption("1.4", () -> get(s.lineHeightPct) == 140, () -> appSetLineHeightPct(app, 140)),
+                segOption("1.6", () -> get(s.lineHeightPct) == 160, () -> appSetLineHeightPct(app, 160)),
+                segOption("1.75", () -> get(s.lineHeightPct) == 175, () -> appSetLineHeightPct(app, 175)),
+                segOption("1.9", () -> get(s.lineHeightPct) == 190, () -> appSetLineHeightPct(app, 190)),
+            ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
+
+            // Indentation
+            settingsRow("Indentation", "Tab width and character", row([
+                row([
+                    segOption("2", () -> get(s.indentSize) == 2, () -> appSetIndentSize(app, 2)),
+                    segOption("4", () -> get(s.indentSize) == 4, () -> appSetIndentSize(app, 4)),
+                    segOption("8", () -> get(s.indentSize) == 8, () -> appSetIndentSize(app, 8)),
+                ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
+                row([
+                    segOption("Spaces", () -> !get(s.useTabs), () -> appSetUseTabs(app, false)),
+                    segOption("Tabs", () -> get(s.useTabs), () -> appSetUseTabs(app, true)),
+                ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle),
+            ]) |> gap(6.0) |> alignMid),
+
+            // Word Wrap
+            settingsRow("Word Wrap", "Wrap long lines within viewport",
+                settingsSwitchControl(() -> get(s.wordWrap), () -> appSetWordWrap(app, !peek(s.wordWrap)), "tamp-set-wrap")),
+
+            // Line Numbers
+            settingsRow("Line Numbers", "Show line number gutter",
+                settingsSwitchControl(() -> get(s.showLineNumbers), () -> appSetShowLineNumbers(app, !peek(s.showLineNumbers)), "tamp-set-linenums")),
+
+            // Minimap
+            settingsRow("Code Minimap", "Frameless floating code overview",
+                settingsSwitchControl(() -> get(s.showMinimap), () -> appToggleMinimap(app), "tamp-set-minimap")),
+
+            // Vim Mode
             row([
-                textField(app.pathDialogInput, "/path/to/file.json")
-                    |> fieldStyle(FieldSubtle)
-                    |> fieldHeight(32.0)
-                    |> fieldFontSize(12.5)
-                    |> fieldMono
-                    |> fieldSubmitOnEnter
-                    |> fieldOnSubmit(p -> {
-                        let m = peek(app.pathDialogMode);
-                        set(app.pathDialogMode, 0);
-                        app.editorActive <- true;
-                        if (m == 1) { let _ = appOpenPath(app, p); () }
-                        else { let _ = appSaveActiveAs(app, p); () }
-                    })
-                    |> fieldFocus(app.pathFocus)
-                    |> intoView
-                    |> growW(1.0),
-                when(() -> get(app.pathDialogMode) == 1, () ->
-                    button("Browse...", () -> {
-                        let _ = pickFiles("", false, 16777216, pf -> {
-                            if (strLen(pf.error) > 0) {
-                                appNotifyError(app, pf.error)
-                            } else {
-                                set(app.pathDialogMode, 0);
-                                app.editorActive <- true;
-                                if (strLen(pf.name) > 0) {
-                                    // Attempt direct open by name if path is accessible, else open virtual buffer
-                                    if (!appOpenPath(app, pf.name)) {
-                                        let _ = appOpenVirtual(app, pf.name, "");
-                                        appNotify(app, "Opened " + pf.name)
-                                    }
-                                }
-                            }
-                        });
-                        ()
-                    }) |> subtle |> sm |> intoView
-                ),
-            ]) |> fillW |> gap(8.0) |> alignMid,
-        ]) |> fillW |> gap(10.0))
-        |> dialogPrimary("Confirm", () -> {
-            let m = peek(app.pathDialogMode);
-            let p = peek(app.pathDialogInput);
-            set(app.pathDialogMode, 0);
-            app.editorActive <- true;
-            if (m == 1) { let _ = appOpenPath(app, p); () }
-            else { let _ = appSaveActiveAs(app, p); () }
-        })
-        |> dialogSecondary("Cancel", () -> {
-            set(app.pathDialogMode, 0);
-            app.editorActive <- true
-        })
+                col([
+                    text("Vim Mode") |> size(13.0) |> weight(500) |> ink(T.ink),
+                    text("Modal navigation, text objects, and command line") |> size(11.5) |> ink(T.inkSubtle),
+                ]) |> growW(1.0) |> gap(2.0),
+                settingsSwitchControl(() -> get(app.vim.enabled), () -> appToggleVimMode(app), "tamp-set-vim"),
+            ]) |> fillW |> padXY(0.0, 10.0) |> gap(12.0) |> alignMid,
+
+            text("Saved automatically to ~/.config/tamp/settings.json")
+                |> size(11.0)
+                |> mono
+                |> ink(T.inkSubtle),
+        ]) |> fillW |> gap(2.0))
+        |> dialogPrimary("Done", () -> appCloseSettings(app))
         |> intoView
 }
 
-/// Side-by-Side Diff two-file path picker dialog.
+/// Side-by-Side Diff two-file picker dialog with native OS `Choose…` buttons.
 def diffDialogView(app: AppState): View / {Build, Env} = {
     dialogOn(
         () -> get(app.diffDialogOpen),
         () -> {
             set(app.diffDialogOpen, false);
-            app.editorActive <- true
+            app.editorActive <- true;
+            blurActiveInput()
         },
-        "Compare Two Files (Side-by-Side Diff)"
+        "Compare Two Files"
     )
-        |> dialogWidth(480.0)
+        |> dialogWidth(520.0)
         |> dialogBody(() -> col([
-            text("Left file path:") |> size(12.0) |> ink(T.inkMuted),
-            textField(app.diffLeftInput, "/path/to/left.log")
-                |> fieldStyle(FieldSubtle)
-                |> fieldHeight(30.0)
-                |> fieldFontSize(12.0)
-                |> fieldMono
-                |> fieldFocus(app.diffLeftFocus)
-                |> intoView
-                |> fillW,
-            text("Right file path:") |> size(12.0) |> ink(T.inkMuted),
-            textField(app.diffRightInput, "/path/to/right.log")
-                |> fieldStyle(FieldSubtle)
-                |> fieldHeight(30.0)
-                |> fieldFontSize(12.0)
-                |> fieldMono
-                |> fieldSubmitOnEnter
-                |> fieldOnSubmit(_ -> {
-                    let _ = appOpenDiffPaths(app, peek(app.diffLeftInput), peek(app.diffRightInput));
+            text("Left file") |> size(12.0) |> weight(500) |> ink(T.inkMuted),
+            row([
+                textField(app.diffLeftInput, "Choose or paste left file path…")
+                    |> fieldStyle(FieldSubtle)
+                    |> fieldHeight(32.0)
+                    |> fieldFontSize(12.5)
+                    |> fieldMono
+                    |> fieldFocus(app.diffLeftFocus)
+                    |> intoView
+                    |> growW(1.0),
+                button("Choose…", () -> {
+                    let _ = openFilePathDialog("Select Left File", false, (p, err) -> {
+                        if (strLen(err) == 0 && strLen(p) > 0) { set(app.diffLeftInput, p) }
+                    });
                     ()
-                })
-                |> intoView
-                |> fillW,
+                }) |> subtle |> sm |> btnMetrics(32.0, 12.0, 12.0) |> intoView,
+            ]) |> fillW |> gap(8.0) |> alignMid,
+            text("Right file") |> size(12.0) |> weight(500) |> ink(T.inkMuted),
+            row([
+                textField(app.diffRightInput, "Choose or paste right file path…")
+                    |> fieldStyle(FieldSubtle)
+                    |> fieldHeight(32.0)
+                    |> fieldFontSize(12.5)
+                    |> fieldMono
+                    |> fieldSubmitOnEnter
+                    |> fieldOnSubmit(_ -> {
+                        let _ = appOpenDiffPaths(app, peek(app.diffLeftInput), peek(app.diffRightInput));
+                        blurActiveInput()
+                    })
+                    |> intoView
+                    |> growW(1.0),
+                button("Choose…", () -> {
+                    let _ = openFilePathDialog("Select Right File", false, (p, err) -> {
+                        if (strLen(err) == 0 && strLen(p) > 0) { set(app.diffRightInput, p) }
+                    });
+                    ()
+                }) |> subtle |> sm |> btnMetrics(32.0, 12.0, 12.0) |> intoView,
+            ]) |> fillW |> gap(8.0) |> alignMid,
         ]) |> fillW |> gap(8.0))
         |> dialogPrimary("Compare", () -> {
             let _ = appOpenDiffPaths(app, peek(app.diffLeftInput), peek(app.diffRightInput));
-            ()
+            blurActiveInput()
         })
         |> dialogSecondary("Cancel", () -> {
             set(app.diffDialogOpen, false);
-            app.editorActive <- true
+            app.editorActive <- true;
+            blurActiveInput()
         })
         |> intoView
 }
@@ -880,7 +1244,10 @@ pub def tampAppView(
             () -> get(app.showMinimap),
             altHeldFn,
             measureFn,
-            () -> { app.editorActive <- true }
+            () -> {
+                app.editorActive <- true;
+                blurActiveInput()
+            }
         );
     let renderStructuredFor = (tab: TabDoc) ->
         structuredPanelView(
@@ -902,89 +1269,118 @@ pub def tampAppView(
             filterLensBarView(app),
             gotoBarView(app),
 
-            // Main workspace canvas: Side-by-Side Diff OR Tab (Source / Structured / Split)
-            switchView(
-                () -> match get(app.diffSession) {
-                    Some(_) -> -1,
-                    None -> match appActiveTabReactive(app) {
-                        Some(tab) -> {
-                            let mCode = match get(tab.viewMode) {
-                                ModeSource -> 0,
-                                ModeStructured -> 1,
-                                ModeSplit -> 2,
-                            };
-                            tab.id * 4 + mCode
+            // Main workspace row: collapsible Folder Tree Sidebar + Editor / Structured / Diff Canvas
+            row([
+                sidebarView(app),
+                switchView(
+                    () -> match get(app.diffSession) {
+                        Some(_) -> -1,
+                        None -> match appActiveTabReactive(app) {
+                            Some(tab) -> {
+                                let mCode = match get(tab.viewMode) {
+                                    ModeSource -> 0,
+                                    ModeStructured -> 1,
+                                    ModeSplit -> 2,
+                                };
+                                tab.id * 4 + mCode
+                            },
+                            None -> 0,
                         },
-                        None -> 0,
                     },
-                },
-                modeKey -> if (modeKey == -1) {
-                    match peek(app.diffSession) {
-                        None -> emptyBox() |> fill,
-                        Some(ds) -> col([
-                            diffToolbarView(
-                                ds,
-                                delta -> appDiffStepHunk(app, delta),
-                                () -> appDiffToggleCollapse(app),
-                                () -> appCloseDiff(app)
-                            ),
-                            diffCanvasView(
-                                ds,
-                                app.diffLeftHlCache,
-                                app.diffRightHlCache,
-                                measureFn,
-                                () -> { app.editorActive <- true }
-                            ) |> fillW |> growH(1.0),
-                        ]) |> fill,
-                    }
-                } else match appActiveTab(app) {
-                    None -> emptyBox() |> fill,
-                    Some(tab) -> match peek(tab.viewMode) {
-                        ModeSource -> renderEditorFor(tab),
-                        ModeStructured -> renderStructuredFor(tab),
-                        ModeSplit -> row([
-                            row([renderEditorFor(tab)])
-                                |> fillH
-                                |> width(() -> maxFloat(260.0, (get(vpSig)).width * get(app.splitRatio))),
-                            // Crisp 1px hairline draggable split handle (5px hit area)
-                            row([
-                                emptyBox()
-                                    |> width(1.0)
-                                    |> fillH
-                                    |> bg(T.line),
-                            ])
-                                |> width(5.0)
-                                |> fillH
-                                |> padXY(2.0, 0.0)
-                                |> cursor(CursorColResize)
-                                |> onDrag(
-                                    (_, _) -> {
-                                        splitDragStartRatio <- peek(app.splitRatio);
-                                        splitDragStartW <- maxFloat((peek(vpSig)).width, 400.0)
-                                    },
-                                    (_, _, dx, _) -> {
-                                        let next = clampFloat(@splitDragStartRatio + dx / @splitDragStartW, 0.24, 0.78);
-                                        set(app.splitRatio, next)
-                                    }
+                    modeKey -> if (modeKey == -1) {
+                        match peek(app.diffSession) {
+                            None -> emptyBox() |> fill,
+                            Some(ds) -> col([
+                                diffToolbarView(
+                                    ds,
+                                    delta -> appDiffStepHunk(app, delta),
+                                    () -> appDiffToggleCollapse(app),
+                                    () -> appCloseDiff(app)
                                 ),
-                            row([renderStructuredFor(tab)])
-                                |> fillH
-                                |> growW(1.0),
-                        ]) |> fill,
-                    },
-                }
-            ) |> fillW |> growH(1.0) |> clip,
+                                diffCanvasView(
+                                    ds,
+                                    app.diffLeftHlCache,
+                                    app.diffRightHlCache,
+                                    measureFn,
+                                    () -> { app.editorActive <- true; blurActiveInput() }
+                                ) |> fillW |> growH(1.0),
+                            ]) |> fill,
+                        }
+                    } else match appActiveTab(app) {
+                        None -> emptyBox() |> fill,
+                        Some(tab) -> match peek(tab.viewMode) {
+                            ModeSource -> renderEditorFor(tab),
+                            ModeStructured -> renderStructuredFor(tab),
+                            ModeSplit -> row([
+                                row([renderEditorFor(tab)])
+                                    |> fillH
+                                    |> width(() -> maxFloat(260.0, (get(vpSig)).width * get(app.splitRatio))),
+                                // Crisp 1px hairline draggable split handle (5px hit area)
+                                row([
+                                    emptyBox()
+                                        |> width(1.0)
+                                        |> fillH
+                                        |> bg(T.line),
+                                ])
+                                    |> width(5.0)
+                                    |> fillH
+                                    |> padXY(2.0, 0.0)
+                                    |> cursor(CursorColResize)
+                                    |> onDrag(
+                                        (_, _) -> {
+                                            splitDragStartRatio <- peek(app.splitRatio);
+                                            splitDragStartW <- maxFloat((peek(vpSig)).width, 400.0)
+                                        },
+                                        (_, _, dx, _) -> {
+                                            let next = clampFloat(@splitDragStartRatio + dx / @splitDragStartW, 0.24, 0.78);
+                                            set(app.splitRatio, next)
+                                        }
+                                    ),
+                                row([renderStructuredFor(tab)])
+                                    |> fillH
+                                    |> growW(1.0),
+                            ]) |> fill,
+                        },
+                    }
+                ) |> growW(1.0) |> fillH |> clip,
+            ]) |> fillW |> growH(1.0) |> clip,
 
             vimCmdLineView(app),
             statusBarView(app),
         ]) |> fill |> bg(T.canvas),
 
-        // Floating overlays (Command Palette, Path Dialog, Diff Dialog, Toasts)
-        commandPalette(app.paletteOpen, buildCommandItems(app))
-            |> palettePlaceholder("Type a command...")
-            |> paletteWidth(500.0)
-            |> intoView,
-        pathDialogView(app),
+        // Context-aware Command Palette (rebuilds command list strictly when active file context changes)
+        switchView(
+            () -> match appActiveTabReactive(app) {
+                Some(tab) -> {
+                    let _ = get(tab.lang);
+                    let _ = get(tab.structuredFmt);
+                    let _ = get(tab.viewMode);
+                    let _ = get(tab.docVersion);
+                    let jBit = if (appTabIsJson(tab)) 2 else 0;
+                    let sBit = if (appTabIsStructured(tab)) 1 else 0;
+                    jBit + sBit
+                },
+                None -> 0,
+            },
+            ctxBits -> {
+                let isJson = (ctxBits & 2) != 0;
+                let isStructured = (ctxBits & 1) != 0;
+                commandPaletteOn(
+                    () -> get(app.paletteOpen),
+                    () -> {
+                        set(app.paletteOpen, false);
+                        app.editorActive <- true;
+                        blurActiveInput()
+                    },
+                    buildCommandItems(app, isJson, isStructured)
+                )
+                    |> palettePlaceholder("Type a command…")
+                    |> paletteWidth(500.0)
+                    |> intoView
+            }
+        ),
+        settingsDialogView(app),
         diffDialogView(app),
         themedToastHost(app.toastCtrl, None),
     ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm))
