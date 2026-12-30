@@ -87,9 +87,9 @@ pub data EditorViewport {
 pub def editorViewportNew(): EditorViewport = EditorViewport {
     scrollY: cell 0.0,
     scrollX: cell 0.0,
-    fontSize: cell 14.0,
-    lineHeight: cell 22.0,
-    charWidth: cell 8.4,
+    fontSize: cell 13.0,
+    lineHeight: cell 20.0,
+    charWidth: cell 7.8,
     showLineNumbers: cell true,
     wordWrap: cell false,
     minimapHover: cell false,
@@ -129,7 +129,7 @@ def centeredTextY(rowY: Float, lh: Float, fontSz: Float): Float =
     rowY + (lh - (fontSz * 1.44 + 2.0)) * 0.5
 
 /// Gutter font size scaled proportionally to editor font size.
-def gutterFontSizeFor(codeFs: Float): Float = maxFloat(10.5, codeFs - 1.5)
+def gutterFontSizeFor(codeFs: Float): Float = maxFloat(10.0, codeFs - 1.5)
 
 /// Exact baseline-aligned Y coordinate for gutter line numbers drawn in `fontMono(gutterFs)`
 /// alongside code text drawn in `fontMono(codeFs)` at `centeredTextY(rowY, lh, codeFs)`.
@@ -214,7 +214,7 @@ pub def editorGutterWidth(lineCount: Int): Float = {
                  else if (lineCount >= 10000) 5
                  else if (lineCount >= 1000) 4
                  else 3;
-    intToFloat(digits) * 8.5 + 28.0
+    intToFloat(digits) * 7.8 + 24.0
 }
 
 /// Effective minimap rail width (`74px` when enabled and editor has breathing room, else `0px` auto-collapsed).
@@ -706,8 +706,9 @@ def paintMinimapRail(
     accentCol: Color,
     searchMatches: Vec (Int, Int)
 ): Void = {
-    // Frameless, borderless, zero-background minimap floating seamlessly over the editor canvas.
+    // Crisp architectural 1px left hairline separating minimap from code area
     let mmX = bounds.x + bounds.w - mmW;
+    drawLine(p, mmX, bounds.y, mmX, bounds.y + bounds.h, 1.0, (peekColorScheme()).hairline);
     let lc = bufLineCount(buf);
     let docVer = bufVersion(buf);
     let active = @(vp.minimapHover) || @(vp.minimapDragging);
@@ -812,24 +813,25 @@ def paintMinimapRail(
         } else ()
     };
 
-    // 4. Frameless, borderless translucent viewport slider pill — shown ONLY when scrollable
-    //    (or faintly on hover), so short files stay 100% pure & borderless with zero grey box!
+    // 4. Translucent viewport slider pill — shown ONLY when content actually overflows viewport
+    //    (ignoring bottom breathing padding), so short files stay 100% crisp with zero grey box!
+    let contentH = intToFloat(lc) * maxFloat(@(vp.lineHeight), 1.0) + editorTopPad() * 2.0;
     let totalH = editorTotalContentHInt(buf, vp);
     let vpH = if (bounds.h > 1.0 && bounds.h <= 1000000.0) roundInt(bounds.h) else 600;
-    if (totalH > vpH + 8) {
+    if (contentH > bounds.h + 2.0 && totalH > vpH + 8) {
         let (slY, slH) = minimapSliderGeom(roundInt(@(vp.scrollY)), vpH, totalH, trackHInt, 24);
         let sliderBg = if (active) {
             if (isDark) rgba(255, 255, 255, 26) else rgba(15, 23, 42, 18)
         } else {
-            if (isDark) rgba(255, 255, 255, 11) else rgba(15, 23, 42, 8)
+            if (isDark) rgba(255, 255, 255, 14) else rgba(15, 23, 42, 10)
         };
         drawQuad(
             p,
-            rect(mmX + 4.0, trackTop + intToFloat(slY), mmW - 10.0, intToFloat(slH)),
+            rect(mmX + 4.0, trackTop + intToFloat(slY), mmW - 8.0, intToFloat(slH)),
             sliderBg,
             sliderBg,
             edgesZero(),
-            4.0
+            3.5
         )
     }
 }
@@ -930,11 +932,13 @@ def paintVirtualPrettyCanvas(
         if (dispIdx < endLine) {
             let rowY = intToFloat(editorRowTopY(originYInt, editorTopPadInt(), scrollYInt, lhInt, clampRowIdxInt(dispIdx)));
 
-            // 1. Active line / Jump flash background
+            // 1. Active line / Jump flash background (full width from left gutter edge to right editor edge)
             if (dispIdx == hlLine) {
-                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lhSnap), jumpFlashBg)
+                drawFillRect(p, rect(bounds.x, rowY, bounds.w, lhSnap), jumpFlashBg);
+                drawLine(p, bounds.x + gutterW, rowY, bounds.x + gutterW, rowY + lhSnap, 1.0, hairlineCol)
             } else if (dispIdx == caretDispLine) {
-                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lhSnap), activeLineBg)
+                drawFillRect(p, rect(bounds.x, rowY, bounds.w, lhSnap), activeLineBg);
+                drawLine(p, bounds.x + gutterW, rowY, bounds.x + gutterW, rowY + lhSnap, 1.0, hairlineCol)
             };
 
             // 2. Right-aligned baseline-locked virtual line number in gutter
@@ -1168,7 +1172,8 @@ def paintFilterLensCanvas(
                 let winX0 = if (isMegaLine) codeX0 + intToFloat(firstCol) * charW else codeX0;
 
                 if (srcLine == caretSrcLine) {
-                    drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lhSnap), activeLineBg)
+                    drawFillRect(p, rect(bounds.x + 2.0, rowY, maxFloat(bounds.w - 2.0, 0.0), lhSnap), activeLineBg);
+                    drawLine(p, bounds.x + gutterW, rowY, bounds.x + gutterW, rowY + lhSnap, 1.0, hairlineCol)
                 };
 
                 // Viewport-clipped Multi-Selection highlights on this projected line
@@ -1408,17 +1413,17 @@ def paintRawEditorCanvas(
             let winLen = strLen(winText);
             let winX0 = if (isMegaLine) codeX0 + intToFloat(firstCol) * charW else codeX0;
 
-            // 1. Active line or Structured-jump subtle highlight (spans gutter + code cleanly)
+            // 1. Active line or Structured-jump highlight (full width across gutter + code + right edge)
             if (lineIdx == hlLine) {
+                drawFillRect(p, rect(bounds.x, rowY, bounds.w, lhSnap), jumpFlashBg);
                 if (showGutter) {
-                    drawFillRect(p, rect(bounds.x, rowY, gutterW, lhSnap), jumpFlashBg)
-                };
-                drawFillRect(p, rect(bounds.x + gutterW + (if (showGutter) 1.0 else 0.0), rowY, codeAreaW, lhSnap), jumpFlashBg)
+                    drawLine(p, bounds.x + gutterW, rowY, bounds.x + gutterW, rowY + lhSnap, 1.0, hairlineCol)
+                }
             } else if (lineIdx == caretLine) {
+                drawFillRect(p, rect(bounds.x, rowY, bounds.w, lhSnap), activeLineBg);
                 if (showGutter) {
-                    drawFillRect(p, rect(bounds.x, rowY, gutterW, lhSnap), activeLineBg)
-                };
-                drawFillRect(p, rect(bounds.x + gutterW + (if (showGutter) 1.0 else 0.0), rowY, codeAreaW, lhSnap), activeLineBg)
+                    drawLine(p, bounds.x + gutterW, rowY, bounds.x + gutterW, rowY + lhSnap, 1.0, hairlineCol)
+                }
             };
 
             // 2. Search match highlights clipped to `[winStart, winEnd]`

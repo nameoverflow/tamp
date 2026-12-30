@@ -1205,10 +1205,6 @@ pub def appApplyFilterLens(app: AppState): Int = match appActiveTab(app) {
                     };
                     app.editorActive <- true;
                     appSyncTabMetrics(app, tab);
-                    appNotifySuccess(
-                        app,
-                        "Filter Lens: " + intToStr(cnt) + " / " + intToStr(bufLineCount(tab.buf)) + " lines matched"
-                    );
                     cnt
                 },
             }
@@ -1371,14 +1367,10 @@ pub def appOpenDiffPaths(app: AppState, rawLeft: String, rawRight: String): Bool
             Ok(rBuf) -> {
                 let lBase = pathBasename(lp);
                 let rBase = pathBasename(rp);
-                let ds = appOpenDiffBuffers(
+                let _ = appOpenDiffBuffers(
                     app,
                     if (strLen(lBase) > 0) lBase else lp, lp, lBuf,
                     if (strLen(rBase) > 0) rBase else rp, rp, rBuf
-                );
-                appNotifySuccess(
-                    app,
-                    "Diff ready: " + intToStr(peek(ds.hunkCount)) + " hunks in " + intToStr(peek(ds.lastDiffMs)) + " ms"
                 );
                 true
             },

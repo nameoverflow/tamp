@@ -15,24 +15,24 @@ use std.vec.{Vec, vecNew, vecPush, vecLen, vecGet}
 use std.map.{Map, mapNew, mapGet, mapInsert, mapClear}
 use std.str.intToStr
 use std.math.{floor, cos, sin, pi}
-use carafe.geom.{Rect, rect, edgesZero, CursorPointer, clampFloat, maxFloat, minFloat, roundInt}
-use carafe.color.{Color, hex, rgba, colorR, colorG, colorB, colorA}
+use sys.time.monotonicNanos
+use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorPointer, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.color.{Color, hex, rgba, withAlpha, colorR, colorG, colorB, colorA, transparent}
 use carafe.text.{fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawQuad, drawLine, drawTextRunEx, pushClip, popClip}
 use carafe.async.copyText
 use carafe.reactive.Env
-use carafe.dsl.{Build, col, row, text, emptyBox, switchView, canvas}
+use carafe.dsl.{Build, col, row, text, spacer, emptyBox, switchView, canvas}
 use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
 use carafe.view.{
-    View, withNode, fill, fillW, growW, growH, padXY, padTRBL, gap,
-    alignMid, bg, hoverBg, borderTRBL, radius, size, weight, mono,
+    View, withNode, fill, fillW, growW, growH, height, padXY, padTRBL, gap,
+    alignMid, bg, hoverBg, border, borderTRBL, radius, size, weight, mono,
     ink, noWrap, maxLines, cursor, onClick, onDrag, onDoubleTap, onWheel, testId
 }
 use carafe.signal.{Signal, signal, get, set, peek, effect, withOwner}
-use carafe_ui.theme.{T, theme, peekTheme}
+use carafe_ui.theme.{T, theme, peekTheme, FieldPlain}
 use carafe_ui.icon.{icon, iconSize, iconCopy, iconChevronsUpDown, iconChevronsDownUp, iconAlertCircle, iconArrowUpRight}
-use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, clearable, iconButton, iconBtnDim, iconBtnIconSize}
-use carafe_ui.theme.FieldSubtle
+use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, fieldMono, clearable, iconButton, iconBtnDim, iconBtnIconSize}
 use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex, editorRowTopY, editorScreenYToRow}
 use tamp.anim_kernel.{
     animClampPermille, animLerpPermille, animStepProgressPermille, animCollapsibleHeightPx
@@ -82,6 +82,8 @@ pub data StructuredViewState {
     selectedLine: Signal Int,
     selectedByteOff: Signal Int,
     totalNodeCount: Signal Int,
+    visibleRowCount: Signal Int,
+    lastFilterUs: Signal Int,
     scrollY: Cell Float,
     lastRect: Cell Rect,
     paintTick: Signal Int,
@@ -108,6 +110,8 @@ pub def structuredStateNew(): StructuredViewState = StructuredViewState {
     selectedLine: signal(1),
     selectedByteOff: signal(0),
     totalNodeCount: signal(0),
+    visibleRowCount: signal(0),
+    lastFilterUs: signal(0),
     scrollY: cell 0.0,
     lastRect: cell rect(0.0, 0.0, 480.0, 600.0),
     paintTick: signal(0),
@@ -244,15 +248,28 @@ def bumpTreePaint(st: StructuredViewState): Void = {
     set(st.paintTick, peek(st.paintTick) + 1)
 }
 
+def treeRowHeightInt(): Int = 24
+def treeRowHeight(): Float = 24.0
+
 def clampTreeScroll(st: StructuredViewState, rowCount: Int): Void = {
-    let rowH = 26;
+    let rowH = treeRowHeightInt();
     let r = @(st.lastRect);
     let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
     let totalH = rowCount * rowH + 16;
     st.scrollY <- intToFloat(clampScrollOffset(roundInt(@(st.scrollY)), totalH, vpH))
 }
 
+def formatFilterDurationMs(us: Int): String = {
+    let safeUs = if (us < 0) 0 else us;
+    let rawTenths = (safeUs + 50) / 100;
+    let tenths = if (safeUs > 0 && rawTenths == 0) 1 else rawTenths;
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    intToStr(whole) + "." + intToStr(frac) + " ms"
+}
+
 def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
+    let t0 = monotonicNanos();
     let q = peek(st.filterQuery);
     st.flatFilterSnap <- q;
     let expMap = effectiveExpandedMap(st);
@@ -260,12 +277,18 @@ def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
         match @(st.activeTape) {
             Some(t) -> {
                 let rows = flattenTapeTree(t, buf, expMap, q);
+                let cnt = vecLen(rows);
                 st.tapeRows <- rows;
-                clampTreeScroll(st, vecLen(rows));
+                set(st.visibleRowCount, cnt);
+                let dtUs = (monotonicNanos() - t0) / 1000;
+                set(st.lastFilterUs, if (dtUs < 1) 1 else dtUs);
+                clampTreeScroll(st, cnt);
                 bumpTreePaint(st)
             },
             None -> {
                 st.tapeRows <- vecNew();
+                set(st.visibleRowCount, 0);
+                set(st.lastFilterUs, 0);
                 bumpTreePaint(st)
             },
         }
@@ -273,12 +296,18 @@ def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
         match @(st.treeResult) {
             Ok(root) -> {
                 let rows = flattenStructuredTree(root, expMap, q);
+                let cnt = vecLen(rows);
                 st.flatRows <- rows;
-                clampTreeScroll(st, vecLen(rows));
+                set(st.visibleRowCount, cnt);
+                let dtUs = (monotonicNanos() - t0) / 1000;
+                set(st.lastFilterUs, if (dtUs < 1) 1 else dtUs);
+                clampTreeScroll(st, cnt);
                 bumpTreePaint(st)
             },
             Err(_) -> {
                 st.flatRows <- vecNew();
+                set(st.visibleRowCount, 0);
+                set(st.lastFilterUs, 0);
                 bumpTreePaint(st)
             },
         }
@@ -382,15 +411,33 @@ def setAllExpandedBuf(st: StructuredViewState, buf: TextBuffer, flag: Bool): Voi
         let m: Map Int Bool = mapNew();
         mapInsert(m, 0, true);
         if (flag) {
-            // Safe bounded expand for huge JSON files: expand root + up to 256 top-level children
+            // Safe bounded expand for huge JSON files: expand root + up to 2 levels (capped at 256 containers)
             match @(st.activeTape) {
                 Some(t) -> {
-                    let kids = tapeCollectChildrenVec(t, 0, 0, 256);
+                    let kids = tapeCollectChildrenVec(t, 0, 0, 128);
                     let kn = vecLen(kids);
+                    let budget = cell 256;
                     for (i = 0) {
-                        if (i < kn) {
+                        if (i < kn && @budget > 0) {
                             match vecGet(kids, i) {
-                                Some(cIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, cIdx))) -> mapInsert(m, cIdx, true),
+                                Some(cIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, cIdx))) -> {
+                                    mapInsert(m, cIdx, true);
+                                    budget <- @budget - 1;
+                                    let grandKids = tapeCollectChildrenVec(t, cIdx, 0, 64);
+                                    let gn = vecLen(grandKids);
+                                    for (j = 0) {
+                                        if (j < gn && @budget > 0) {
+                                            match vecGet(grandKids, j) {
+                                                Some(gIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, gIdx))) -> {
+                                                    mapInsert(m, gIdx, true);
+                                                    budget <- @budget - 1
+                                                },
+                                                _ -> (),
+                                            };
+                                            continue(j + 1)
+                                        } else ()
+                                    }
+                                },
                                 _ -> (),
                             };
                             continue(i + 1)
@@ -422,9 +469,15 @@ def formatCompactByteTag(off: Int): String = {
     }
 }
 
+def compactTreeValDisplay(kind: SValKind, summary: String): (Bool, String) = match kind {
+    SKObj(n) -> (true, "{" + intToStr(n) + "}"),
+    SKArr(n) -> (true, "[" + intToStr(n) + "]"),
+    _ -> (false, if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary),
+}
+
 def valKindColor(kind: SValKind, sc: EditorScheme): Color = match kind {
-    SKObj(_) -> sc.ui.inkMuted,
-    SKArr(_) -> sc.ui.inkMuted,
+    SKObj(_) -> sc.ui.inkSubtle,
+    SKArr(_) -> sc.ui.inkSubtle,
     SKStr(_) -> sc.syntax.str,
     SKNum(_) -> sc.syntax.num,
     SKBool(_) -> sc.syntax.keyword,
@@ -461,19 +514,23 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
     st.lastRect <- bounds;
     let sc = peekColorScheme();
     let isDark = sc.isDark;
-    let bgCol = sc.editorBg;
-    let selBg = sc.activeLineBg;
-    let keyCol = sc.syntax.attr;
+    let bgCol = sc.ui.surface;
+    let selBg = withAlpha(sc.ui.accent, if (isDark) 34 else 22);
+    let selBorder = withAlpha(sc.ui.accent, if (isDark) 96 else 74);
+    let idxPillBg = if (isDark) rgba(255, 255, 255, 11) else rgba(15, 23, 42, 10);
+    let idxSelPillBg = withAlpha(sc.ui.accent, if (isDark) 42 else 28);
+    let keyCol = sc.ui.ink;
+    let keySelCol = sc.ui.accent;
     let idxCol = sc.ui.inkMuted;
     let colonCol = sc.gutterInk;
     let lineTagCol = sc.gutterInk;
     let guideCol = sc.guide;
-    let chevCol = sc.gutterActiveInk;
+    let chevCol = sc.ui.inkSubtle;
 
     drawFillRect(p, bounds, bgCol);
 
-    let rowH = 26.0;
-    let rowHInt = 26;
+    let rowH = treeRowHeight();
+    let rowHInt = treeRowHeightInt();
     let sy = @(st.scrollY);
     let originYInt = {
         let v = roundInt(bounds.y);
@@ -485,11 +542,14 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
     };
     let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
     let selId = peek(st.selectedNodeId);
-    let keyFont = fontMono(12.5);
-    let valFont = fontMono(12.5);
-    let tagFont = fontSansTabular(11.0);
-    let keyOffY = (rowH - (12.5 * 1.44 + 2.0)) * 0.5;
-    let tagOffY = (rowH - (11.0 * 1.44 + 2.0)) * 0.5;
+    let isFiltering = strLen(peek(st.filterQuery)) > 0;
+    let keyFont = fontMono(12.0);
+    let valFont = fontMono(12.0);
+    let idxFont = fontMono(11.0);
+    let tagFont = fontMono(10.5);
+    let keyOffY = (rowH - (12.0 * 1.44 + 2.0)) * 0.5;
+    let idxOffY = (rowH - (11.0 * 1.44 + 2.0)) * 0.5;
+    let tagOffY = (rowH - (10.5 * 1.44 + 2.0)) * 0.5;
     let hasFoldAnims = vecLen(@(st.foldAnims)) > 0;
 
     let totalRows = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
@@ -525,14 +585,22 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                         };
                                 let rowAlpha = @clipAlpha;
                                 if (y + rowH >= bounds.y - 2.0 && y <= bounds.y + bounds.h + 2.0 && rowAlpha > 0) {
-                                    if (r.rowId == selId) {
-                                        drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), scaleColAlpha(selBg, rowAlpha))
+                                    let isSel = r.rowId == selId;
+                                    if (isSel) {
+                                        drawQuad(
+                                            p,
+                                            rect(bounds.x + 6.0, y + 1.0, maxFloat(bounds.w - 12.0, 0.0), rowH - 2.0),
+                                            scaleColAlpha(selBg, rowAlpha),
+                                            scaleColAlpha(selBorder, rowAlpha),
+                                            edgesAll(1.0),
+                                            5.0
+                                        )
                                     };
                                     let dMax = if (r.depth > 20) 20 else r.depth;
                                     let gCol = scaleColAlpha(guideCol, rowAlpha);
                                     for (d = 1) {
                                         if (d <= dMax) {
-                                            let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                            let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.5;
                                             drawFillRect(p, rect(gx, y, 1.0, rowH), gCol);
                                             continue(d + 1)
                                         } else ()
@@ -540,22 +608,35 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                     let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
                                     if (r.hasChildren) {
                                         let openP = structuredNodeProgressPermille(st, r.rowId, r.isExpanded);
-                                        drawRotatingChevron(p, xBase + 6.0, y + rowH * 0.5, openP, scaleColAlpha(chevCol, rowAlpha))
+                                        drawRotatingChevron(p, xBase + 5.5, y + rowH * 0.5, openP, scaleColAlpha(if (isSel) keySelCol else chevCol, rowAlpha))
                                     };
                                     let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
-                                    let keyX = xBase + 16.0;
+                                    let (isContainer, sumDisplay) = compactTreeValDisplay(kind, summary);
+                                    let keyX = xBase + 15.0;
                                     let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
-                                    let kc = scaleColAlpha(if (isArrIdx) idxCol else keyCol, rowAlpha);
-                                    let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
-                                    drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
+                                    let valX = if (isArrIdx) {
+                                        let pillTextW = intToFloat(strLen(keyDisplay)) * 6.7;
+                                        let pillW = pillTextW + 8.0;
+                                        let pBg = scaleColAlpha(if (isSel) idxSelPillBg else idxPillBg, rowAlpha);
+                                        drawQuad(p, rect(keyX, y + 3.5, pillW, rowH - 7.0), pBg, pBg, edgesZero(), 3.5);
+                                        let kc = scaleColAlpha(if (isSel) keySelCol else idxCol, rowAlpha);
+                                        drawTextRunEx(p, keyX + 4.0, y + idxOffY, pillTextW + 6.0, idxFont, kc, keyDisplay, false);
+                                        keyX + pillW + 8.0
+                                    } else {
+                                        let kc = scaleColAlpha(if (isSel) keySelCol else if (isFiltering && !isContainer) sc.syntax.attr else keyCol, rowAlpha);
+                                        let keyW = intToFloat(strLen(keyDisplay)) * 7.25;
+                                        drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, keyDisplay, false);
+                                        if (isContainer) {
+                                            keyX + keyW + 8.0
+                                        } else {
+                                            let sepX = keyX + keyW + 1.0;
+                                            drawTextRunEx(p, sepX, y + keyOffY, 12.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
+                                            sepX + 10.0
+                                        }
+                                    };
 
-                                    let sepX = keyX + keyW + 2.0;
-                                    drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
-
-                                    let valX = sepX + 12.0;
-                                    let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
+                                    let maxValW = maxFloat(bounds.x + bounds.w - valX - 48.0, 20.0);
                                     let vc = scaleColAlpha(valKindColor(kind, sc), rowAlpha);
-                                    let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
                                     drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
                                     let locTag = if (r.isBucket) ""
@@ -565,8 +646,9 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                                      "L" + intToStr(ln0 + 1)
                                                  };
                                     if (strLen(locTag) > 0) {
-                                        let tagW = intToFloat(strLen(locTag)) * 6.5;
-                                        drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, scaleColAlpha(lineTagCol, rowAlpha), locTag, false)
+                                        let tagW = intToFloat(strLen(locTag)) * 6.4;
+                                        let lcCol = scaleColAlpha(if (isSel) keySelCol else lineTagCol, rowAlpha);
+                                        drawTextRunEx(p, bounds.x + bounds.w - tagW - 12.0, y + tagOffY, tagW + 8.0, tagFont, lcCol, locTag, false)
                                     }
                                 };
                                 if (hasFoldAnims) {
@@ -631,13 +713,21 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                                 };
                         let rowAlpha = @clipAlpha;
                         if (y + rowH >= bounds.y - 2.0 && y <= bounds.y + bounds.h + 2.0 && rowAlpha > 0) {
-                            if (r.nodeId == selId) {
-                                drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), scaleColAlpha(selBg, rowAlpha))
+                            let isSel = r.nodeId == selId;
+                            if (isSel) {
+                                drawQuad(
+                                    p,
+                                    rect(bounds.x + 6.0, y + 1.0, maxFloat(bounds.w - 12.0, 0.0), rowH - 2.0),
+                                    scaleColAlpha(selBg, rowAlpha),
+                                    scaleColAlpha(selBorder, rowAlpha),
+                                    edgesAll(1.0),
+                                    5.0
+                                )
                             };
                             let gCol = scaleColAlpha(guideCol, rowAlpha);
                             for (d = 1) {
                                 if (d <= r.depth) {
-                                    let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                    let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.5;
                                     drawFillRect(p, rect(gx, y, 1.0, rowH), gCol);
                                     continue(d + 1)
                                 } else ()
@@ -645,26 +735,40 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                             let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
                             if (r.hasChildren) {
                                 let openP = structuredNodeProgressPermille(st, r.nodeId, r.isExpanded);
-                                drawRotatingChevron(p, xBase + 6.0, y + rowH * 0.5, openP, scaleColAlpha(chevCol, rowAlpha))
+                                drawRotatingChevron(p, xBase + 5.5, y + rowH * 0.5, openP, scaleColAlpha(if (isSel) keySelCol else chevCol, rowAlpha))
                             };
-                            let keyX = xBase + 16.0;
+                            let (isContainer, sumDisplay) = compactTreeValDisplay(r.kind, r.summary);
+                            let keyX = xBase + 15.0;
                             let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
-                            let kc = scaleColAlpha(if (isArrIdx) idxCol else keyCol, rowAlpha);
-                            let keyW = intToFloat(strLen(r.key)) * 7.6;
-                            drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
+                            let valX = if (isArrIdx) {
+                                let pillTextW = intToFloat(strLen(r.key)) * 6.7;
+                                let pillW = pillTextW + 8.0;
+                                let pBg = scaleColAlpha(if (isSel) idxSelPillBg else idxPillBg, rowAlpha);
+                                drawQuad(p, rect(keyX, y + 3.5, pillW, rowH - 7.0), pBg, pBg, edgesZero(), 3.5);
+                                let kc = scaleColAlpha(if (isSel) keySelCol else idxCol, rowAlpha);
+                                drawTextRunEx(p, keyX + 4.0, y + idxOffY, pillTextW + 6.0, idxFont, kc, r.key, false);
+                                keyX + pillW + 8.0
+                            } else {
+                                let kc = scaleColAlpha(if (isSel) keySelCol else if (isFiltering && !isContainer) sc.syntax.attr else keyCol, rowAlpha);
+                                let keyW = intToFloat(strLen(r.key)) * 7.25;
+                                drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 52.0, 40.0), keyFont, kc, r.key, false);
+                                if (isContainer) {
+                                    keyX + keyW + 8.0
+                                } else {
+                                    let sepX = keyX + keyW + 1.0;
+                                    drawTextRunEx(p, sepX, y + keyOffY, 12.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
+                                    sepX + 10.0
+                                }
+                            };
 
-                            let sepX = keyX + keyW + 2.0;
-                            drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
-
-                            let valX = sepX + 12.0;
-                            let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
+                            let maxValW = maxFloat(bounds.x + bounds.w - valX - 46.0, 20.0);
                             let vc = scaleColAlpha(valKindColor(r.kind, sc), rowAlpha);
-                            let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
                             drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
 
                             let lineTag = "L" + intToStr(r.line);
-                            let tagW = intToFloat(strLen(lineTag)) * 6.5;
-                            drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, scaleColAlpha(lineTagCol, rowAlpha), lineTag, false)
+                            let tagW = intToFloat(strLen(lineTag)) * 6.4;
+                            let lcCol = scaleColAlpha(if (isSel) keySelCol else lineTagCol, rowAlpha);
+                            drawTextRunEx(p, bounds.x + bounds.w - tagW - 12.0, y + tagOffY, tagW + 8.0, tagFont, lcCol, lineTag, false)
                         };
                         if (hasFoldAnims) {
                             match findTreeFoldAnim(st, r.nodeId) {
@@ -710,8 +814,8 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
         let maxS = maxFloat(totalH - bounds.h, 1.0);
         let frac = clampFloat(sy / maxS, 0.0, 1.0);
         let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
-        let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
-        drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+        let thumbCol = if (isDark) rgba(255, 255, 255, 38) else rgba(15, 23, 42, 30);
+        drawQuad(p, rect(bounds.x + bounds.w - 7.0, thumbY, 4.0, thumbH), thumbCol, thumbCol, edgesZero(), 2.0)
     }
 }
 
@@ -736,45 +840,56 @@ pub def structuredPanelView(
     onNotify: (String) -> Void
 ): View / {Build, Env} = {
     col([
-        // Top utility strip: live search filter + Expand/Collapse all
+        // Minimalist recessed top search input + quiet Expand/Collapse icons
         row([
-            searchField((stFn()).filterQuery, "Filter keys or values...")
-                |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.0)
-                |> clearable
-                |> intoView
-                |> growW(1.0),
+            row([
+                searchField((stFn()).filterQuery, "Filter keys or values...")
+                    |> fieldStyle(FieldPlain)
+                    |> fieldHeight(24.0)
+                    |> fieldFontSize(11.5)
+                    |> fieldMono
+                    |> clearable
+                    |> intoView
+                    |> growW(1.0),
+            ])
+                |> growW(1.0)
+                |> height(26.0)
+                |> padXY(4.0, 0.0)
+                |> alignMid
+                |> radius(6.0)
+                |> bg(T.canvas)
+                |> border(1.0, T.lineSubtle),
             iconButton(iconChevronsUpDown(), () -> setAllExpandedBuf(stFn(), bufFn(), true))
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
             iconButton(iconChevronsDownUp(), () -> setAllExpandedBuf(stFn(), bufFn(), false))
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
         ])
             |> fillW
-            |> padXY(10.0, 6.0)
-            |> gap(6.0)
-            |> alignMid
-            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+            |> padTRBL(8.0, 10.0, 4.0, 10.0)
+            |> gap(4.0)
+            |> alignMid,
 
-        // Breadcrumb bar: selected path + Copy Path + Copy Value
+        // Compact breadcrumb path row (`root.cluster.ports[0]`) + Copy Path/Val + Line header
         row([
             text(() -> get((stFn()).selectedPath))
-                |> size(11.5)
+                |> size(11.0)
                 |> mono
-                |> ink(T.inkMuted)
+                |> weight(600)
+                |> ink(() -> if (get((stFn()).selectedPath) == "root") theme().inkMuted else theme().accent)
                 |> noWrap
                 |> maxLines(1)
                 |> growW(1.0),
             row([
-                icon(iconCopy()) |> iconSize(11.0) |> ink(T.inkMuted),
-                text("Path") |> size(11.0) |> ink(T.inkMuted),
+                icon(iconCopy()) |> iconSize(10.0) |> ink(T.inkSubtle),
+                text("Path") |> size(10.5) |> mono |> ink(T.inkSubtle),
             ])
-                |> padXY(6.0, 3.0)
-                |> gap(4.0)
+                |> height(18.0)
+                |> padXY(5.0, 0.0)
+                |> gap(3.0)
                 |> alignMid
                 |> radius(4.0)
                 |> hoverBg(T.surfaceHover)
@@ -785,11 +900,12 @@ pub def structuredPanelView(
                     onNotify("Copied path: " + p)
                 }),
             row([
-                icon(iconCopy()) |> iconSize(11.0) |> ink(T.inkMuted),
-                text("Val") |> size(11.0) |> ink(T.inkMuted),
+                icon(iconCopy()) |> iconSize(10.0) |> ink(T.inkSubtle),
+                text("Val") |> size(10.5) |> mono |> ink(T.inkSubtle),
             ])
-                |> padXY(6.0, 3.0)
-                |> gap(4.0)
+                |> height(18.0)
+                |> padXY(5.0, 0.0)
+                |> gap(3.0)
                 |> alignMid
                 |> radius(4.0)
                 |> hoverBg(T.surfaceHover)
@@ -799,9 +915,13 @@ pub def structuredPanelView(
                     copyText(v);
                     onNotify("Copied value")
                 }),
+            text("Line")
+                |> size(10.5)
+                |> mono
+                |> ink(T.inkSubtle),
         ])
             |> fillW
-            |> padXY(12.0, 5.0)
+            |> padTRBL(2.0, 12.0, 6.0, 12.0)
             |> gap(6.0)
             |> alignMid
             |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
@@ -866,7 +986,7 @@ pub def structuredPanelView(
                                 let n = vecLen(rows);
                                 if (n > 0) {
                                     let nClamped = if (n > 10000000) 10000000 else n;
-                                    let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
+                                    let idx = editorScreenYToRow(originY, 6, scrollY, treeRowHeightInt(), nClamped, screenY);
                                     match (vecGet(rows, idx), @(st.activeTape)) {
                                         (Some(r), Some(tape)) -> {
                                             set(st.selectedNodeId, r.rowId);
@@ -893,7 +1013,7 @@ pub def structuredPanelView(
                                 let n = vecLen(rows);
                                 if (n > 0) {
                                     let nClamped = if (n > 10000000) 10000000 else n;
-                                    let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
+                                    let idx = editorScreenYToRow(originY, 6, scrollY, treeRowHeightInt(), nClamped, screenY);
                                     match vecGet(rows, idx) {
                                         Some(r) -> {
                                             set(st.selectedNodeId, r.nodeId);
@@ -936,7 +1056,7 @@ pub def structuredPanelView(
                             let n = vecLen(rows);
                             if (n > 0) {
                                 let nClamped = if (n > 10000000) 10000000 else n;
-                                let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
+                                let idx = editorScreenYToRow(originY, 6, scrollY, treeRowHeightInt(), nClamped, screenY);
                                 match vecGet(rows, idx) {
                                     Some(r) -> toggleTapeNodeExpand(st, buf, r),
                                     None -> (),
@@ -947,7 +1067,7 @@ pub def structuredPanelView(
                             let n = vecLen(rows);
                             if (n > 0) {
                                 let nClamped = if (n > 10000000) 10000000 else n;
-                                let idx = editorScreenYToRow(originY, 6, scrollY, 26, nClamped, screenY);
+                                let idx = editorScreenYToRow(originY, 6, scrollY, treeRowHeightInt(), nClamped, screenY);
                                 match vecGet(rows, idx) {
                                     Some(r) -> toggleFlatNodeExpand(st, buf, r),
                                     None -> (),
@@ -960,7 +1080,7 @@ pub def structuredPanelView(
                         let r = @(st.lastRect);
                         let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
                         let total = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
-                        let totalH = total * 26 + 16;
+                        let totalH = total * treeRowHeightInt() + 16;
                         let next = clampScrollOffset(roundInt(@(st.scrollY) + dy), totalH, vpH);
                         st.scrollY <- intToFloat(next);
                         bumpTreePaint(st);
@@ -1006,7 +1126,38 @@ pub def structuredPanelView(
                     |> gap(10.0)
             }
         ) |> fillW |> growH(1.0),
+
+        // Lightweight bottom match / tree status pill (`3 matches · 0.8 ms`)
+        row([
+            row([
+                text(() -> {
+                    let st = stFn();
+                    let q = get(st.filterQuery);
+                    let cnt = get(st.visibleRowCount);
+                    let us = get(st.lastFilterUs);
+                    if (strLen(q) > 0) {
+                        intToStr(cnt) + (if (cnt == 1) " match" else " matches") + " · " + formatFilterDurationMs(us)
+                    } else {
+                        intToStr(cnt) + (if (cnt == 1) " row" else " rows") + " · " + formatFilterDurationMs(us)
+                    }
+                })
+                    |> size(10.5)
+                    |> mono
+                    |> weight(500)
+                    |> ink(() -> if (strLen(get((stFn()).filterQuery)) > 0) theme().accent else theme().inkSubtle),
+            ])
+                |> height(20.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(5.0)
+                |> bg(() -> if (strLen(get((stFn()).filterQuery)) > 0) theme().accentSoft else theme().canvas)
+                |> border(1.0, () -> if (strLen(get((stFn()).filterQuery)) > 0) withAlpha(theme().accent, 64) else theme().border),
+            spacer(),
+        ])
+            |> fillW
+            |> padTRBL(4.0, 10.0, 8.0, 10.0)
+            |> alignMid,
     ])
         |> fill
-        |> bg(T.canvas)
+        |> bg(T.surface)
 }

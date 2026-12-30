@@ -10,7 +10,7 @@ use std.str.intToStr
 use sys.env.hostOs
 use std.math.{cos, sin, pi}
 use carafe.geom.{CursorPointer, CursorColResize, SizeFit, SizeFixed, rect, clampFloat, maxFloat, roundInt}
-use carafe.color.transparent
+use carafe.color.{transparent, withAlpha}
 use carafe.paint.{drawLine}
 use carafe.async.openFilePathDialog
 use carafe.app.{windowChromeSignal, blurActiveInput}
@@ -93,54 +93,55 @@ use tamp.app_state.{
     appTabDragStart, appTabDragMove, appTabDragEnd, appTabDragCancel
 }
 
-/// Top tab bar (`52px` on macOS unified titlebar so traffic lights sit mathematically centered,
-/// `42px` on Linux/Windows/fullscreen; sleek floating pill tabs with crisp hairlines).
+/// Ultra-minimalist compact top tab bar (`40px` on macOS unified titlebar so traffic lights sit
+/// centered with zero wasted chrome, `36px` on Linux/Windows/fullscreen; borderless flat tabs
+/// with subtle active fill & crisp bottom accent indicator).
 def tabBarView(app: AppState): View / {Build, Env} = {
     let chromeSig = windowChromeSignal();
     let isMac = hostOs() == "macos";
-    let paletteHint = if (isMac) "⇧⌘P" else "Ctrl+Shift+P";
+    let paletteHint = if (isMac) "⌘P" else "Ctrl+P";
     let barH = () -> {
         let ch = get(chromeSig);
         if (ch.kind == ChromeMacOS && !ch.fullscreen) {
-            maxFloat(46.0, if (ch.insetTop > 1.0) ch.insetTop else 52.0)
+            maxFloat(40.0, if (ch.insetTop > 1.0) ch.insetTop else 40.0)
         } else if (isMac && !ch.fullscreen) {
-            52.0
+            40.0
         } else {
-            42.0
+            36.0
         }
     };
     let leftInset = () -> {
         let ch = get(chromeSig);
         if (ch.kind == ChromeMacOS && !ch.fullscreen) {
-            maxFloat(78.0, ch.insetLeft)
+            maxFloat(76.0, ch.insetLeft)
         } else if (isMac && !ch.fullscreen) {
-            82.0
+            78.0
         } else {
-            10.0
+            8.0
         }
     };
 
     row([
         emptyBox() |> width(leftInset) |> height(1.0),
 
-        // Quiet Sidebar toggle button
+        // Quiet borderless Sidebar toggle button
         row([
             icon(iconSidebar())
-                |> iconSize(14.0)
-                |> ink(() -> if (get(app.folderTree.sidebarOpen)) theme().ink else theme().inkMuted),
+                |> iconSize(13.0)
+                |> ink(() -> if (get(app.folderTree.sidebarOpen)) theme().ink else theme().inkSubtle),
         ])
-            |> width(28.0)
-            |> height(28.0)
+            |> width(24.0)
+            |> height(24.0)
             |> alignMid
             |> justifyMid
-            |> radius(7.0)
+            |> radius(5.0)
             |> bg(() -> if (get(app.folderTree.sidebarOpen)) theme().surfaceHover else transparent())
             |> hoverBg(T.surfaceHover)
             |> cursor(CursorPointer)
             |> testId("tamp-sidebar-toggle")
             |> onClick(() -> appToggleSidebar(app)),
 
-        // Horizontal lightweight pill tabs strip
+        // Horizontal lightweight borderless tabs strip (subtle active fill + 1.5px bottom accent bar)
         switchView(
             () -> {
                 let ids = cell Nil;
@@ -153,46 +154,60 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     let tabId = tab.id;
                     let isActive = () -> get(app.activeTabId) == tabId;
                     let isDraggingMe = () -> get(app.dragTabId) == tabId;
-                    let tabView = row([
+                    let tabInner = row([
                         if (tab.isSettingsTab) {
-                            icon(iconSettings()) |> iconSize(12.0) |> ink(() -> if (isActive()) theme().accent else theme().inkMuted)
+                            icon(iconSettings()) |> iconSize(11.5) |> ink(() -> if (isActive()) theme().accent else theme().inkSubtle)
                         } else {
                             when(() -> get(tab.dirty), () ->
                                 emptyBox()
-                                    |> width(5.5)
-                                    |> height(5.5)
-                                    |> radius(3.0)
+                                    |> width(5.0)
+                                    |> height(5.0)
+                                    |> radius(2.5)
                                     |> bg(T.accent)
                             )
                         },
                         text(() -> get(tab.title))
-                            |> size(12.5)
+                            |> size(12.0)
+                            |> mono
                             |> weight(500)
                             |> ink(() -> if (isActive()) theme().ink else theme().inkMuted)
                             |> noWrap
                             |> maxLines(1)
-                            |> maxWidth(180.0),
+                            |> maxWidth(176.0),
                         row([
-                            icon(iconClose()) |> iconSize(11.0) |> ink(T.inkSubtle),
+                            icon(iconClose()) |> iconSize(10.0) |> ink(T.inkSubtle),
                         ])
-                            |> width(18.0)
-                            |> height(18.0)
+                            |> width(16.0)
+                            |> height(16.0)
                             |> alignMid
                             |> justifyMid
-                            |> radius(4.5)
+                            |> radius(4.0)
                             |> hoverBg(T.surfaceActive)
                             |> cursor(CursorPointer)
                             |> testId(if (tab.isSettingsTab) "tamp-tab-close-settings" else "tamp-tab-close-" + intToStr(tabId))
                             |> onClick(() -> appCloseTab(app, tabId)),
                     ])
-                        |> height(28.0)
-                        |> padTRBL(0.0, 6.0, 0.0, 11.0)
-                        |> gap(6.0)
+                        |> padTRBL(0.0, 5.0, 0.0, 10.0)
+                        |> gap(5.0)
                         |> alignMid
-                        |> radius(7.0)
-                        |> bg(() -> if (isDraggingMe()) theme().surfaceActive else if (isActive()) theme().canvas else transparent())
-                        |> hoverBg(() -> if (isActive()) theme().canvas else theme().surfaceHover)
-                        |> border(1.0, () -> if (isDraggingMe()) theme().accent else if (isActive()) theme().border else transparent())
+                        |> growH(1.0);
+
+                    let tabView = col([
+                        tabInner,
+                        row([
+                            emptyBox()
+                                |> fillW
+                                |> height(1.5)
+                                |> radius(1.0)
+                                |> bg(() -> if (isActive()) theme().accent else transparent()),
+                        ]) |> fillW |> padXY(9.0, 0.0),
+                    ])
+                        |> height(26.0)
+                        |> alignStretch
+                        |> radius(6.0)
+                        |> bg(() -> if (isDraggingMe()) theme().surfaceActive else if (isActive()) theme().surfaceAlt else transparent())
+                        |> hoverBg(() -> if (isActive()) theme().surfaceAlt else theme().surfaceHover)
+                        |> border(1.0, () -> if (isDraggingMe()) theme().accent else transparent())
                         |> cursor(CursorPointer)
                         |> testId(if (tab.isSettingsTab) "tamp-tab-settings" else "tamp-tab-" + intToStr(tabId))
                         |> onDrag(
@@ -231,32 +246,32 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     });
                     views <- Cons(animTabView, @views)
                 };
-                row(listRev(@views)) |> gap(4.0) |> alignMid
+                row(listRev(@views)) |> gap(3.0) |> alignMid
             }
         ),
 
         // Subtle `+` new scratch tab & Open File button
         row([
-            icon(iconPlus()) |> iconSize(13.5) |> ink(T.inkMuted),
+            icon(iconPlus()) |> iconSize(12.5) |> ink(T.inkSubtle),
         ])
-            |> width(28.0)
-            |> height(28.0)
+            |> width(24.0)
+            |> height(24.0)
             |> alignMid
             |> justifyMid
-            |> radius(7.0)
+            |> radius(5.0)
             |> hoverBg(T.surfaceHover)
             |> cursor(CursorPointer)
             |> testId("tamp-new-tab-btn")
             |> onClick(() -> { let _ = appNewScratchTab(app); () }),
 
         row([
-            icon(iconFolderOpen()) |> iconSize(13.5) |> ink(T.inkMuted),
+            icon(iconFolderOpen()) |> iconSize(12.5) |> ink(T.inkSubtle),
         ])
-            |> width(28.0)
-            |> height(28.0)
+            |> width(24.0)
+            |> height(24.0)
             |> alignMid
             |> justifyMid
-            |> radius(7.0)
+            |> radius(5.0)
             |> hoverBg(T.surfaceHover)
             |> cursor(CursorPointer)
             |> testId("tamp-open-btn")
@@ -264,7 +279,7 @@ def tabBarView(app: AppState): View / {Build, Env} = {
 
         spacer(),
 
-        // Contextual Raw / Virtual Pretty toggle pill for JSON documents
+        // Contextual Raw / Virtual Pretty lightweight toggle pill for JSON documents
         switchView(
             () -> match appActiveTabReactive(app) {
                 Some(tab) -> if (get(tab.structuredFmt) == FmtJson || get(tab.lang) == "json") 1 else 0,
@@ -277,15 +292,16 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                 };
                 row([
                     text(() -> if (isPretty()) "Pretty" else "Raw")
-                        |> size(12.0)
+                        |> size(11.0)
+                        |> mono
                         |> weight(500)
-                        |> ink(() -> if (isPretty()) theme().accent else theme().inkMuted),
+                        |> ink(() -> if (isPretty()) theme().accent else theme().inkSubtle),
                 ])
-                    |> height(26.0)
-                    |> padXY(10.0, 0.0)
+                    |> height(22.0)
+                    |> padXY(8.0, 0.0)
                     |> alignMid
-                    |> radius(6.0)
-                    |> bg(() -> if (isPretty()) theme().accentSoft else theme().surfaceAlt)
+                    |> radius(5.0)
+                    |> bg(() -> if (isPretty()) theme().accentSoft else transparent())
                     |> hoverBg(T.surfaceHover)
                     |> cursor(CursorPointer)
                     |> testId("tamp-pretty-toggle")
@@ -295,7 +311,7 @@ def tabBarView(app: AppState): View / {Build, Env} = {
             }
         ),
 
-        // Contextual Segmented View Mode Switch: Source | Structured | Split
+        // Contextual Ultra-Compact Borderless Segmented View Mode Switch: Source | Structured | Split
         switchView(
             () -> match appActiveTabReactive(app) {
                 Some(tab) -> {
@@ -313,16 +329,17 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     };
                     row([
                         text(lbl)
-                            |> size(12.0)
+                            |> size(11.0)
+                            |> mono
                             |> weight(500)
-                            |> ink(() -> if (active()) theme().ink else theme().inkMuted),
+                            |> ink(() -> if (active()) theme().accent else theme().inkMuted),
                     ])
-                        |> height(22.0)
-                        |> padXY(9.0, 0.0)
+                        |> height(20.0)
+                        |> padXY(8.0, 0.0)
                         |> alignMid
-                        |> radius(5.0)
-                        |> bg(() -> if (active()) theme().canvas else transparent())
-                        |> hoverBg(() -> if (active()) theme().canvas else theme().surfaceHover)
+                        |> radius(4.5)
+                        |> bg(() -> if (active()) theme().accentSoft else transparent())
+                        |> hoverBg(() -> if (active()) theme().accentSoft else theme().surfaceHover)
                         |> cursor(CursorPointer)
                         |> testId(tid)
                         |> onClick(() -> appSetViewMode(app, m))
@@ -332,40 +349,39 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                     segBtn(ModeStructured, "Structured", "tamp-mode-structured"),
                     segBtn(ModeSplit, "Split", "tamp-mode-split"),
                 ])
-                    |> height(26.0)
+                    |> height(24.0)
                     |> padXY(2.0, 0.0)
-                    |> gap(2.0)
+                    |> gap(1.0)
                     |> alignMid
-                    |> radius(7.0)
-                    |> bg(T.surfaceSubtle)
+                    |> radius(6.0)
+                    |> bg(T.canvas)
                     |> border(1.0, T.lineSubtle)
             } else {
                 emptyBox()
             }
         ),
 
-        // Clean Command Palette shortcut pill (no duplicate `⌘` icon!)
+        // Ultra-minimal lightweight Command Palette trigger (`⌘P`)
         row([
-            text(paletteHint) |> size(11.5) |> mono |> weight(500) |> ink(T.inkMuted),
+            text(paletteHint) |> size(11.0) |> mono |> weight(500) |> ink(T.inkSubtle),
         ])
-            |> height(26.0)
-            |> padXY(9.0, 0.0)
+            |> height(22.0)
+            |> padXY(7.0, 0.0)
             |> alignMid
-            |> radius(6.0)
-            |> bg(T.surfaceSubtle)
+            |> radius(5.0)
+            |> bg(transparent())
             |> hoverBg(T.surfaceHover)
-            |> border(1.0, T.lineSubtle)
             |> cursor(CursorPointer)
             |> testId("tamp-palette-btn")
             |> onClick(() -> {
                 set(app.paletteOpen, true);
                 app.editorActive <- false
             }),
-        emptyBox() |> width(12.0) |> height(1.0),
+        emptyBox() |> width(8.0) |> height(1.0),
     ])
         |> fillW
         |> height(barH)
-        |> gap(6.0)
+        |> gap(5.0)
         |> alignMid
         |> bg(T.surface)
         |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
@@ -621,42 +637,43 @@ def findBarView(app: AppState): View / {Build, Env} = {
         row([
             textField(app.findQuery, "Find...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.5)
+                |> fieldHeight(24.0)
+                |> fieldFontSize(12.0)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> appFindNext(app, 1))
                 |> fieldFocus(app.findFocus)
                 |> intoView
-                |> width(220.0),
+                |> width(210.0),
             text(() -> {
                 let cnt = get(app.findMatchCount);
                 let idx = get(app.findActiveIdx);
                 if (cnt == 0) "0 / 0" else intToStr(idx + 1) + " / " + intToStr(cnt)
             })
-                |> size(12.0)
+                |> size(11.5)
+                |> mono
                 |> tabularNums
                 |> ink(T.inkMuted)
-                |> minWidth(48.0),
+                |> minWidth(46.0),
             iconButton(iconChevronUp(), () -> appFindNext(app, -1))
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
             iconButton(iconChevronDown(), () -> appFindNext(app, 1))
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
             row([
                 text("Aa")
-                    |> size(12.0)
+                    |> size(11.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.findCaseSensitive)) theme().accent else theme().inkMuted),
             ])
-                |> height(26.0)
-                |> padXY(7.0, 0.0)
+                |> height(22.0)
+                |> padXY(6.0, 0.0)
                 |> alignMid
-                |> radius(5.0)
+                |> radius(4.5)
                 |> bg(() -> if (get(app.findCaseSensitive)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -664,29 +681,29 @@ def findBarView(app: AppState): View / {Build, Env} = {
                     set(app.findCaseSensitive, !peek(app.findCaseSensitive));
                     appRunFind(app)
                 }),
-            emptyBox() |> width(6.0) |> height(1.0),
+            emptyBox() |> width(4.0) |> height(1.0),
             textField(app.replaceQuery, "Replace...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.5)
+                |> fieldHeight(24.0)
+                |> fieldFontSize(12.0)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appReplaceCurrent(app); () })
                 |> intoView
-                |> width(190.0),
+                |> width(180.0),
             button("Replace", () -> { let _ = appReplaceCurrent(app); () })
-                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
+                |> subtle |> sm |> btnMetrics(23.0, 9.0, 11.5) |> intoView,
             button("All", () -> { let _ = appReplaceAll(app); () })
-                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
+                |> subtle |> sm |> btnMetrics(23.0, 9.0, 11.5) |> intoView,
             spacer(),
             iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
         ])
             |> fillW
-            |> height(40.0)
-            |> padXY(14.0, 0.0)
+            |> height(34.0)
+            |> padXY(12.0, 0.0)
             |> gap(6.0)
             |> alignMid
             |> bg(T.surface)
@@ -694,32 +711,48 @@ def findBarView(app: AppState): View / {Build, Env} = {
     )
 }
 
-/// Contextual Inline Filter Lens Bar (appears on `Cmd/Ctrl+Shift+F`).
+/// Contextual Inline Live Filter Lens Bar (appears on `Cmd/Ctrl+Shift+F`):
+/// Compact `LIVE LENS` rose capsule + recessed filter expression + match stats + in-place indicator.
 def filterLensBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.lensBarOpen), () ->
         row([
-            icon(iconFilter()) |> iconSize(13.5) |> ink(T.accent),
-            textField(app.lensQueryInput, "Filter lines (Lens)...")
+            // Compact `LIVE LENS` rose capsule
+            row([
+                text("LIVE LENS")
+                    |> size(10.5)
+                    |> mono
+                    |> weight(700)
+                    |> ink(T.danger),
+            ])
+                |> height(20.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(4.5)
+                |> bg(() -> withAlpha(theme().danger, if (theme().isDark) 34 else 22)),
+
+            // Recessed filter expression field
+            textField(app.lensQueryInput, "Filter lines (e.g. level=ERROR)...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.5)
+                |> fieldHeight(24.0)
+                |> fieldFontSize(12.0)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appApplyFilterLens(app); () })
                 |> fieldFocus(app.lensFocus)
                 |> intoView
-                |> width(220.0),
+                |> width(200.0),
+
             row([
                 text(".*")
-                    |> size(12.0)
+                    |> size(11.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.lensRegexFlag)) theme().accent else theme().inkMuted),
             ])
-                |> height(26.0)
-                |> padXY(7.0, 0.0)
+                |> height(22.0)
+                |> padXY(6.0, 0.0)
                 |> alignMid
-                |> radius(5.0)
+                |> radius(4.5)
                 |> bg(() -> if (get(app.lensRegexFlag)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -730,15 +763,15 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
                 }),
             row([
                 text("Aa")
-                    |> size(12.0)
+                    |> size(11.0)
                     |> mono
                     |> weight(600)
                     |> ink(() -> if (get(app.lensCaseFlag)) theme().accent else theme().inkMuted),
             ])
-                |> height(26.0)
-                |> padXY(7.0, 0.0)
+                |> height(22.0)
+                |> padXY(6.0, 0.0)
                 |> alignMid
-                |> radius(5.0)
+                |> radius(4.5)
                 |> bg(() -> if (get(app.lensCaseFlag)) theme().accentSoft else transparent())
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
@@ -747,42 +780,78 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
                     set(app.lensCaseFlag, !peek(app.lensCaseFlag));
                     if (strLen(peek(app.lensQueryInput)) > 0) { let _ = appApplyFilterLens(app); () }
                 }),
-            button("Filter", () -> { let _ = appApplyFilterLens(app); () })
-                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
+            row([
+                text("Filter") |> size(11.0) |> mono |> weight(500) |> ink(T.inkMuted),
+            ])
+                |> height(22.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(4.5)
+                |> bg(T.canvas)
+                |> hoverBg(T.surfaceHover)
+                |> border(1.0, T.lineSubtle)
+                |> cursor(CursorPointer)
+                |> onClick(() -> { let _ = appApplyFilterLens(app); () }),
             text(() -> match appActiveTabReactive(app) {
                 Some(tab) -> if (get(tab.lens.enabled)) {
                     intToStr(get(tab.lens.matchedCount)) + " / " + intToStr(get(tab.lineCount)) + " lines"
                 } else "",
                 None -> "",
             })
-                |> size(12.0)
+                |> size(11.5)
+                |> mono
                 |> tabularNums
                 |> ink(T.inkMuted)
                 |> testId("tamp-lens-count"),
-            emptyBox() |> width(6.0) |> height(1.0),
+
+            emptyBox() |> width(4.0) |> height(1.0),
             textField(app.lensReplaceInput, "Replace in lens...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.5)
+                |> fieldHeight(24.0)
+                |> fieldFontSize(12.0)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> { let _ = appLensReplaceAll(app); () })
                 |> intoView
-                |> width(160.0),
-            button("Replace", () -> { let _ = appLensReplaceAll(app); () })
-                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
-            button("Select All", () -> { let _ = appLensSelectAllMatches(app); () })
-                |> subtle |> sm |> btnMetrics(27.0, 10.0, 12.0) |> intoView,
+                |> width(148.0),
+            row([
+                text("Replace") |> size(11.0) |> mono |> weight(500) |> ink(T.inkMuted),
+            ])
+                |> height(22.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(4.5)
+                |> bg(T.canvas)
+                |> hoverBg(T.surfaceHover)
+                |> border(1.0, T.lineSubtle)
+                |> cursor(CursorPointer)
+                |> onClick(() -> { let _ = appLensReplaceAll(app); () }),
+            row([
+                text("Select All") |> size(11.0) |> mono |> weight(500) |> ink(T.inkMuted),
+            ])
+                |> height(22.0)
+                |> padXY(8.0, 0.0)
+                |> alignMid
+                |> radius(4.5)
+                |> bg(T.canvas)
+                |> hoverBg(T.surfaceHover)
+                |> border(1.0, T.lineSubtle)
+                |> cursor(CursorPointer)
+                |> onClick(() -> { let _ = appLensSelectAllMatches(app); () }),
             spacer(),
+            row([
+                emptyBox() |> width(6.0) |> height(6.0) |> radius(3.0) |> bg(T.success),
+                text("Editable In-Place") |> size(11.0) |> mono |> ink(T.inkSubtle),
+            ]) |> gap(5.0) |> alignMid,
             iconButton(iconClose(), () -> appExitFilterLens(app))
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView
                 |> testId("tamp-lens-close"),
         ])
             |> fillW
-            |> height(40.0)
-            |> padXY(14.0, 0.0)
+            |> height(32.0)
+            |> padXY(12.0, 0.0)
             |> gap(6.0)
             |> alignMid
             |> bg(T.surface)
@@ -794,28 +863,28 @@ def filterLensBarView(app: AppState): View / {Build, Env} = {
 def gotoBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.gotoOpen), () ->
         row([
-            text("Go to line") |> size(12.5) |> ink(T.inkMuted),
+            text("Go to line") |> size(12.0) |> ink(T.inkMuted),
             textField(app.gotoQuery, "Line number...")
                 |> fieldStyle(FieldSubtle)
-                |> fieldHeight(28.0)
-                |> fieldFontSize(12.5)
+                |> fieldHeight(24.0)
+                |> fieldFontSize(12.0)
                 |> fieldMono
                 |> fieldSubmitOnEnter
                 |> fieldOnSubmit(_ -> appSubmitGoto(app))
                 |> fieldFocus(app.gotoFocus)
                 |> intoView
-                |> width(150.0),
+                |> width(144.0),
             button("Go", () -> appSubmitGoto(app))
-                |> subtle |> sm |> btnMetrics(27.0, 12.0, 12.0) |> intoView,
+                |> subtle |> sm |> btnMetrics(23.0, 10.0, 11.5) |> intoView,
             spacer(),
             iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
-                |> iconBtnDim(26.0)
-                |> iconBtnIconSize(13.0)
+                |> iconBtnDim(22.0)
+                |> iconBtnIconSize(12.0)
                 |> intoView,
         ])
             |> fillW
-            |> height(40.0)
-            |> padXY(14.0, 0.0)
+            |> height(34.0)
+            |> padXY(12.0, 0.0)
             |> gap(8.0)
             |> alignMid
             |> bg(T.surface)
@@ -854,29 +923,73 @@ def vimCmdLineView(app: AppState): View / {Build, Env} = {
     )
 }
 
-/// Native desktop-proportioned bottom status bar (`28px` tall, `12px` type, `14px` icons,
-/// generous `16px` horizontal padding clear of macOS window corner curves).
+/// Ultra-compact precision `24px` bottom status bar (colored mode capsule on left,
+/// muted mono path in center, tight tabular metrics & utility icons on right).
 def statusBarView(app: AppState): View / {Build, Env} = {
+    let modePillLabel = () -> {
+        if (get(app.vim.enabled)) {
+            vimModeBadge(get(app.vim.mode))
+        } else if (get(app.cursorCount) > 1) {
+            "MULTI"
+        } else match get(app.diffSession) {
+            Some(_) -> "DIFF",
+            None -> match appActiveTabReactive(app) {
+                Some(tab) if (get(tab.lens.enabled)) -> "LENS",
+                _ -> "NORMAL",
+            },
+        }
+    };
+    let modePillInk = () -> {
+        let th = theme();
+        if (get(app.vim.enabled)) {
+            match get(app.vim.mode) {
+                VimInsert -> th.success,
+                _ -> th.accent,
+            }
+        } else if (get(app.cursorCount) > 1) {
+            th.accent
+        } else match get(app.diffSession) {
+            Some(_) -> th.accent,
+            None -> match appActiveTabReactive(app) {
+                Some(tab) if (get(tab.lens.enabled)) -> th.danger,
+                _ -> th.accent,
+            },
+        }
+    };
+    let modePillBg = () -> {
+        let th = theme();
+        let softA = if (th.isDark) 32 else 22;
+        if (get(app.vim.enabled)) {
+            match get(app.vim.mode) {
+                VimInsert -> withAlpha(th.success, softA),
+                _ -> th.accentSoft,
+            }
+        } else if (get(app.cursorCount) > 1) {
+            th.accentSoft
+        } else match get(app.diffSession) {
+            Some(_) -> th.accentSoft,
+            None -> match appActiveTabReactive(app) {
+                Some(tab) if (get(tab.lens.enabled)) -> withAlpha(th.danger, softA),
+                _ -> withAlpha(th.accent, if (th.isDark) 24 else 18),
+            },
+        }
+    };
+
     row([
-        // Leftmost: unmistakable one-click Vim Mode toggle pill (`Vim Off` <-> `NORMAL` / `INSERT` / `VISUAL`)
+        // Leftmost compact colored mode capsule (click toggles Vim Mode)
         row([
             row([
-                text(() -> if (get(app.vim.enabled)) vimModeBadge(get(app.vim.mode)) else "Vim Off")
-                    |> size(11.5)
+                text(modePillLabel)
+                    |> size(10.0)
                     |> mono
-                    |> weight(if (get(app.vim.enabled)) 600 else 500)
-                    |> ink(() -> if (!get(app.vim.enabled)) theme().inkMuted else match get(app.vim.mode) {
-                        VimInsert -> theme().success,
-                        VimVisualChar -> theme().accent,
-                        VimVisualLine -> theme().accent,
-                        _ -> theme().ink,
-                    }),
+                    |> weight(700)
+                    |> ink(modePillInk),
             ])
-                |> height(20.0)
-                |> padXY(8.0, 0.0)
+                |> height(16.0)
+                |> padXY(6.0, 0.0)
                 |> alignMid
-                |> radius(5.0)
-                |> bg(() -> if (get(app.vim.enabled)) theme().surfaceHover else transparent())
+                |> radius(4.0)
+                |> bg(modePillBg)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-vim-toggle")
@@ -884,28 +997,32 @@ def statusBarView(app: AppState): View / {Build, Env} = {
 
             when(() -> get(app.vim.enabled) && strLen(get(app.vim.statusPending)) > 0, () ->
                 text(() -> get(app.vim.statusPending))
-                    |> size(12.0)
+                    |> size(11.0)
                     |> mono
                     |> ink(T.accent)
             ),
-        ]) |> gap(6.0) |> alignMid,
+        ]) |> gap(5.0) |> alignMid,
 
-        // Active file path or scratch indicator
-        text(() -> match appActiveTabReactive(app) {
-            Some(tab) -> {
-                let p = get(tab.filePath);
-                let base = if (strLen(p) > 0) p else get(tab.title);
-                if (get(tab.dirty)) base + "  •" else base
+        // Subtle file path or Diff pair indicator
+        text(() -> match get(app.diffSession) {
+            Some(ds) -> get(ds.leftTitle) + " <-> " + get(ds.rightTitle),
+            None -> match appActiveTabReactive(app) {
+                Some(tab) -> {
+                    let p = get(tab.filePath);
+                    let base = if (strLen(p) > 0) p else get(tab.title);
+                    if (get(tab.dirty)) base + " •" else base
+                },
+                None -> "Tamp",
             },
-            None -> "Tamp",
         })
-            |> size(12.0)
-            |> ink(T.inkMuted)
+            |> size(11.0)
+            |> mono
+            |> ink(T.inkSubtle)
             |> noWrap
             |> maxLines(1)
             |> growW(1.0),
 
-        // Right cluster: contextual badges, cursor position, size, language, Map, Theme, Settings
+        // Right cluster: contextual pills, Ln/Col, Size, Lang, Map, Theme, Settings
         row([
             when(() -> match appActiveTabReactive(app) { Some(t) -> get(t.tail.enabled), None -> false }, () ->
                 row([
@@ -913,7 +1030,7 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                         Some(t) -> if (get(t.tail.followTail)) "TAIL · Live" else "TAIL · Paused",
                         None -> "TAIL",
                     })
-                        |> size(11.5)
+                        |> size(10.0)
                         |> mono
                         |> weight(600)
                         |> ink(() -> match appActiveTabReactive(app) {
@@ -921,11 +1038,11 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                             None -> theme().inkMuted,
                         }),
                 ])
-                    |> height(20.0)
-                    |> padXY(7.0, 0.0)
+                    |> height(16.0)
+                    |> padXY(6.0, 0.0)
                     |> alignMid
-                    |> radius(5.0)
-                    |> bg(T.surfaceHover)
+                    |> radius(4.0)
+                    |> bg(() -> withAlpha(theme().success, if (theme().isDark) 28 else 20))
                     |> cursor(CursorPointer)
                     |> testId("tamp-tail-badge")
                     |> onClick(() -> appToggleTailFollow(app))
@@ -934,48 +1051,99 @@ def statusBarView(app: AppState): View / {Build, Env} = {
             when(() -> match appActiveTabReactive(app) { Some(t) -> get(t.lens.enabled), None -> false }, () ->
                 row([
                     text(() -> match appActiveTabReactive(app) {
-                        Some(t) -> "LENS " + intToStr(get(t.lens.matchedCount)),
+                        Some(t) -> intToStr(get(t.lens.matchedCount)) + " matches",
                         None -> "LENS",
                     })
-                        |> size(11.5)
+                        |> size(10.0)
                         |> mono
                         |> weight(600)
                         |> ink(T.accent),
                 ])
-                    |> height(20.0)
-                    |> padXY(7.0, 0.0)
+                    |> height(16.0)
+                    |> padXY(6.0, 0.0)
                     |> alignMid
-                    |> radius(5.0)
+                    |> radius(4.0)
                     |> bg(T.accentSoft)
                     |> cursor(CursorPointer)
                     |> testId("tamp-lens-badge")
                     |> onClick(() -> appExitFilterLens(app))
             ),
 
+            when(() -> match get(app.diffSession) { Some(_) -> true, None -> false }, () ->
+                row([
+                    text(() -> match get(app.diffSession) {
+                        Some(ds) -> {
+                            let hc = get(ds.hunkCount);
+                            intToStr(hc) + (if (hc == 1) " hunk" else " hunks") + " · " + intToStr(get(ds.lastDiffMs)) + " ms"
+                        },
+                        None -> "",
+                    })
+                        |> size(10.0)
+                        |> mono
+                        |> weight(600)
+                        |> ink(T.accent),
+                ])
+                    |> height(16.0)
+                    |> padXY(6.0, 0.0)
+                    |> alignMid
+                    |> radius(4.0)
+                    |> bg(T.accentSoft)
+            ),
+
+            when(() -> match get(app.diffSession) {
+                Some(_) -> false,
+                None -> match appActiveTabReactive(app) { Some(t) -> get(t.vpPretty.enabled), None -> false },
+            }, () ->
+                row([
+                    text("Virtual Pretty-Print")
+                        |> size(10.0)
+                        |> mono
+                        |> weight(600)
+                        |> ink(T.accent),
+                ])
+                    |> height(16.0)
+                    |> padXY(6.0, 0.0)
+                    |> alignMid
+                    |> radius(4.0)
+                    |> bg(T.accentSoft)
+            ),
+
             when(() -> get(app.cursorCount) > 1, () ->
-                text(() -> intToStr(get(app.cursorCount)) + " cursors")
-                    |> size(12.0)
-                    |> tabularNums
-                    |> weight(500)
-                    |> ink(T.accent)
+                row([
+                    text(() -> intToStr(get(app.cursorCount)) + " cursors")
+                        |> size(10.0)
+                        |> mono
+                        |> tabularNums
+                        |> weight(600)
+                        |> ink(T.accent),
+                ])
+                    |> height(16.0)
+                    |> padXY(6.0, 0.0)
+                    |> alignMid
+                    |> radius(4.0)
+                    |> bg(T.accentSoft)
                     |> testId("tamp-multicursor-badge")
             ),
 
-            when(() -> match appActiveTabReactive(app) { Some(t) -> !t.isSettingsTab, None -> true }, () ->
+            when(() -> match get(app.diffSession) {
+                Some(_) -> false,
+                None -> match appActiveTabReactive(app) { Some(t) -> !t.isSettingsTab, None -> true },
+            }, () ->
                 row([
                     row([
                         text(() -> match appActiveTabReactive(app) {
                             Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
                             None -> "Ln 1, Col 1",
                         })
-                            |> size(12.0)
+                            |> size(11.0)
+                            |> mono
                             |> tabularNums
                             |> ink(T.inkMuted),
                     ])
-                        |> height(22.0)
-                        |> padXY(6.0, 0.0)
+                        |> height(18.0)
+                        |> padXY(5.0, 0.0)
                         |> alignMid
-                        |> radius(5.0)
+                        |> radius(4.0)
                         |> hoverBg(T.surfaceHover)
                         |> cursor(CursorPointer)
                         |> onClick(() -> appOpenGoto(app)),
@@ -984,7 +1152,8 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                         Some(tab) -> formatByteSize(get(tab.byteSize)),
                         None -> "0 B",
                     })
-                        |> size(12.0)
+                        |> size(11.0)
+                        |> mono
                         |> tabularNums
                         |> ink(T.inkSubtle),
 
@@ -993,32 +1162,49 @@ def statusBarView(app: AppState): View / {Build, Env} = {
                             Some(tab) -> languageDisplayName(get(tab.lang)),
                             None -> "Plain Text",
                         })
-                            |> size(12.0)
+                            |> size(11.0)
+                            |> mono
                             |> ink(T.inkMuted),
                     ])
-                        |> height(22.0)
-                        |> padXY(6.0, 0.0)
+                        |> height(18.0)
+                        |> padXY(5.0, 0.0)
                         |> alignMid
-                        |> radius(5.0)
+                        |> radius(4.0)
                         |> hoverBg(T.surfaceHover)
                         |> cursor(CursorPointer)
                         |> onClick(() -> {
                             set(app.paletteOpen, true);
                             app.editorActive <- false
                         }),
-                ]) |> gap(10.0) |> alignMid
+                ]) |> gap(6.0) |> alignMid
             ),
 
             row([
-                text("Map")
-                    |> size(12.0)
+                text("VIM")
+                    |> size(10.5)
+                    |> mono
                     |> weight(500)
-                    |> ink(() -> if (get(app.showMinimap)) theme().ink else theme().inkSubtle),
+                    |> ink(() -> if (get(app.vim.enabled)) theme().accent else theme().inkSubtle),
             ])
-                |> height(22.0)
-                |> padXY(7.0, 0.0)
+                |> height(18.0)
+                |> padXY(5.0, 0.0)
                 |> alignMid
-                |> radius(5.0)
+                |> radius(4.0)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> onClick(() -> appToggleVimMode(app)),
+
+            row([
+                text("Map")
+                    |> size(10.5)
+                    |> mono
+                    |> weight(500)
+                    |> ink(() -> if (get(app.showMinimap)) theme().inkMuted else theme().inkSubtle),
+            ])
+                |> height(18.0)
+                |> padXY(5.0, 0.0)
+                |> alignMid
+                |> radius(4.0)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-minimap-toggle")
@@ -1027,38 +1213,38 @@ def statusBarView(app: AppState): View / {Build, Env} = {
             row([
                 switchView(
                     () -> if (theme().isDark) 1 else 0,
-                    d -> if (d == 1) icon(iconSun()) |> iconSize(14.0) |> ink(T.inkMuted)
-                         else icon(iconMoon()) |> iconSize(14.0) |> ink(T.inkMuted)
+                    d -> if (d == 1) icon(iconSun()) |> iconSize(12.0) |> ink(T.inkSubtle)
+                         else icon(iconMoon()) |> iconSize(12.0) |> ink(T.inkSubtle)
                 ),
             ])
-                |> width(24.0)
-                |> height(22.0)
+                |> width(20.0)
+                |> height(18.0)
                 |> alignMid
                 |> justifyMid
-                |> radius(5.0)
+                |> radius(4.0)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-theme-toggle")
                 |> onClick(() -> appToggleTheme(app)),
 
             row([
-                icon(iconSettings()) |> iconSize(14.0) |> ink(T.inkMuted),
+                icon(iconSettings()) |> iconSize(12.0) |> ink(T.inkSubtle),
             ])
-                |> width(24.0)
-                |> height(22.0)
+                |> width(20.0)
+                |> height(18.0)
                 |> alignMid
                 |> justifyMid
-                |> radius(5.0)
+                |> radius(4.0)
                 |> hoverBg(T.surfaceHover)
                 |> cursor(CursorPointer)
                 |> testId("tamp-settings-btn")
                 |> onClick(() -> appOpenSettings(app)),
-        ]) |> gap(6.0) |> alignMid,
+        ]) |> gap(5.0) |> alignMid,
     ])
         |> fillW
-        |> height(28.0)
-        |> padXY(16.0, 0.0)
-        |> gap(10.0)
+        |> height(24.0)
+        |> padXY(12.0, 0.0)
+        |> gap(8.0)
         |> alignMid
         |> bg(T.surface)
         |> borderTRBL(1.0, 0.0, 0.0, 0.0, T.lineSubtle)
@@ -1406,8 +1592,8 @@ def settingsTabView(app: AppState): View / {Build, Env} = {
                     |> gap(10.0)
                     |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
 
-                // Font Size (12..22pt)
-                settingsRow("Font Size", "Editor monospace size (12–22 pt)", row([
+                // Font Size (11..22pt)
+                settingsRow("Font Size", "Editor monospace size (11–22 pt)", row([
                     row([icon(iconMinus()) |> iconSize(12.0) |> ink(T.inkMuted)])
                         |> width(26.0) |> height(26.0) |> alignMid |> justifyMid |> radius(5.0)
                         |> bg(T.surfaceSubtle) |> hoverBg(T.surfaceHover) |> border(1.0, T.lineSubtle)
@@ -1425,9 +1611,9 @@ def settingsTabView(app: AppState): View / {Build, Env} = {
                 // Line Height
                 settingsRow("Line Height", "Vertical spacing multiplier", row([
                     segOption("1.4×", () -> get(s.lineHeightPct) == 140, () -> appSetLineHeightPct(app, 140)),
-                    segOption("1.6×", () -> get(s.lineHeightPct) == 160, () -> appSetLineHeightPct(app, 160)),
-                    segOption("1.75×", () -> get(s.lineHeightPct) == 175, () -> appSetLineHeightPct(app, 175)),
-                    segOption("1.9×", () -> get(s.lineHeightPct) == 190, () -> appSetLineHeightPct(app, 190)),
+                    segOption("1.55×", () -> get(s.lineHeightPct) == 155, () -> appSetLineHeightPct(app, 155)),
+                    segOption("1.7×", () -> get(s.lineHeightPct) == 170, () -> appSetLineHeightPct(app, 170)),
+                    segOption("1.85×", () -> get(s.lineHeightPct) == 185, () -> appSetLineHeightPct(app, 185)),
                 ]) |> padXY(2.0, 2.0) |> gap(2.0) |> alignMid |> radius(7.0) |> bg(T.surfaceSubtle) |> border(1.0, T.lineSubtle)),
 
                 // Live Typography & Color Scheme Preview

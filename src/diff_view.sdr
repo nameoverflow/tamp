@@ -14,10 +14,10 @@ use carafe.color.{Color, hex, rgba, withAlpha}
 use carafe.text.{fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawLine, drawTextRunEx, drawQuad}
 use carafe.reactive.Env
-use carafe.dsl.{Build, col, row, text, spacer, canvas}
+use carafe.dsl.{Build, col, row, text, spacer, emptyBox, canvas}
 use carafe.tree.{nodeEnsureOwner, markNodePaintDirty, setNodeCursor, TreeNode}
 use carafe.view.{
-    View, withNode, fill, fillW, growH, height, padXY, gap, alignMid, bg, hoverBg,
+    View, withNode, fill, fillW, fillH, growW, growH, width, height, padXY, gap, alignMid, bg, hoverBg,
     borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
     cursor, onClick, onDrag, onDragEnd, onPointerMove, onWheel, testId
 }
@@ -28,7 +28,7 @@ use carafe_ui.icon.{icon, iconSize, iconChevronUp, iconChevronDown, iconClose, i
 use carafe_ui.ui.{IntoView, intoView, iconButton, iconBtnDim, iconBtnIconSize}
 use tamp.buffer_kernel.{
     clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, utf8AlignFloor,
-    editorRowTopY, editorScreenYToRow
+    editorRowTopY, editorScreenYToRow, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY
 }
 use tamp.buffer.{
     TextBuffer, Selection, bufLen, bufLineCount, bufLineRange, bufSlice, sliceViewportWindow,
@@ -41,13 +41,30 @@ use tamp.diff_engine.{
     diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId, diffSyncAfterEdit
 }
 
-def diffLineHeightInt(): Int = 22
-def diffLineHeight(): Float = 22.0
-def diffFontSize(): Float = 13.5
-def diffGutterFontSize(): Float = 12.0
+def diffLineHeightInt(): Int = 20
+def diffLineHeight(): Float = 20.0
+def diffFontSize(): Float = 13.0
+def diffGutterFontSize(): Float = 11.5
 def diffTopPadInt(): Int = 8
 def diffTopPad(): Float = 8.0
-def diffCodeLeftPad(): Float = 12.0
+def diffCodeLeftPad(): Float = 20.0
+def diffMinimapW(boundsW: Float): Float = if (boundsW >= 540.0) 56.0 else 0.0
+
+def diffFormatByteSize(bytes: Int): String = {
+    if (bytes < 1024) intToStr(bytes) + " B"
+    else if (bytes < 1048576) {
+        let kb10 = (bytes * 10) / 1024;
+        intToStr(kb10 / 10) + "." + intToStr(kb10 % 10) + " KB"
+    } else if (bytes < 1073741824) {
+        let mb10 = (bytes * 10) / 1048576;
+        intToStr(mb10 / 10) + "." + intToStr(mb10 % 10) + " MB"
+    } else {
+        let gb100 = (bytes * 100) / 1073741824;
+        let rem = gb100 % 100;
+        let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+        intToStr(gb100 / 100) + "." + frac + " GB"
+    }
+}
 
 def diffCenteredTextY(rowY: Float, lh: Float, fontSz: Float): Float =
     rowY + (lh - (fontSz * 1.44 + 2.0)) * 0.5
@@ -110,87 +127,161 @@ pub def diffScrollToRow(s: DiffSession, targetRow: Int, viewportH: Float): Void 
     set(s.paintTick, peek(s.paintTick) + 1)
 }
 
-/// Minimalist flat Diff Toolbar (`34px` tall, 1px bottom hairline):
-/// Shows file names, `+added / -removed / N hunks`, Prev/Next hunk buttons, Collapse toggle, and Exit.
+/// Minimalist flat Diff Header:
+/// Top `26px` control bar (hunk stats, Prev/Next, Collapse, Close) +
+/// `24px` split dual-pane file headers (`filename (size)` + red `-M` / green `+N` aligned with panes).
 pub def diffToolbarView(
     s: DiffSession,
     onStepHunk: (Int) -> Void,
     onToggleCollapse: () -> Void,
     onClose: () -> Void
 ): View / {Build, Env} = {
-    row([
-        icon(iconColumns()) |> iconSize(13.0) |> ink(T.inkMuted),
-        text(() -> get(s.leftTitle) + "  ↔  " + get(s.rightTitle))
-            |> size(12.0)
-            |> weight(500)
-            |> ink(T.ink)
-            |> noWrap
-            |> maxLines(1),
-        text(() -> "+" + intToStr(get(s.addedLines)))
-            |> size(11.5)
-            |> tabularNums
-            |> weight(500)
-            |> ink(T.success),
-        text(() -> "-" + intToStr(get(s.removedLines)))
-            |> size(11.5)
-            |> tabularNums
-            |> weight(500)
-            |> ink(T.danger),
-        text(() -> {
-            let hc = get(s.hunkCount);
-            let idx = get(s.activeHunkIdx);
-            if (hc == 0) "Identical"
-            else intToStr(idx + 1) + " / " + intToStr(hc) + (if (hc == 1) " hunk" else " hunks")
-        })
-            |> size(11.5)
-            |> tabularNums
-            |> ink(T.inkMuted)
-            |> testId("tamp-diff-stats"),
-        text(() -> intToStr(get(s.lastDiffMs)) + " ms")
-            |> size(11.0)
-            |> tabularNums
-            |> ink(T.inkSubtle),
-
-        spacer(),
-
-        iconButton(iconChevronUp(), () -> onStepHunk(-1))
-            |> iconBtnDim(24.0)
-            |> iconBtnIconSize(12.0)
-            |> intoView
-            |> testId("tamp-diff-prev"),
-        iconButton(iconChevronDown(), () -> onStepHunk(1))
-            |> iconBtnDim(24.0)
-            |> iconBtnIconSize(12.0)
-            |> intoView
-            |> testId("tamp-diff-next"),
-
+    col([
+        // Compact 26px diff control bar
         row([
-            text(() -> if (get(s.collapseContext)) "Collapsed" else "Collapse Unchanged")
-                |> size(11.5)
-                |> weight(500)
-                |> ink(() -> if (get(s.collapseContext)) theme().accent else theme().inkMuted),
-        ])
-            |> padXY(8.0, 4.0)
-            |> radius(5.0)
-            |> bg(() -> if (get(s.collapseContext)) theme().accentSoft else theme().surfaceAlt)
-            |> hoverBg(T.surfaceHover)
-            |> cursor(CursorPointer)
-            |> testId("tamp-diff-collapse")
-            |> onClick(onToggleCollapse),
+            row([
+                text("DIFF")
+                    |> size(10.0)
+                    |> mono
+                    |> weight(700)
+                    |> ink(T.accent),
+            ])
+                |> height(16.0)
+                |> padXY(6.0, 0.0)
+                |> alignMid
+                |> radius(4.0)
+                |> bg(T.accentSoft),
+            text(() -> {
+                let hc = get(s.hunkCount);
+                let idx = get(s.activeHunkIdx);
+                if (hc == 0) "Identical"
+                else intToStr(idx + 1) + " / " + intToStr(hc) + (if (hc == 1) " hunk" else " hunks")
+            })
+                |> size(11.0)
+                |> mono
+                |> tabularNums
+                |> ink(T.inkMuted)
+                |> testId("tamp-diff-stats"),
+            text(() -> "·  " + intToStr(get(s.lastDiffMs)) + " ms")
+                |> size(11.0)
+                |> mono
+                |> tabularNums
+                |> ink(T.inkSubtle),
 
-        iconButton(iconClose(), onClose)
-            |> iconBtnDim(24.0)
-            |> iconBtnIconSize(12.0)
-            |> intoView
-            |> testId("tamp-diff-close"),
-    ])
-        |> fillW
-        |> height(34.0)
-        |> padXY(12.0, 0.0)
-        |> gap(10.0)
-        |> alignMid
-        |> bg(T.surface)
-        |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+            spacer(),
+
+            iconButton(iconChevronUp(), () -> onStepHunk(-1))
+                |> iconBtnDim(20.0)
+                |> iconBtnIconSize(11.5)
+                |> intoView
+                |> testId("tamp-diff-prev"),
+            iconButton(iconChevronDown(), () -> onStepHunk(1))
+                |> iconBtnDim(20.0)
+                |> iconBtnIconSize(11.5)
+                |> intoView
+                |> testId("tamp-diff-next"),
+
+            row([
+                text(() -> if (get(s.collapseContext)) "Collapsed" else "Collapse Unchanged")
+                    |> size(11.0)
+                    |> mono
+                    |> weight(500)
+                    |> ink(() -> if (get(s.collapseContext)) theme().accent else theme().inkMuted),
+            ])
+                |> height(20.0)
+                |> padXY(7.0, 0.0)
+                |> alignMid
+                |> radius(4.5)
+                |> bg(() -> if (get(s.collapseContext)) theme().accentSoft else carafe.color.transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-diff-collapse")
+                |> onClick(onToggleCollapse),
+
+            iconButton(iconClose(), onClose)
+                |> iconBtnDim(20.0)
+                |> iconBtnIconSize(11.5)
+                |> intoView
+                |> testId("tamp-diff-close"),
+        ])
+            |> fillW
+            |> height(26.0)
+            |> padXY(12.0, 0.0)
+            |> gap(8.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+
+        // 24px dual-pane file headers (`leftTitle (size)  -N` | `rightTitle (size)  +M` | minimap cap)
+        row([
+            // Left pane header
+            row([
+                text(() -> get(s.leftTitle))
+                    |> size(11.5)
+                    |> mono
+                    |> weight(600)
+                    |> ink(T.ink)
+                    |> noWrap
+                    |> maxLines(1),
+                text(() -> "(" + diffFormatByteSize(bufLen(s.leftBuf)) + ")")
+                    |> size(11.0)
+                    |> mono
+                    |> tabularNums
+                    |> ink(T.inkSubtle),
+                spacer(),
+                text(() -> "-" + intToStr(get(s.removedLines)))
+                    |> size(11.5)
+                    |> mono
+                    |> tabularNums
+                    |> weight(700)
+                    |> ink(T.danger),
+            ])
+                |> growW(1.0)
+                |> height(24.0)
+                |> padXY(12.0, 0.0)
+                |> gap(6.0)
+                |> alignMid,
+
+            emptyBox() |> width(1.0) |> height(24.0) |> bg(T.lineSubtle),
+
+            // Right pane header
+            row([
+                text(() -> get(s.rightTitle))
+                    |> size(11.5)
+                    |> mono
+                    |> weight(600)
+                    |> ink(T.ink)
+                    |> noWrap
+                    |> maxLines(1),
+                text(() -> "(" + diffFormatByteSize(bufLen(s.rightBuf)) + ")")
+                    |> size(11.0)
+                    |> mono
+                    |> tabularNums
+                    |> ink(T.inkSubtle),
+                spacer(),
+                text(() -> "+" + intToStr(get(s.addedLines)))
+                    |> size(11.5)
+                    |> mono
+                    |> tabularNums
+                    |> weight(700)
+                    |> ink(T.success),
+            ])
+                |> growW(1.0)
+                |> height(24.0)
+                |> padXY(12.0, 0.0)
+                |> gap(6.0)
+                |> alignMid,
+
+            // Right minimap rail cap keeping center divider aligned with canvas `midX`
+            emptyBox() |> width(1.0) |> height(24.0) |> bg(T.lineSubtle),
+            emptyBox() |> width(55.0) |> height(24.0),
+        ])
+            |> fillW
+            |> height(24.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+    ]) |> fillW
 }
 
 def paintDiffPaneRow(
@@ -208,6 +299,8 @@ def paintDiffPaneRow(
     lang: String,
     lineIdx: Int,
     rowBg: Option Color,
+    signChar: String,
+    signCol: Color,
     intraBg: Color,
     intraSpans: Vec (Int, Int),
     isSideFocused: Bool,
@@ -216,6 +309,8 @@ def paintDiffPaneRow(
     pal: SyntaxPalette,
     gutterInk: Color,
     gutterActiveInk: Color,
+    activeLineBg: Color,
+    hairlineCol: Color,
     selBg: Color,
     caretCol: Color,
     measureFn: (String, Float) -> Float
@@ -230,28 +325,38 @@ def paintDiffPaneRow(
     let textY = diffCenteredTextY(rowY, lh, fs);
     let gutterY = diffGutterAlignedTextY(rowY, lh, fs, gutterFs);
 
-    // 1. Row background tint (or subtle filler tint when lineIdx < 0)
+    let cur = if (lineIdx >= 0) bufCursor(buf) else 0;
+    let caretLine = if (lineIdx >= 0) bufByteToLine(buf, cur) else -1;
+    let isCaretRow = isSideFocused && lineIdx >= 0 && lineIdx == caretLine;
+
+    // 1. Row background tint (diff tint or subtle active line highlight)
     match rowBg {
-        Some(c) -> drawFillRect(p, rect(paneX + gutterW + 1.0, rowY, codeAreaW, lh), c),
-        None -> (),
+        Some(c) -> {
+            drawFillRect(p, rect(paneX, rowY, paneW, lh), c);
+            drawLine(p, paneX + gutterW, rowY, paneX + gutterW, rowY + lh, 1.0, hairlineCol)
+        },
+        None -> if (isCaretRow) {
+            drawFillRect(p, rect(paneX, rowY, paneW, lh), activeLineBg);
+            drawLine(p, paneX + gutterW, rowY, paneX + gutterW, rowY + lh, 1.0, hairlineCol)
+        },
     };
     if (isActiveHunk) {
-        drawFillRect(p, rect(paneX, rowY, 2.5, lh), caretCol)
+        drawFillRect(p, rect(paneX, rowY, 2.0, lh), caretCol)
     };
 
     if (lineIdx < 0) {
-        let fillBg = if (isDark) rgba(255, 255, 255, 5) else rgba(15, 23, 42, 4);
+        let fillBg = if (isDark) rgba(255, 255, 255, 4) else rgba(15, 23, 42, 4);
         drawFillRect(p, rect(paneX + gutterW + 1.0, rowY, codeAreaW, lh), fillBg)
     } else {
-        let cur = bufCursor(buf);
-        let caretLine = bufByteToLine(buf, cur);
-
-        // 2. Right-aligned baseline-locked monospace line number
+        // 2. Right-aligned baseline-locked monospace line number + crisp `-`/`+` sign marker
         let numStr = intToStr(lineIdx + 1);
         let numW = intToFloat(strLen(numStr)) * gutterCharW;
         let numX = paneX + gutterW - 10.0 - numW;
-        let numCol = if (isSideFocused && lineIdx == caretLine) gutterActiveInk else gutterInk;
+        let numCol = if (isCaretRow) gutterActiveInk else gutterInk;
         drawTextRunEx(p, numX, gutterY, gutterW, gutterFont, numCol, numStr, false);
+        if (strLen(signChar) > 0) {
+            drawTextRunEx(p, paneX + gutterW + 6.0, textY, 12.0, monoFont, signCol, signChar, false)
+        };
 
         // 3. Zero-line-materialization horizontal window slice
         let (ls, le) = bufLineRange(buf, lineIdx);
@@ -339,6 +444,73 @@ def paintDiffPaneRow(
     }
 }
 
+/// Paint the right-side Diff change overview minimap rail (O(1) sampled red/green diff bars + viewport thumb).
+def paintDiffMinimap(
+    p: Painter,
+    bounds: Rect,
+    mmX: Float,
+    mmW: Float,
+    s: DiffSession,
+    lTotal: Int,
+    rTotal: Int,
+    totalRows: Int,
+    sy: Float,
+    lh: Float,
+    isDark: Bool,
+    hairlineCol: Color,
+    delCol: Color,
+    addCol: Color
+): Void = {
+    drawLine(p, mmX, bounds.y, mmX, bounds.y + bounds.h, 1.0, hairlineCol);
+    let trackTop = bounds.y + 8.0;
+    let trackHf = maxFloat(bounds.h - 16.0, 20.0);
+    let trackHInt = if (roundInt(trackHf) < 1) 1 else if (roundInt(trackHf) > 100000) 100000 else roundInt(trackHf);
+
+    // Viewport thumb (only when display rows actually overflow viewport height)
+    let contentH = intToFloat(totalRows) * lh + diffTopPad() * 2.0;
+    let totalHInt = totalRows * roundInt(lh) + diffTopPadInt() * 2 + 80;
+    let vpHInt = if (bounds.h > 1.0 && bounds.h <= 1000000.0) roundInt(bounds.h) else 600;
+    if (contentH > bounds.h + 2.0 && totalHInt > vpHInt + 8) {
+        let (slY, slH) = minimapSliderGeom(roundInt(sy), vpHInt, totalHInt, trackHInt, 24);
+        let thumbBg = if (isDark) rgba(255, 255, 255, 20) else rgba(15, 23, 42, 16);
+        drawQuad(p, rect(mmX + 4.0, trackTop + intToFloat(slY), mmW - 8.0, intToFloat(slH)), thumbBg, thumbBg, edgesZero(), 3.0)
+    };
+
+    // O(1) sampled diff overview bars (up to 160 slots)
+    let pitch = 4.5;
+    let rawSlots = roundInt(floor(trackHf / pitch));
+    let slotCount = if (rawSlots < 1) 1 else if (rawSlots > 160) 160 else rawSlots;
+    let drawnSlots = if (totalRows < slotCount) totalRows else slotCount;
+    let rowsCapped = if (totalRows < 1) 1 else if (totalRows > 100000000) 100000000 else totalRows;
+    let segs = @(s.segments);
+    let barX = mmX + 8.0;
+    let barW = maxFloat(mmW - 16.0, 10.0);
+    let halfBarW = (barW - 2.0) * 0.5;
+    let neutralCol = if (isDark) rgba(148, 160, 180, 44) else rgba(100, 116, 139, 44);
+    let delBarCol = withAlpha(delCol, if (isDark) 178 else 168);
+    let addBarCol = withAlpha(addCol, if (isDark) 178 else 168);
+
+    for (si = 0) {
+        if (si < drawnSlots) {
+            let dispRow = minimapSampleLine(si, drawnSlots, rowsCapped);
+            let vrow = diffResolveDisplayRow(segs, dispRow, lTotal, rTotal);
+            let by = trackTop + intToFloat(si) * pitch;
+            if (vrow.rowKind == 2) {
+                drawFillRect(p, rect(barX, by, halfBarW, 2.2), delBarCol);
+                drawFillRect(p, rect(barX + halfBarW + 2.0, by, halfBarW, 2.2), addBarCol)
+            } else if (vrow.rowKind == 3) {
+                drawFillRect(p, rect(barX, by, barW, 2.2), delBarCol)
+            } else if (vrow.rowKind == 4) {
+                drawFillRect(p, rect(barX, by, barW, 2.2), addBarCol)
+            } else if (vrow.rowKind == 0) {
+                let inset = if ((si % 3) == 0) 0.0 else if ((si % 2) == 0) 4.0 else 8.0;
+                drawFillRect(p, rect(barX + inset, by, maxFloat(barW - inset * 1.4, 8.0), 1.8), neutralCol)
+            };
+            continue(si + 1)
+        } else ()
+    }
+}
+
 /// Synchronized 120Hz Side-by-Side Diff GPU Canvas View.
 pub def diffCanvasView(
     s: DiffSession,
@@ -350,13 +522,29 @@ pub def diffCanvasView(
     let lastBounds = cell rect(0.0, 0.0, 1000.0, 600.0);
     let charWCell = cell 7.8;
     let dragging = cell false;
+    let minimapDragging = cell false;
     let dragSide = cell 0;
     let dragAnchor = cell 0;
+
+    let scrubDiffMinimap = (ly: Float) -> {
+        let b = @lastBounds;
+        let trackH = if (b.h > 24.0) roundInt(b.h - 16.0) else 100;
+        let trackHClamped = if (trackH < 1) 1 else if (trackH > 100000) 100000 else trackH;
+        let totalRows = peek(s.totalDisplayRows);
+        let totalH = totalRows * diffLineHeightInt() + diffTopPadInt() * 2 + 80;
+        let vpH = if (b.h > 1.0 && b.h <= 1000000.0) roundInt(b.h) else 600;
+        let (_, sliderH) = minimapSliderGeom(roundInt(@(s.scrollY)), vpH, totalH, trackHClamped, 24);
+        let targetY = minimapClickToScrollY(roundInt(ly - 8.0), trackHClamped, sliderH, totalH, vpH);
+        s.scrollY <- intToFloat(targetY);
+        set(s.paintTick, peek(s.paintTick) + 1)
+    };
 
     let hitPoint = (lx: Float, ly: Float) -> {
         // Returns `(side: 0|1, byteOff, collapseId)`
         let b = @lastBounds;
-        let halfW = b.w * 0.5;
+        let mmW = diffMinimapW(b.w);
+        let diffW = maxFloat(b.w - mmW, 1.0);
+        let halfW = diffW * 0.5;
         let side = if (lx < halfW) 0 else 1;
         let totalRows = peek(s.totalDisplayRows);
         let totalClamped = if (totalRows < 1) 1 else if (totalRows > 10000000) 10000000 else totalRows;
@@ -408,16 +596,19 @@ pub def diffCanvasView(
         let gutterInk = sc.gutterInk;
         let gutterActiveInk = sc.gutterActiveInk;
         let hairlineCol = sc.hairline;
-        let delRowBg = if (isDark) rgba(239, 68, 68, 28) else rgba(239, 68, 68, 18);
-        let insRowBg = if (isDark) rgba(34, 197, 94, 28) else rgba(34, 197, 94, 18);
-        let delIntraBg = if (isDark) rgba(239, 68, 68, 72) else rgba(239, 68, 68, 48);
-        let insIntraBg = if (isDark) rgba(34, 197, 94, 72) else rgba(34, 197, 94, 48);
-        let foldBg = if (isDark) rgba(148, 163, 184, 16) else rgba(15, 23, 42, 9);
+        let activeLineBg = sc.activeLineBg;
+        let delRowBg = if (isDark) rgba(240, 113, 120, 22) else rgba(220, 38, 38, 15);
+        let insRowBg = if (isDark) rgba(69, 199, 142, 20) else rgba(5, 150, 105, 15);
+        let delIntraBg = if (isDark) rgba(240, 113, 120, 50) else rgba(220, 38, 38, 38);
+        let insIntraBg = if (isDark) rgba(69, 199, 142, 46) else rgba(5, 150, 105, 36);
+        let foldBg = if (isDark) rgba(148, 163, 184, 14) else rgba(15, 23, 42, 8);
         let foldInk = sc.ui.inkMuted;
         let selBg = sc.selectionBg;
         let caretCol = sc.caret;
 
-        let halfW = bounds.w * 0.5;
+        let mmW = diffMinimapW(bounds.w);
+        let diffW = maxFloat(bounds.w - mmW, 1.0);
+        let halfW = diffW * 0.5;
         let midX = bounds.x + halfW;
         let lTotal = bufLineCount(s.leftBuf);
         let rTotal = bufLineCount(s.rightBuf);
@@ -444,7 +635,7 @@ pub def diffCanvasView(
         let lLang = peek(s.leftLang);
         let rLang = peek(s.rightLang);
         let emptySpans: Vec (Int, Int) = vecNew();
-        let bannerFont = fontSansTabular(11.5);
+        let bannerFont = fontSansTabular(11.0);
 
         for (dispRow = firstRow) {
             if (dispRow < endRow) {
@@ -454,11 +645,11 @@ pub def diffCanvasView(
 
                 if (vrow.rowKind == 1) {
                     // Clickable collapsed unchanged context banner
-                    drawFillRect(p, rect(bounds.x, rowY, bounds.w, lh), foldBg);
-                    drawLine(p, bounds.x, rowY, bounds.x + bounds.w, rowY, 1.0, hairlineCol);
-                    drawLine(p, bounds.x, rowY + lh - 1.0, bounds.x + bounds.w, rowY + lh - 1.0, 1.0, hairlineCol);
+                    drawFillRect(p, rect(bounds.x, rowY, diffW, lh), foldBg);
+                    drawLine(p, bounds.x, rowY, bounds.x + diffW, rowY, 1.0, hairlineCol);
+                    drawLine(p, bounds.x, rowY + lh - 1.0, bounds.x + diffW, rowY + lh - 1.0, 1.0, hairlineCol);
                     let msg = "⋯  " + intToStr(vrow.hiddenCount) + " unchanged lines (click to expand)  ⋯";
-                    drawTextRunEx(p, bounds.x + lGutterW + 16.0, diffCenteredTextY(rowY, lh, 11.5), bounds.w - 40.0, bannerFont, foldInk, msg, false)
+                    drawTextRunEx(p, bounds.x + lGutterW + 16.0, diffCenteredTextY(rowY, lh, 11.0), diffW - 40.0, bannerFont, foldInk, msg, false)
                 } else {
                     let isAct = vrow.hunkIdx >= 0 && vrow.hunkIdx == activeHunk;
                     let (lIntra, rIntra) = if (vrow.rowKind == 2 && vrow.leftLine >= 0 && vrow.rightLine >= 0) {
@@ -471,35 +662,46 @@ pub def diffCanvasView(
                         diffComputeIntraLine(lStr, rStr)
                     } else (emptySpans, emptySpans);
 
-                    let lBg = if (vrow.rowKind == 2 || vrow.rowKind == 3) Some(delRowBg) else None;
-                    let rBg = if (vrow.rowKind == 2 || vrow.rowKind == 4) Some(insRowBg) else None;
+                    let lChanged = vrow.rowKind == 2 || vrow.rowKind == 3;
+                    let rChanged = vrow.rowKind == 2 || vrow.rowKind == 4;
+                    let lBg = if (lChanged) Some(delRowBg) else None;
+                    let rBg = if (rChanged) Some(insRowBg) else None;
+                    let lSign = if (lChanged && vrow.leftLine >= 0) "-" else "";
+                    let rSign = if (rChanged && vrow.rightLine >= 0) "+" else "";
 
                     paintDiffPaneRow(
                         p, bounds.x, halfW, rowY, lh, lGutterW, @(s.scrollXLeft), charW, fs,
-                        s.leftBuf, leftHlCache, lLang, vrow.leftLine, lBg, delIntraBg, lIntra,
-                        focusedSide == 0, isAct, isDark, pal, gutterInk, gutterActiveInk, selBg, caretCol, measureFn
+                        s.leftBuf, leftHlCache, lLang, vrow.leftLine, lBg, lSign, pal.diffDel, delIntraBg, lIntra,
+                        focusedSide == 0, isAct, isDark, pal, gutterInk, gutterActiveInk, activeLineBg, hairlineCol, selBg, caretCol, measureFn
                     );
                     paintDiffPaneRow(
                         p, midX, halfW, rowY, lh, rGutterW, @(s.scrollXRight), charW, fs,
-                        s.rightBuf, rightHlCache, rLang, vrow.rightLine, rBg, insIntraBg, rIntra,
-                        focusedSide == 1, isAct, isDark, pal, gutterInk, gutterActiveInk, selBg, caretCol, measureFn
+                        s.rightBuf, rightHlCache, rLang, vrow.rightLine, rBg, rSign, pal.diffAdd, insIntraBg, rIntra,
+                        focusedSide == 1, isAct, isDark, pal, gutterInk, gutterActiveInk, activeLineBg, hairlineCol, selBg, caretCol, measureFn
                     )
                 };
                 continue(dispRow + 1)
             }
         };
 
-        // Minimalist synchronized scrollbar thumb on right edge
-        let totalH = intToFloat(totalRows) * lh + diffTopPad() * 2.0 + 80.0;
-        if (totalH > bounds.h && bounds.h > 32.0) {
-            let trackH = bounds.h - 12.0;
-            let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
-            let thumbH = maxFloat(28.0, trackH * ratio);
-            let maxScroll = maxFloat(totalH - bounds.h, 1.0);
-            let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
-            let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
-            let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
-            drawQuad(p, rect(bounds.x + bounds.w - 7.5, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+        // Right-side Diff Change Overview Minimap OR minimalist scrollbar thumb
+        if (mmW > 0.0) {
+            paintDiffMinimap(
+                p, bounds, bounds.x + diffW, mmW, s, lTotal, rTotal, totalRows,
+                sy, lh, isDark, hairlineCol, pal.diffDel, pal.diffAdd
+            )
+        } else {
+            let totalH = intToFloat(totalRows) * lh + diffTopPad() * 2.0 + 80.0;
+            if (totalH > bounds.h && bounds.h > 32.0) {
+                let trackH = bounds.h - 12.0;
+                let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
+                let thumbH = maxFloat(28.0, trackH * ratio);
+                let maxScroll = maxFloat(totalH - bounds.h, 1.0);
+                let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
+                let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
+                let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
+                drawQuad(p, rect(bounds.x + bounds.w - 7.5, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+            }
         }
     });
 
@@ -524,15 +726,22 @@ pub def diffCanvasView(
         |> testId("tamp-diff-canvas")
         |> onPointerMove((lx, ly) -> {
             let b = @lastBounds;
-            let (_, off, cid) = hitPoint(lx, ly);
-            let halfW = (b.w - 1.0) * 0.5;
-            let lGutterW = diffGutterW(bufLineCount(s.leftBuf));
-            let rGutterW = diffGutterW(bufLineCount(s.rightBuf));
-            let inLeftGutter = lx < lGutterW;
-            let inRightGutter = lx >= halfW + 1.0 && lx < halfW + 1.0 + rGutterW;
-            let wantCursor = if (cid > 0) CursorPointer
-                             else if (inLeftGutter || inRightGutter || off < 0) CursorDefault
-                             else CursorText;
+            let mmW = diffMinimapW(b.w);
+            let diffW = maxFloat(b.w - mmW, 1.0);
+            let inMinimap = mmW > 0.0 && lx >= diffW;
+            let wantCursor = if (inMinimap) {
+                CursorPointer
+            } else {
+                let (_, off, cid) = hitPoint(lx, ly);
+                let halfW = diffW * 0.5;
+                let lGutterW = diffGutterW(bufLineCount(s.leftBuf));
+                let rGutterW = diffGutterW(bufLineCount(s.rightBuf));
+                let inLeftGutter = lx < lGutterW;
+                let inRightGutter = lx >= halfW && lx < halfW + rGutterW;
+                if (cid > 0) CursorPointer
+                else if (inLeftGutter || inRightGutter || off < 0) CursorDefault
+                else CursorText
+            };
             match @cvNodeRef {
                 Some(cn) -> setNodeCursor(cn, wantCursor),
                 None -> (),
@@ -544,27 +753,38 @@ pub def diffCanvasView(
                 let b = @lastBounds;
                 let lx = wx - b.x;
                 let ly = wy - b.y;
-                let (side, off, cid) = hitPoint(lx, ly);
-                if (cid > 0) {
+                let mmW = diffMinimapW(b.w);
+                let diffW = maxFloat(b.w - mmW, 1.0);
+                if (mmW > 0.0 && lx >= diffW) {
+                    minimapDragging <- true;
                     dragging <- false;
-                    diffExpandCollapseId(s, cid)
+                    scrubDiffMinimap(ly)
                 } else {
-                    set(s.focusedSide, side);
-                    if (off >= 0) {
-                        let buf = if (side == 0) s.leftBuf else s.rightBuf;
-                        dragSide <- side;
-                        dragAnchor <- off;
-                        dragging <- true;
-                        bufSetSelection(buf, off, off);
-                        set(s.paintTick, peek(s.paintTick) + 1)
+                    minimapDragging <- false;
+                    let (side, off, cid) = hitPoint(lx, ly);
+                    if (cid > 0) {
+                        dragging <- false;
+                        diffExpandCollapseId(s, cid)
                     } else {
-                        dragging <- false
+                        set(s.focusedSide, side);
+                        if (off >= 0) {
+                            let buf = if (side == 0) s.leftBuf else s.rightBuf;
+                            dragSide <- side;
+                            dragAnchor <- off;
+                            dragging <- true;
+                            bufSetSelection(buf, off, off);
+                            set(s.paintTick, peek(s.paintTick) + 1)
+                        } else {
+                            dragging <- false
+                        }
                     }
                 }
             },
             (_, _, curWx, curWy) -> {
-                if (@dragging) {
-                    let b = @lastBounds;
+                let b = @lastBounds;
+                if (@minimapDragging) {
+                    scrubDiffMinimap(curWy - b.y)
+                } else if (@dragging) {
                     let (side, off, _) = hitPoint(curWx - b.x, curWy - b.y);
                     if (side == @dragSide && off >= 0) {
                         let buf = if (side == 0) s.leftBuf else s.rightBuf;
@@ -574,7 +794,7 @@ pub def diffCanvasView(
                 }
             }
         )
-        |> onDragEnd((_, _) -> { dragging <- false })
+        |> onDragEnd((_, _) -> { dragging <- false; minimapDragging <- false })
         |> onWheel((lx, _, dx, dy) -> {
             let b = @lastBounds;
             let lh = diffLineHeight();

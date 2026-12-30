@@ -52,7 +52,7 @@ pub def settingsNormalizeFontFamily(raw: String): String = {
 }
 
 pub def settingsClampFontSize(sz: Int): Int =
-    if (sz < 12) 12 else if (sz > 22) 22 else sz
+    if (sz < 11) 11 else if (sz > 22) 22 else sz
 
 pub def settingsClampLineHeightPct(pct: Int): Int =
     if (pct < 130) 130 else if (pct > 200) 200 else pct
@@ -64,15 +64,15 @@ pub def settingsLineHeightPx(fontSize: Int, pct: Int): Float = {
     let fs = intToFloat(settingsClampFontSize(fontSize));
     let p = intToFloat(settingsClampLineHeightPct(pct)) / 100.0;
     let raw = roundInt(fs * p);
-    intToFloat(if (raw < 18) 18 else if (raw > 80) 80 else raw)
+    intToFloat(if (raw < 17) 17 else if (raw > 80) 80 else raw)
 }
 
 pub def settingsNew(): TampSettings = TampSettings {
     themePref: signal(ThemeSystem),
     colorScheme: signal("system"),
     fontFamily: signal(""),
-    fontSize: signal(14),
-    lineHeightPct: signal(160),
+    fontSize: signal(13),
+    lineHeightPct: signal(155),
     indentSize: signal(2),
     useTabs: signal(false),
     wordWrap: signal(false),

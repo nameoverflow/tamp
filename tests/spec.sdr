@@ -116,7 +116,8 @@ use tamp.anim_kernel.{
     tabDragExceededThreshold, tabDragClampIndex, tabDragSlideShiftPx,
     animShouldStopPump, tabOffsetShouldSnapZero
 }
-use tamp.color_scheme.{peekColorScheme, colorSchemeIds}
+use tamp.color_scheme.{peekColorScheme, colorSchemeIds, resolveColorScheme}
+use carafe.color.colorA
 use tamp.settings.{
     ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
 }
@@ -1569,7 +1570,7 @@ def testClickAlignmentAndCaretBlink(): Void = {
     let _ = testerStep(t);
 
     let cb = testerBounds(t, "tamp-editor-canvas");
-    check(cb.y >= 40.0, "editor canvas sits below tab bar (52px macOS / 42px Linux+Windows)");
+    check(cb.y >= 36.0 && cb.y <= 44.0, "editor canvas sits cleanly below compact tab bar (40px macOS / 36px Linux+Windows)");
 
     match appActiveTab(app) {
         Some(tab) -> {
@@ -1819,9 +1820,18 @@ def testMicroAnimationsAndCursors(): Void = {
     let _ = testerSettleAnims(t);
     check(peek(app.folderTree.sidebarAnimP) == 0 && !testerIsAnimating(t), "sidebar close settles cleanly to idle");
 
-    // 4. Cursor smoke: editor text area hit-test works without errors
+    // 4. Cursor smoke & visual polish invariants: compact defaults, 24px status bar, legible active line on all 10 schemes
     let cb = testerBounds(t, "tamp-editor-canvas");
     check(cb.w > 100.0 && cb.h > 100.0, "editor canvas mounted with valid bounds");
+    let defSettings = settingsNew();
+    check(peek(defSettings.fontSize) == 13 && peek(defSettings.lineHeightPct) == 155, "default compact typography 13pt / 155%");
+    for sid in colorSchemeIds() {
+        let scDark = resolveColorScheme(sid, true);
+        let scLight = resolveColorScheme(sid, false);
+        check(colorA(scDark.activeLineBg) >= 15 && colorA(scLight.activeLineBg) >= 15, "activeLineBg legible across all schemes: " + sid)
+    };
+    let vimBtnB = testerBounds(t, "tamp-vim-toggle");
+    check(vimBtnB.h <= 18.0 && vimBtnB.y >= 736.0, "24px compact bottom status bar with 16px mode capsule");
 
     let _ = removeDirAll(dirRoot);
     ()
