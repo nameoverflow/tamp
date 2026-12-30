@@ -89,16 +89,16 @@ pub def carafe_init(w: Float, h: Float): Void = {
                 let mn = vecLen(matches);
                 if (mn > 0) {
                     let cap = if (mn > 8) 8 else mn;
-                    let selsRev = cell Nil;
-                    let k = cell 0;
-                    while (@k < cap) {
-                        match vecGet(matches, @k) {
-                            Some((s, e)) -> { selsRev <- Cons(Selection { anchor: s, cursor: e }, @selsRev) },
-                            None -> (),
-                        };
-                        k <- @k + 1
+                    let selsRev = for (k = 0, acc: List Selection = Nil) {
+                        if (k < cap) {
+                            let nextAcc = match vecGet(matches, k) {
+                                Some((s, e)) -> Cons(Selection { anchor: s, cursor: e }, acc),
+                                None -> acc,
+                            };
+                            continue(k + 1, nextAcc)
+                        } else acc
                     };
-                    bufSetSelections(tab.buf, @selsRev);
+                    bufSetSelections(tab.buf, selsRev);
                     appSyncTabMetrics(app, tab)
                 }
             },

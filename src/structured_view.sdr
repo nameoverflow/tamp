@@ -228,13 +228,14 @@ def setAllExpandedBuf(st: StructuredViewState, buf: TextBuffer, flag: Bool): Voi
                 Some(t) -> {
                     let kids = tapeCollectChildrenVec(t, 0, 0, 256);
                     let kn = vecLen(kids);
-                    let i = cell 0;
-                    while (@i < kn) {
-                        match vecGet(kids, @i) {
-                            Some(cIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, cIdx))) -> mapInsert(m, cIdx, true),
-                            _ -> (),
-                        };
-                        i <- @i + 1
+                    for (i = 0) {
+                        if (i < kn) {
+                            match vecGet(kids, i) {
+                                Some(cIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, cIdx))) -> mapInsert(m, cIdx, true),
+                                _ -> (),
+                            };
+                            continue(i + 1)
+                        } else ()
                     }
                 },
                 None -> (),
@@ -304,77 +305,80 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                 let rows = @(st.tapeRows);
                 let cache = @(st.childCountCache);
                 let singleLine = bufLineCount(buf) <= 2;
-                let i = cell firstRow;
-                while (@i < endRow) {
-                    match vecGet(rows, @i) {
-                        Some(r) -> {
-                            let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
-                            if (r.rowId == selId) {
-                                drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
-                            };
-                            let dMax = if (r.depth > 20) 20 else r.depth;
-                            let d = cell 1;
-                            while (@d <= dMax) {
-                                let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
-                                drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
-                                d <- @d + 1
-                            };
-                            let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
-                            if (r.hasChildren) {
-                                let glyph = if (r.isExpanded) "▾" else "▸";
-                                drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
-                            };
-                            let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
-                            let keyX = xBase + 16.0;
-                            let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
-                            let kc = if (isArrIdx) idxCol else keyCol;
-                            let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
-                            drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
+                for (i = firstRow) {
+                    if (i < endRow) {
+                        match vecGet(rows, i) {
+                            Some(r) -> {
+                                let y = bounds.y + 6.0 + intToFloat(i) * rowH - sy;
+                                if (r.rowId == selId) {
+                                    drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                                };
+                                let dMax = if (r.depth > 20) 20 else r.depth;
+                                for (d = 1) {
+                                    if (d <= dMax) {
+                                        let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                        drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
+                                        continue(d + 1)
+                                    } else ()
+                                };
+                                let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
+                                if (r.hasChildren) {
+                                    let glyph = if (r.isExpanded) "▾" else "▸";
+                                    drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                                };
+                                let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
+                                let keyX = xBase + 16.0;
+                                let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
+                                let kc = if (isArrIdx) idxCol else keyCol;
+                                let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
+                                drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
 
-                            let sepX = keyX + keyW + 2.0;
-                            drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+                                let sepX = keyX + keyW + 2.0;
+                                drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
 
-                            let valX = sepX + 12.0;
-                            let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
-                            let vc = valKindColor(kind, isDark);
-                            let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
-                            drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+                                let valX = sepX + 12.0;
+                                let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
+                                let vc = valKindColor(kind, isDark);
+                                let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
+                                drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
 
-                            let locTag = if (r.isBucket) ""
-                                         else if (singleLine) formatCompactByteTag(r.srcByteOffset)
-                                         else {
-                                             let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
-                                             "L" + intToStr(ln0 + 1)
-                                         };
-                            if (strLen(locTag) > 0) {
-                                let tagW = intToFloat(strLen(locTag)) * 6.5;
-                                drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, locTag, false)
-                            }
-                        },
-                        None -> (),
-                    };
-                    i <- @i + 1
+                                let locTag = if (r.isBucket) ""
+                                             else if (singleLine) formatCompactByteTag(r.srcByteOffset)
+                                             else {
+                                                 let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
+                                                 "L" + intToStr(ln0 + 1)
+                                             };
+                                if (strLen(locTag) > 0) {
+                                    let tagW = intToFloat(strLen(locTag)) * 6.5;
+                                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, locTag, false)
+                                }
+                            },
+                            None -> (),
+                        };
+                        continue(i + 1)
+                    } else ()
                 }
             },
             None -> (),
         }
     } else {
         let rows = @(st.flatRows);
-        let i = cell firstRow;
-        while (@i < endRow) {
-            match vecGet(rows, @i) {
-                Some(r) -> {
-                    let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
-                    if (r.nodeId == selId) {
-                        drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
-                    };
-                    let d = cell 1;
-                    while (@d <= r.depth) {
-                        let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
-                        drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
-                        d <- @d + 1
-                    };
-                    let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
+        for (i = firstRow) {
+            if (i < endRow) {
+                match vecGet(rows, i) {
+                    Some(r) -> {
+                        let y = bounds.y + 6.0 + intToFloat(i) * rowH - sy;
+                        if (r.nodeId == selId) {
+                            drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                        };
+                        for (d = 1) {
+                            if (d <= r.depth) {
+                                let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
+                                continue(d + 1)
+                            } else ()
+                        };
+                        let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
                     if (r.hasChildren) {
                         let glyph = if (r.isExpanded) "▾" else "▸";
                         drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
@@ -400,7 +404,8 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                 },
                 None -> (),
             };
-            i <- @i + 1
+            continue(i + 1)
+            } else ()
         }
     };
 

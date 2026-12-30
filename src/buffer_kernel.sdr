@@ -60,18 +60,17 @@ pub verified def utf8AlignFloor(s: String, off: Int): Int
     ensures r -> r >= 0 && r <= strLen(s)
 = {
     let n = strLen(s);
-    let p = cell clampOffset(off, n);
-    if (@p < n) {
-        let steps = cell 0;
-        while (@p > 0 && @steps < 4 && utf8IsContByte(strByteAt(s, @p) & 255))
-            invariant @p >= 0 && @p <= n && @steps >= 0 && @steps <= 4
-            decreases 4 - @steps
+    let p0 = clampOffset(off, n);
+    if (p0 < n) {
+        for (p = p0, steps = 0)
+            invariant p >= 0 && p < n && steps >= 0 && steps <= 4
+            decreases 4 - steps
         {
-            p <- @p - 1;
-            steps <- @steps + 1
+            if (p > 0 && steps < 4 && utf8IsContByte(strByteAt(s, p) & 255))
+                continue(p - 1, steps + 1)
+            else p
         }
-    };
-    @p
+    } else p0
 }
 
 /// Step one UTF-8 codepoint forward from `off` inside `s`, strictly within `[0, strLen(s)]`.
@@ -96,16 +95,14 @@ pub verified def utf8StepLeftOffset(s: String, off: Int): Int
 = {
     if (off <= 0) 0
     else {
-        let p = cell (off - 1);
-        let steps = cell 0;
-        while (@p > 0 && @steps < 3 && utf8IsContByte(strByteAt(s, @p) & 255))
-            invariant @p >= 0 && @p < off && @steps >= 0 && @steps <= 3
-            decreases 3 - @steps
+        for (p = off - 1, steps = 0)
+            invariant p >= 0 && p < off && steps >= 0 && steps <= 3
+            decreases 3 - steps
         {
-            p <- @p - 1;
-            steps <- @steps + 1
-        };
-        @p
+            if (p > 0 && steps < 3 && utf8IsContByte(strByteAt(s, p) & 255))
+                continue(p - 1, steps + 1)
+            else p
+        }
     }
 }
 
@@ -114,19 +111,18 @@ pub verified def utf8ByteToCol(s: String, byteOff: Int): Int
     requires byteOff >= 0 && byteOff <= strLen(s)
     ensures c -> c >= 0 && c <= byteOff
 = {
-    let i = cell 0;
-    let col = cell 0;
-    while (@i < byteOff)
-        invariant @i >= 0 && @i <= byteOff && @col >= 0 && @col <= @i
-        decreases byteOff - @i
+    for (i = 0, col = 0)
+        invariant i >= 0 && i <= byteOff && col >= 0 && col <= i
+        decreases byteOff - i
     {
-        let b = strByteAt(s, @i) & 255;
-        let step = utf8LeadByteLen(b);
-        let next = @i + step;
-        i <- if (next > byteOff) byteOff else next;
-        col <- @col + 1
-    };
-    @col
+        if (i < byteOff) {
+            let b = strByteAt(s, i) & 255;
+            let step = utf8LeadByteLen(b);
+            let next = i + step;
+            let nextI = if (next > byteOff) byteOff else next;
+            continue(nextI, col + 1)
+        } else col
+    }
 }
 
 /// Convert a 0-based UTF-8 codepoint column `targetCol` into a safe byte offset in `s`.
@@ -135,19 +131,18 @@ pub verified def utf8ColToByte(s: String, targetCol: Int): Int
     ensures b -> b >= 0 && b <= strLen(s)
 = {
     let n = strLen(s);
-    let i = cell 0;
-    let col = cell 0;
-    while (@i < n && @col < targetCol)
-        invariant @i >= 0 && @i <= n && @col >= 0 && @col <= targetCol
-        decreases n - @i
+    for (i = 0, col = 0)
+        invariant i >= 0 && i <= n && col >= 0 && col <= targetCol
+        decreases n - i
     {
-        let b = strByteAt(s, @i) & 255;
-        let step = utf8LeadByteLen(b);
-        let next = @i + step;
-        i <- if (next > n) n else next;
-        col <- @col + 1
-    };
-    @i
+        if (i < n && col < targetCol) {
+            let b = strByteAt(s, i) & 255;
+            let step = utf8LeadByteLen(b);
+            let next = i + step;
+            let nextI = if (next > n) n else next;
+            continue(nextI, col + 1)
+        } else i
+    }
 }
 
 /// Compute exact `(leftLen, rightLen)` lengths when splitting a Piece-Table piece at `relOff`.

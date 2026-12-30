@@ -78,11 +78,12 @@ pub def formatLabel(fmt: StructuredFormat): String = match fmt {
 def toLowerAsciiStr(s: String): String = {
     let n = strLen(s);
     let b = bytesNew();
-    let i = cell 0;
-    while (@i < n) {
-        let ch = strByteAt(s, @i) & 255;
-        bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
-        i <- @i + 1
+    for (i = 0) {
+        if (i < n) {
+            let ch = strByteAt(s, i) & 255;
+            bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
+            continue(i + 1)
+        } else ()
     };
     bytesToString(b)
 }
@@ -100,14 +101,13 @@ def isSimplePathKey(k: String): Bool = {
     let n = strLen(k);
     if (n == 0) false
     else {
-        let i = cell 0;
-        let ok = cell true;
-        while (@i < n && @ok) {
-            let b = strByteAt(k, @i) & 255;
-            if (!(isIdentContByte(b)) && b != 45) { ok <- false };
-            i <- @i + 1
-        };
-        @ok
+        for (i = 0) {
+            if (i < n) {
+                let b = strByteAt(k, i) & 255;
+                if (!(isIdentContByte(b)) && b != 45) false
+                else continue(i + 1)
+            } else true
+        }
     }
 }
 
@@ -151,19 +151,20 @@ data JsonCursor {
 }
 
 def jSkipWs(c: JsonCursor): Void = {
-    let done = cell false;
-    while (@(c.pos) < c.len && !(@done)) {
-        let b = strByteAt(c.src, @(c.pos)) & 255;
-        if (b == 10) {
-            c.pos <- @(c.pos) + 1;
-            c.line <- @(c.line) + 1;
-            c.col <- 1
-        } else if (b == 32 || b == 9 || b == 13) {
-            c.pos <- @(c.pos) + 1;
-            c.col <- @(c.col) + 1
-        } else {
-            done <- true
-        }
+    for () {
+        if (@(c.pos) < c.len) {
+            let b = strByteAt(c.src, @(c.pos)) & 255;
+            if (b == 10) {
+                c.pos <- @(c.pos) + 1;
+                c.line <- @(c.line) + 1;
+                c.col <- 1;
+                continue()
+            } else if (b == 32 || b == 9 || b == 13) {
+                c.pos <- @(c.pos) + 1;
+                c.col <- @(c.col) + 1;
+                continue()
+            } else ()
+        } else ()
     }
 }
 
@@ -182,29 +183,31 @@ def jAdvance(c: JsonCursor): Int = {
 def jReadString(c: JsonCursor): String = {
     let _ = jAdvance(c); // opening '"'
     let out = bytesNew();
-    let done = cell false;
-    while (@(c.pos) < c.len && !(@done)) {
-        let b = jAdvance(c);
-        if (b == 34) {
-            done <- true
-        } else if (b == 92 && @(c.pos) < c.len) {
-            let esc = jAdvance(c);
-            if (esc == 110) bytesPushByte(out, 10)
-            else if (esc == 114) bytesPushByte(out, 13)
-            else if (esc == 116) bytesPushByte(out, 9)
-            else if (esc == 34) bytesPushByte(out, 34)
-            else if (esc == 92) bytesPushByte(out, 92)
-            else if (esc == 47) bytesPushByte(out, 47)
-            else if (esc == 117 && @(c.pos) + 4 <= c.len) {
-                bytesPushStr(out, "\\u" + strSlice(c.src, @(c.pos), @(c.pos) + 4));
-                c.pos <- @(c.pos) + 4;
-                c.col <- @(c.col) + 4
+    for () {
+        if (@(c.pos) < c.len) {
+            let b = jAdvance(c);
+            if (b == 34) ()
+            else if (b == 92 && @(c.pos) < c.len) {
+                let esc = jAdvance(c);
+                if (esc == 110) bytesPushByte(out, 10)
+                else if (esc == 114) bytesPushByte(out, 13)
+                else if (esc == 116) bytesPushByte(out, 9)
+                else if (esc == 34) bytesPushByte(out, 34)
+                else if (esc == 92) bytesPushByte(out, 92)
+                else if (esc == 47) bytesPushByte(out, 47)
+                else if (esc == 117 && @(c.pos) + 4 <= c.len) {
+                    bytesPushStr(out, "\\u" + strSlice(c.src, @(c.pos), @(c.pos) + 4));
+                    c.pos <- @(c.pos) + 4;
+                    c.col <- @(c.col) + 4
+                } else {
+                    bytesPushByte(out, esc)
+                };
+                continue()
             } else {
-                bytesPushByte(out, esc)
+                bytesPushByte(out, b);
+                continue()
             }
-        } else {
-            bytesPushByte(out, b)
-        }
+        } else ()
     };
     bytesToString(out)
 }
@@ -228,85 +231,82 @@ def jParseNode(c: JsonCursor, key: String, path: String, keyLine: Int, keyCol: I
             // Object
             let _ = jAdvance(c);
             jSkipWs(c);
-            let rev = cell Nil;
-            let count = cell 0;
-            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
+            let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
                 let _ = jAdvance(c);
-                ()
+                (Nil, 0)
             } else {
-                let done = cell false;
-                while (@(c.pos) < c.len && !(@done)) {
-                    jSkipWs(c);
-                    let kl = @(c.line);
-                    let kc = @(c.col);
-                    let k = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 34) jReadString(c) else "";
-                    jSkipWs(c);
-                    if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 58) {
-                        let _ = jAdvance(c);
-                        ()
-                    };
-                    let child = jParseNode(c, k, childPathKey(path, k), kl, kc);
-                    rev <- Cons(child, @rev);
-                    count <- @count + 1;
-                    jSkipWs(c);
-                    if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
-                        let _ = jAdvance(c);
-                        ()
-                    } else {
-                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
+                for (r: List SNode = Nil, cnt = 0) {
+                    if (@(c.pos) < c.len) {
+                        jSkipWs(c);
+                        let kl = @(c.line);
+                        let kc = @(c.col);
+                        let k = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 34) jReadString(c) else "";
+                        jSkipWs(c);
+                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 58) {
                             let _ = jAdvance(c);
                             ()
                         };
-                        done <- true
-                    }
+                        let child = jParseNode(c, k, childPathKey(path, k), kl, kc);
+                        let nextR = Cons(child, r);
+                        let nextCnt = cnt + 1;
+                        jSkipWs(c);
+                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
+                            let _ = jAdvance(c);
+                            continue(nextR, nextCnt)
+                        } else {
+                            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
+                                let _ = jAdvance(c);
+                                ()
+                            };
+                            (nextR, nextCnt)
+                        }
+                    } else (r, cnt)
                 }
             };
-            SNode { id: nodeId, key: key, path: path, kind: SKObj(@count), line: ln, col: cl, children: listRev(@rev) }
+            SNode { id: nodeId, key: key, path: path, kind: SKObj(count), line: ln, col: cl, children: listRev(rev) }
         } else if (b == 91) {
             // Array
             let _ = jAdvance(c);
             jSkipWs(c);
-            let rev = cell Nil;
-            let count = cell 0;
-            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
+            let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
                 let _ = jAdvance(c);
-                ()
+                (Nil, 0)
             } else {
-                let done = cell false;
-                while (@(c.pos) < c.len && !(@done)) {
-                    jSkipWs(c);
-                    let idx = @count;
-                    let child = jParseNode(c, "[" + intToStr(idx) + "]", childPathIndex(path, idx), @(c.line), @(c.col));
-                    rev <- Cons(child, @rev);
-                    count <- idx + 1;
-                    jSkipWs(c);
-                    if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
-                        let _ = jAdvance(c);
-                        ()
-                    } else {
-                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
+                for (r: List SNode = Nil, cnt = 0) {
+                    if (@(c.pos) < c.len) {
+                        jSkipWs(c);
+                        let child = jParseNode(c, "[" + intToStr(cnt) + "]", childPathIndex(path, cnt), @(c.line), @(c.col));
+                        let nextR = Cons(child, r);
+                        let nextCnt = cnt + 1;
+                        jSkipWs(c);
+                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
                             let _ = jAdvance(c);
-                            ()
-                        };
-                        done <- true
-                    }
+                            continue(nextR, nextCnt)
+                        } else {
+                            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
+                                let _ = jAdvance(c);
+                                ()
+                            };
+                            (nextR, nextCnt)
+                        }
+                    } else (r, cnt)
                 }
             };
-            SNode { id: nodeId, key: key, path: path, kind: SKArr(@count), line: ln, col: cl, children: listRev(@rev) }
+            SNode { id: nodeId, key: key, path: path, kind: SKArr(count), line: ln, col: cl, children: listRev(rev) }
         } else if (b == 34) {
             let s = jReadString(c);
             SNode { id: nodeId, key: key, path: path, kind: SKStr(s), line: ln, col: cl, children: Nil }
         } else {
             let start = @(c.pos);
-            let done = cell false;
-            while (@(c.pos) < c.len && !(@done)) {
-                let ch = strByteAt(c.src, @(c.pos)) & 255;
-                if (isSpaceByte(ch) || ch == 44 || ch == 93 || ch == 125) {
-                    done <- true
-                } else {
-                    let _ = jAdvance(c);
-                    ()
-                }
+            for () {
+                if (@(c.pos) < c.len) {
+                    let ch = strByteAt(c.src, @(c.pos)) & 255;
+                    if (isSpaceByte(ch) || ch == 44 || ch == 93 || ch == 125) ()
+                    else {
+                        let _ = jAdvance(c);
+                        continue()
+                    }
+                } else ()
             };
             let tok = strSlice(c.src, start, @(c.pos));
             let kind = if (tok == "true") SKBool(true)
@@ -325,62 +325,58 @@ def jParseNode(c: JsonCursor, key: String, path: String, keyLine: Int, keyCol: I
 def scanTomlLineMap(src: String): Map String Int = {
     let m: Map String Int = mapNew();
     let n = strLen(src);
-    let curSection = cell "root";
     let arrayCounts: Map String Int = mapNew();
-    let lineNo = cell 1;
-    let start = cell 0;
-    let i = cell 0;
-    while (@i <= n) {
-        if (@i == n || (strByteAt(src, @i) & 255) == 10) {
-            let rawLine = strTrim(strSlice(src, @start, @i));
-            if (strLen(rawLine) > 0 && !strStartsWith(rawLine, "#")) {
-                if (strStartsWith(rawLine, "[[") && strContains(rawLine, "]]")) {
-                    let endPos = cell 2;
-                    let rl = strLen(rawLine);
-                    while (@endPos + 1 < rl && !((strByteAt(rawLine, @endPos) & 255) == 93 && (strByteAt(rawLine, @endPos + 1) & 255) == 93)) {
-                        endPos <- @endPos + 1
-                    };
-                    let sec = strTrim(strSlice(rawLine, 2, @endPos));
-                    let arrPath = "root." + sec;
-                    let cnt = match mapGet(arrayCounts, arrPath) { Some(c) -> c, None -> 0 };
-                    mapInsert(arrayCounts, arrPath, cnt + 1);
-                    let elemPath = arrPath + "[" + intToStr(cnt) + "]";
-                    curSection <- elemPath;
-                    match mapGet(m, arrPath) {
-                        None -> mapInsert(m, arrPath, @lineNo),
-                        Some(_) -> (),
-                    };
-                    mapInsert(m, elemPath, @lineNo)
-                } else if (strStartsWith(rawLine, "[") && strContains(rawLine, "]")) {
-                    let endPos = cell 1;
-                    let rl = strLen(rawLine);
-                    while (@endPos < rl && (strByteAt(rawLine, @endPos) & 255) != 93) {
-                        endPos <- @endPos + 1
-                    };
-                    let sec = strTrim(strSlice(rawLine, 1, @endPos));
-                    let secPath = "root." + sec;
-                    curSection <- secPath;
-                    mapInsert(m, secPath, @lineNo)
-                } else {
-                    let eqPos = cell 0;
-                    let rl = strLen(rawLine);
-                    while (@eqPos < rl && (strByteAt(rawLine, @eqPos) & 255) != 61) {
-                        eqPos <- @eqPos + 1
-                    };
-                    if (@eqPos < rl) {
-                        let kRaw = strTrim(strSlice(rawLine, 0, @eqPos));
-                        let k = if (strLen(kRaw) >= 2 && ((strByteAt(kRaw, 0) & 255) == 34 || (strByteAt(kRaw, 0) & 255) == 39)) {
-                            strSlice(kRaw, 1, strLen(kRaw) - 1)
-                        } else kRaw;
-                        let full = childPathKey(@curSection, k);
-                        mapInsert(m, full, @lineNo)
+    for (i = 0, start = 0, lineNo = 1, curSection = "root") {
+        if (i <= n) {
+            if (i == n || (strByteAt(src, i) & 255) == 10) {
+                let rawLine = strTrim(strSlice(src, start, i));
+                let nextSection = if (strLen(rawLine) > 0 && !strStartsWith(rawLine, "#")) {
+                    if (strStartsWith(rawLine, "[[") && strContains(rawLine, "]]")) {
+                        let rl = strLen(rawLine);
+                        let endPos = for (ep = 2) {
+                            if (ep + 1 < rl && !((strByteAt(rawLine, ep) & 255) == 93 && (strByteAt(rawLine, ep + 1) & 255) == 93))
+                                continue(ep + 1)
+                            else ep
+                        };
+                        let sec = strTrim(strSlice(rawLine, 2, endPos));
+                        let arrPath = "root." + sec;
+                        let cnt = match mapGet(arrayCounts, arrPath) { Some(c) -> c, None -> 0 };
+                        mapInsert(arrayCounts, arrPath, cnt + 1);
+                        let elemPath = arrPath + "[" + intToStr(cnt) + "]";
+                        match mapGet(m, arrPath) {
+                            None -> mapInsert(m, arrPath, lineNo),
+                            Some(_) -> (),
+                        };
+                        mapInsert(m, elemPath, lineNo);
+                        elemPath
+                    } else if (strStartsWith(rawLine, "[") && strContains(rawLine, "]")) {
+                        let rl = strLen(rawLine);
+                        let endPos = for (ep = 1) {
+                            if (ep < rl && (strByteAt(rawLine, ep) & 255) != 93) continue(ep + 1) else ep
+                        };
+                        let sec = strTrim(strSlice(rawLine, 1, endPos));
+                        let secPath = "root." + sec;
+                        mapInsert(m, secPath, lineNo);
+                        secPath
+                    } else {
+                        let rl = strLen(rawLine);
+                        let eqPos = for (ep = 0) {
+                            if (ep < rl && (strByteAt(rawLine, ep) & 255) != 61) continue(ep + 1) else ep
+                        };
+                        if (eqPos < rl) {
+                            let kRaw = strTrim(strSlice(rawLine, 0, eqPos));
+                            let k = if (strLen(kRaw) >= 2 && ((strByteAt(kRaw, 0) & 255) == 34 || (strByteAt(kRaw, 0) & 255) == 39)) {
+                                strSlice(kRaw, 1, strLen(kRaw) - 1)
+                            } else kRaw;
+                            let full = childPathKey(curSection, k);
+                            mapInsert(m, full, lineNo)
+                        };
+                        curSection
                     }
-                }
-            };
-            lineNo <- @lineNo + 1;
-            start <- @i + 1
-        };
-        i <- @i + 1
+                } else curSection;
+                continue(i + 1, i + 1, lineNo + 1, nextSection)
+            } else continue(i + 1, start, lineNo, curSection)
+        } else ()
     };
     m
 }
@@ -664,13 +660,14 @@ def emitTapeContainerChildren(
     if (totalKids <= 2048) {
         let kids = tapeCollectChildrenVec(t, containerIdx, 0, totalKids);
         let kn = vecLen(kids);
-        let i = cell 0;
-        while (@i < kn) {
-            let vIdx = vecAt(kids, @i);
-            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-            let ord = if (isObj) -1 else @i;
-            emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
-            i <- @i + 1
+        for (i = 0) {
+            if (i < kn) {
+                let vIdx = vecAt(kids, i);
+                let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                let ord = if (isObj) -1 else i;
+                emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+                continue(i + 1)
+            } else ()
         }
     } else {
         // Mega-container (>2048 direct children, e.g. 500MB root array of 1M items):
@@ -678,51 +675,51 @@ def emitTapeContainerChildren(
         let headCnt = 256;
         let headKids = tapeCollectChildrenVec(t, containerIdx, 0, headCnt);
         let hn = vecLen(headKids);
-        let i = cell 0;
-        while (@i < hn) {
-            let vIdx = vecAt(headKids, @i);
-            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-            let ord = if (isObj) -1 else @i;
-            emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
-            i <- @i + 1
+        for (i = 0) {
+            if (i < hn) {
+                let vIdx = vecAt(headKids, i);
+                let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                let ord = if (isObj) -1 else i;
+                emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+                continue(i + 1)
+            } else ()
         };
         let rem = totalKids - headCnt;
         let bucketSize = if (rem > 262144) 16384 else if (rem > 32768) 4096 else 1024;
-        let bStart = cell headCnt;
-        let bucketCap = cell 0;
-        while (@bStart < totalKids && @bucketCap < 2048) {
-            let bs = @bStart;
-            let left = totalKids - bs;
-            let bc = if (left > bucketSize) bucketSize else left;
-            let bId = makeBucketRowId(containerIdx, bs);
-            let bExp = match mapGet(expanded, bId) { Some(v) -> v, None -> false };
-            vecPush(out, TapeTreeRow {
-                rowId: bId,
-                tapeIdx: containerIdx,
-                keyTapeIdx: -1,
-                depth: depth,
-                arrOrd: bs,
-                hasChildren: true,
-                isExpanded: bExp,
-                isBucket: true,
-                bucketStart: bs,
-                bucketCount: bc,
-                srcByteOffset: tapeOffsetAt(t, containerIdx),
-            });
-            if (bExp) {
-                let sliceKids = tapeCollectChildrenVec(t, containerIdx, bs, if (bc > 2048) 2048 else bc);
-                let sn = vecLen(sliceKids);
-                let si = cell 0;
-                while (@si < sn) {
-                    let vIdx = vecAt(sliceKids, @si);
-                    let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                    let ord = if (isObj) -1 else bs + @si;
-                    emitTapeNodeRec(t, vIdx, kIdx, depth + 1, ord, expanded, out);
-                    si <- @si + 1
-                }
-            };
-            bStart <- bs + bc;
-            bucketCap <- @bucketCap + 1
+        for (bs = headCnt, bucketCap = 0) {
+            if (bs < totalKids && bucketCap < 2048) {
+                let left = totalKids - bs;
+                let bc = if (left > bucketSize) bucketSize else left;
+                let bId = makeBucketRowId(containerIdx, bs);
+                let bExp = match mapGet(expanded, bId) { Some(v) -> v, None -> false };
+                vecPush(out, TapeTreeRow {
+                    rowId: bId,
+                    tapeIdx: containerIdx,
+                    keyTapeIdx: -1,
+                    depth: depth,
+                    arrOrd: bs,
+                    hasChildren: true,
+                    isExpanded: bExp,
+                    isBucket: true,
+                    bucketStart: bs,
+                    bucketCount: bc,
+                    srcByteOffset: tapeOffsetAt(t, containerIdx),
+                });
+                if (bExp) {
+                    let sliceKids = tapeCollectChildrenVec(t, containerIdx, bs, if (bc > 2048) 2048 else bc);
+                    let sn = vecLen(sliceKids);
+                    for (si = 0) {
+                        if (si < sn) {
+                            let vIdx = vecAt(sliceKids, si);
+                            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                            let ord = if (isObj) -1 else bs + si;
+                            emitTapeNodeRec(t, vIdx, kIdx, depth + 1, ord, expanded, out);
+                            continue(si + 1)
+                        } else ()
+                    }
+                };
+                continue(bs + bc, bucketCap + 1)
+            } else ()
         }
     }
 }
@@ -772,26 +769,27 @@ pub def flattenTapeTree(
         if (strLen(q) > 0) {
             let hits = tapeSearchKeysAndValues(t, buf, q, 500);
             let hn = vecLen(hits);
-            let i = cell 0;
-            while (@i < hn) {
-                let vIdx = vecAt(hits, @i);
-                let kIdx = if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                let hasKids = tapeContainerHasKids(t, vIdx);
-                let srcOff = if (kIdx >= 0) tapeOffsetAt(t, kIdx) else tapeOffsetAt(t, vIdx);
-                vecPush(out, TapeTreeRow {
-                    rowId: vIdx,
-                    tapeIdx: vIdx,
-                    keyTapeIdx: kIdx,
-                    depth: 0,
-                    arrOrd: -1,
-                    hasChildren: hasKids,
-                    isExpanded: false,
-                    isBucket: false,
-                    bucketStart: 0,
-                    bucketCount: 0,
-                    srcByteOffset: srcOff,
-                });
-                i <- @i + 1
+            for (i = 0) {
+                if (i < hn) {
+                    let vIdx = vecAt(hits, i);
+                    let kIdx = if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                    let hasKids = tapeContainerHasKids(t, vIdx);
+                    let srcOff = if (kIdx >= 0) tapeOffsetAt(t, kIdx) else tapeOffsetAt(t, vIdx);
+                    vecPush(out, TapeTreeRow {
+                        rowId: vIdx,
+                        tapeIdx: vIdx,
+                        keyTapeIdx: kIdx,
+                        depth: 0,
+                        arrOrd: -1,
+                        hasChildren: hasKids,
+                        isExpanded: false,
+                        isBucket: false,
+                        bucketStart: 0,
+                        bucketCount: 0,
+                        srcByteOffset: srcOff,
+                    });
+                    continue(i + 1)
+                } else ()
             };
             out
         } else {
@@ -807,23 +805,22 @@ pub def tapeBuildBreadcrumbPath(t: JsonTape, buf: TextBuffer, targetIdx: Int): S
     else {
         let chain = tapeAncestorChain(t, targetIdx);
         let cn = vecLen(chain);
-        let path = cell "root";
-        let i = cell 1;
-        while (@i < cn) {
-            match vecGet(chain, @i) {
-                Some((vIdx, arrOrd)) -> {
-                    if (arrOrd >= 0) {
-                        path <- childPathIndex(@path, arrOrd)
-                    } else if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) {
-                        let k = tapeReadUnquotedString(t, buf, vIdx - 1, 128);
-                        path <- childPathKey(@path, k)
-                    }
-                },
-                None -> (),
-            };
-            i <- @i + 1
-        };
-        @path
+        for (i = 1, path = "root") {
+            if (i < cn) {
+                let nextPath = match vecGet(chain, i) {
+                    Some((vIdx, arrOrd)) -> {
+                        if (arrOrd >= 0) {
+                            childPathIndex(path, arrOrd)
+                        } else if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) {
+                            let k = tapeReadUnquotedString(t, buf, vIdx - 1, 128);
+                            childPathKey(path, k)
+                        } else path
+                    },
+                    None -> path,
+                };
+                continue(i + 1, nextPath)
+            } else path
+        }
     }
 }
 

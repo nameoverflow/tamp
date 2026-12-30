@@ -64,11 +64,12 @@ def generateMinifiedJsonFile(path: String, targetMb: Int): (Int, Int) = {
     let rec = "{\"id\":1000001,\"region\":\"us-west-2-edge-cluster-04\",\"service\":\"tamp-distributed-log-aggregator-prod\",\"payload\":\"alpha-bravo-charlie-delta-echo-foxtrot-golf-hotel-india-juliet-kilo-lima-mike-november-oscar-papa-quebec-romeo-sierra-tango-uniform-victor-whiskey-xray-yankee-zulu-0123456789abcdef0123456789abcdef-payload-chunk\",\"ok\":true,\"meta\":{\"latency_ms\":14.25,\"zone\":\"az-west-2b-primary-rack-17\",\"note\":\"escaped \\\"quote\\\" & path C:\\\\var\\\\log\\\\tamp.json\"}}";
     // Build a 64-record chunk (~30KB) for blazing fast generation
     let blkB = bytesNew();
-    let i = cell 0;
-    while (@i < 64) {
-        if (@i > 0) { bytesPushStr(blkB, ",") };
-        bytesPushStr(blkB, rec);
-        i <- @i + 1
+    for (i = 0) {
+        if (i < 64) {
+            if (i > 0) { bytesPushStr(blkB, ",") };
+            bytesPushStr(blkB, rec);
+            continue(i + 1)
+        } else ()
     };
     let chunkStr = bytesToString(blkB);
     let chunkLen = strLen(chunkStr);
@@ -81,32 +82,32 @@ def generateMinifiedJsonFile(path: String, targetMb: Int): (Int, Int) = {
     match streamSaveOpen(path) {
         Err(e) -> panic("gen json open failed: " + e),
         Ok(w) -> {
-            let written = cell 0;
-            match streamSaveWriteStr(w, head, 0, strLen(head)) {
+            let written0 = match streamSaveWriteStr(w, head, 0, strLen(head)) {
                 Err(e) -> { streamSaveAbort(w); panic(e) },
-                Ok(_) -> { written <- @written + strLen(head) },
+                Ok(_) -> strLen(head),
             };
-            let c = cell 0;
-            while (@c < numChunks) {
-                if (@c > 0) {
-                    match streamSaveWriteStr(w, ",", 0, 1) {
+            let written1 = for (c = 0, written = written0) {
+                if (c < numChunks) {
+                    let w1 = if (c > 0) {
+                        match streamSaveWriteStr(w, ",", 0, 1) {
+                            Err(e) -> { streamSaveAbort(w); panic(e) },
+                            Ok(_) -> written + 1,
+                        }
+                    } else written;
+                    let w2 = match streamSaveWriteStr(w, chunkStr, 0, chunkLen) {
                         Err(e) -> { streamSaveAbort(w); panic(e) },
-                        Ok(_) -> { written <- @written + 1 },
-                    }
-                };
-                match streamSaveWriteStr(w, chunkStr, 0, chunkLen) {
-                    Err(e) -> { streamSaveAbort(w); panic(e) },
-                    Ok(_) -> { written <- @written + chunkLen },
-                };
-                c <- @c + 1
+                        Ok(_) -> w1 + chunkLen,
+                    };
+                    continue(c + 1, w2)
+                } else written
             };
-            match streamSaveWriteStr(w, tail, 0, strLen(tail)) {
+            let finalWritten = match streamSaveWriteStr(w, tail, 0, strLen(tail)) {
                 Err(e) -> { streamSaveAbort(w); panic(e) },
-                Ok(_) -> { written <- @written + strLen(tail) },
+                Ok(_) -> written1 + strLen(tail),
             };
             match streamSaveCommit(w) {
                 Err(e) -> panic("gen json commit failed: " + e),
-                Ok(_) -> (@written, numChunks * 64 + 1),
+                Ok(_) -> (finalWritten, numChunks * 64 + 1),
             }
         },
     }
@@ -164,21 +165,23 @@ def benchMinifiedJson(targetMb: Int): Void = {
     let totalVLines = vpDisplayLineCount(vpPretty);
     let deepStart = (totalVLines * 3) / 4;
     let tScroll0 = monotonicNanos();
-    let f = cell 0;
-    while (@f < 100) {
-        let baseLn = deepStart + @f * 5;
-        let row = cell 0;
-        while (@row < 40) {
-            match vpProjectDisplayLine(vpPretty, tape, baseLn + @row) {
-                Some(vln) -> {
-                    let _ = vpFormatLineText(tape, buf, vln, 160);
-                    ()
-                },
-                None -> (),
+    for (f = 0) {
+        if (f < 100) {
+            let baseLn = deepStart + f * 5;
+            for (row = 0) {
+                if (row < 40) {
+                    match vpProjectDisplayLine(vpPretty, tape, baseLn + row) {
+                        Some(vln) -> {
+                            let _ = vpFormatLineText(tape, buf, vln, 160);
+                            ()
+                        },
+                        None -> (),
+                    };
+                    continue(row + 1)
+                } else ()
             };
-            row <- @row + 1
-        };
-        f <- @f + 1
+            continue(f + 1)
+        } else ()
     };
     let tFrameUs = (monotonicNanos() - tScroll0) / 100 / 1000;
 

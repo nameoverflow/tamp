@@ -116,13 +116,12 @@ pub def editorViewportLineCount(vp: EditorViewport): Int = {
 
 def isAsciiOnly(s: String): Bool = {
     let n = strLen(s);
-    let i = cell 0;
-    let ok = cell true;
-    while (@i < n && @ok) {
-        if ((strByteAt(s, @i) & 255) >= 128) { ok <- false };
-        i <- @i + 1
-    };
-    @ok
+    for (i = 0) {
+        if (i < n) {
+            if ((strByteAt(s, i) & 255) >= 128) false
+            else continue(i + 1)
+        } else true
+    }
 }
 
 def measureCodePrefix(
@@ -154,24 +153,15 @@ def xToLineByteOffset(
         let col = roundInt(codeX / maxFloat(charW, 1.0));
         clampOffset(col, n)
     } else {
-        let pos = cell 0;
-        let prevW = cell 0.0;
-        let best = cell 0;
-        let done = cell false;
-        while (@pos < n && !(@done)) {
-            let next = utf8StepRightOffset(lineText, @pos);
-            let w = measureFn(strSlice(lineText, 0, next), fontSize);
-            let mid = (@prevW + w) * 0.5;
-            if (codeX < mid) {
-                best <- @pos;
-                done <- true
-            } else {
-                prevW <- w;
-                best <- next;
-                pos <- next
-            }
-        };
-        @best
+        for (pos = 0, prevW = 0.0, best = 0) {
+            if (pos < n) {
+                let next = utf8StepRightOffset(lineText, pos);
+                let w = measureFn(strSlice(lineText, 0, next), fontSize);
+                let mid = (prevW + w) * 0.5;
+                if (codeX < mid) pos
+                else continue(next, w, next)
+            } else best
+        }
     }
 }
 
@@ -484,37 +474,35 @@ pub def editorCaretScreenRect(
 /// First index in sorted disjoint `sels` whose selection end `hi >= targetByte`.
 def lowerBoundSelByHi(sels: Vec Selection, targetByte: Int, totalLen: Int): Int = {
     let n = vecLen(sels);
-    let lo = cell 0;
-    let hi = cell n;
-    while (@lo < @hi) {
-        let mid = @lo + (@hi - @lo) / 2;
-        match vecGet(sels, mid) {
-            Some(s) -> {
-                let (_, sHi) = normalizeRange(s.anchor, s.cursor, totalLen);
-                if (sHi < targetByte) { lo <- mid + 1 } else { hi <- mid }
-            },
-            None -> { hi <- mid },
-        }
-    };
-    @lo
+    for (lo = 0, hi = n) {
+        if (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            match vecGet(sels, mid) {
+                Some(s) -> {
+                    let (_, sHi) = normalizeRange(s.anchor, s.cursor, totalLen);
+                    if (sHi < targetByte) continue(mid + 1, hi) else continue(lo, mid)
+                },
+                None -> continue(lo, mid),
+            }
+        } else lo
+    }
 }
 
 /// First index in sorted disjoint `sels` whose selection start `lo > targetByte`.
 def upperBoundSelByLo(sels: Vec Selection, targetByte: Int, totalLen: Int): Int = {
     let n = vecLen(sels);
-    let lo = cell 0;
-    let hi = cell n;
-    while (@lo < @hi) {
-        let mid = @lo + (@hi - @lo) / 2;
-        match vecGet(sels, mid) {
-            Some(s) -> {
-                let (sLo, _) = normalizeRange(s.anchor, s.cursor, totalLen);
-                if (sLo <= targetByte) { lo <- mid + 1 } else { hi <- mid }
-            },
-            None -> { hi <- mid },
-        }
-    };
-    @lo
+    for (lo = 0, hi = n) {
+        if (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            match vecGet(sels, mid) {
+                Some(s) -> {
+                    let (sLo, _) = normalizeRange(s.anchor, s.cursor, totalLen);
+                    if (sLo <= targetByte) continue(mid + 1, hi) else continue(lo, mid)
+                },
+                None -> continue(lo, mid),
+            }
+        } else lo
+    }
 }
 
 /// Compute exact visible cursor index range `[loIdx, hiIdx)` overlapping byte span `[byteLo, byteHi]`
@@ -536,18 +524,17 @@ pub def editorVisibleCursorRange(
 
 def lowerBoundMatchByEnd(matches: Vec (Int, Int), targetByte: Int): Int = {
     let n = vecLen(matches);
-    let lo = cell 0;
-    let hi = cell n;
-    while (@lo < @hi) {
-        let mid = @lo + (@hi - @lo) / 2;
-        match vecGet(matches, mid) {
-            Some((_, me)) -> {
-                if (me <= targetByte) { lo <- mid + 1 } else { hi <- mid }
-            },
-            None -> { hi <- mid },
-        }
-    };
-    @lo
+    for (lo = 0, hi = n) {
+        if (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            match vecGet(matches, mid) {
+                Some((_, me)) -> {
+                    if (me <= targetByte) continue(mid + 1, hi) else continue(lo, mid)
+                },
+                None -> continue(lo, mid),
+            }
+        } else lo
+    }
 }
 
 /// Jump/scrub vertical scroll from a minimap-local `ly` coordinate using verified `minimapClickToScrollY`.
@@ -601,46 +588,48 @@ def paintMinimapRail(
     let barAlpha = if (isDark) 115 else 100;
     let lcCapped = if (lc < 1) 1 else if (lc > 100000000) 100000000 else lc;
 
-    let si = cell 0;
-    while (@si < drawnSlots) {
-        let srcLine = minimapSampleLine(@si, drawnSlots, lcCapped);
-        let (sls, sle) = bufLineRange(buf, srcLine);
-        let capEnd = if (sle - sls > 144) sls + 144 else sle;
-        let rawLine = if (capEnd > sls) bufSlice(buf, sls, capEnd) else "";
-        let rLen = strLen(rawLine);
-        if (rLen > 0) {
-            let sp = cell 0;
-            while (@sp < rLen && @sp < 48 && ((strByteAt(rawLine, @sp) & 255) == 32 || (strByteAt(rawLine, @sp) & 255) == 9)) {
-                sp <- @sp + 1
-            };
-            if (@sp < rLen) {
-                let sampleEnd = if (rLen > @sp + 96) @sp + 96 else rLen;
-                let sample = strSlice(rawLine, @sp, sampleEnd);
-                let toks = highlightVisibleLine(hlCache, docVer, lang, srcLine, sample);
-                let indentPx = minFloat(intToFloat(@sp) * 0.65, maxBarW * 0.45);
-                let barY = trackTop + intToFloat(@si) * slotPitch;
-                let penX = cell (barLeft + indentPx);
-                let rightLimit = barLeft + maxBarW;
-                let segDrawn = cell 0;
-                for (tk, sl) in toks {
-                    if (@penX < rightLimit && @segDrawn < 4) {
-                        let slen = strLen(sl);
-                        if (slen > 0) {
-                            let segW = clampFloat(intToFloat(slen) * 0.72, 2.0, rightLimit - @penX);
-                            let isBlank = (strByteAt(sl, 0) & 255) == 32;
-                            if (!isBlank) {
-                                let baseC = tokenColor(tk, pal, isDark);
-                                let mutedC = withAlpha(baseC, barAlpha);
-                                drawFillRect(p, rect(@penX, barY, segW, 1.8), mutedC);
-                                segDrawn <- @segDrawn + 1
-                            };
-                            penX <- @penX + segW + 0.6
+    for (si = 0) {
+        if (si < drawnSlots) {
+            let srcLine = minimapSampleLine(si, drawnSlots, lcCapped);
+            let (sls, sle) = bufLineRange(buf, srcLine);
+            let capEnd = if (sle - sls > 144) sls + 144 else sle;
+            let rawLine = if (capEnd > sls) bufSlice(buf, sls, capEnd) else "";
+            let rLen = strLen(rawLine);
+            if (rLen > 0) {
+                let sp = for (sp0 = 0) {
+                    if (sp0 < rLen && sp0 < 48 && ((strByteAt(rawLine, sp0) & 255) == 32 || (strByteAt(rawLine, sp0) & 255) == 9))
+                        continue(sp0 + 1)
+                    else sp0
+                };
+                if (sp < rLen) {
+                    let sampleEnd = if (rLen > sp + 96) sp + 96 else rLen;
+                    let sample = strSlice(rawLine, sp, sampleEnd);
+                    let toks = highlightVisibleLine(hlCache, docVer, lang, srcLine, sample);
+                    let indentPx = minFloat(intToFloat(sp) * 0.65, maxBarW * 0.45);
+                    let barY = trackTop + intToFloat(si) * slotPitch;
+                    let penX = cell (barLeft + indentPx);
+                    let rightLimit = barLeft + maxBarW;
+                    let segDrawn = cell 0;
+                    for (tk, sl) in toks {
+                        if (@penX < rightLimit && @segDrawn < 4) {
+                            let slen = strLen(sl);
+                            if (slen > 0) {
+                                let segW = clampFloat(intToFloat(slen) * 0.72, 2.0, rightLimit - @penX);
+                                let isBlank = (strByteAt(sl, 0) & 255) == 32;
+                                if (!isBlank) {
+                                    let baseC = tokenColor(tk, pal, isDark);
+                                    let mutedC = withAlpha(baseC, barAlpha);
+                                    drawFillRect(p, rect(@penX, barY, segW, 1.8), mutedC);
+                                    segDrawn <- @segDrawn + 1
+                                };
+                                penX <- @penX + segW + 0.6
+                            }
                         }
                     }
                 }
-            }
-        };
-        si <- @si + 1
+            };
+            continue(si + 1)
+        } else ()
     };
 
     // 2. Search match micro-ticks (stride-sampled to at most 120 ticks)
@@ -648,17 +637,18 @@ def paintMinimapRail(
     if (mCount > 0) {
         let mStep = if (mCount > 120) mCount / 120 else 1;
         let matchTickCol = if (isDark) rgba(251, 191, 36, 190) else rgba(217, 119, 6, 190);
-        let mi = cell 0;
-        while (@mi < mCount) {
-            match vecGet(searchMatches, @mi) {
-                Some((ms, _)) -> {
-                    let mln = bufByteToLine(buf, ms);
-                    let my = trackTop + (intToFloat(mln) / intToFloat(lcCapped)) * trackHf;
-                    drawFillRect(p, rect(mmX + mmW - 5.5, my, 4.0, 2.0), matchTickCol)
-                },
-                None -> (),
-            };
-            mi <- @mi + mStep
+        for (mi = 0) {
+            if (mi < mCount) {
+                match vecGet(searchMatches, mi) {
+                    Some((ms, _)) -> {
+                        let mln = bufByteToLine(buf, ms);
+                        let my = trackTop + (intToFloat(mln) / intToFloat(lcCapped)) * trackHf;
+                        drawFillRect(p, rect(mmX + mmW - 5.5, my, 4.0, 2.0), matchTickCol)
+                    },
+                    None -> (),
+                };
+                continue(mi + mStep)
+            } else ()
         }
     };
 
@@ -666,17 +656,18 @@ def paintMinimapRail(
     let sels = bufSelectionsVec(buf);
     let sCount = vecLen(sels);
     let sStep = if (sCount > 240) sCount / 240 else 1;
-    let ci = cell 0;
-    while (@ci < sCount) {
-        match vecGet(sels, @ci) {
-            Some(s) -> {
-                let cln = bufByteToLine(buf, s.cursor);
-                let cy = trackTop + (intToFloat(cln) / intToFloat(lcCapped)) * trackHf;
-                drawFillRect(p, rect(mmX + 2.0, cy, 4.5, 2.2), withAlpha(accentCol, 210))
-            },
-            None -> (),
-        };
-        ci <- @ci + sStep
+    for (ci = 0) {
+        if (ci < sCount) {
+            match vecGet(sels, ci) {
+                Some(s) -> {
+                    let cln = bufByteToLine(buf, s.cursor);
+                    let cy = trackTop + (intToFloat(cln) / intToFloat(lcCapped)) * trackHf;
+                    drawFillRect(p, rect(mmX + 2.0, cy, 4.5, 2.2), withAlpha(accentCol, 210))
+                },
+                None -> (),
+            };
+            continue(ci + sStep)
+        } else ()
     };
 
     // 4. Translucent viewport slider pill (via verified `minimapSliderGeom`)
@@ -782,43 +773,43 @@ def paintVirtualPrettyCanvas(
         }
     };
 
-    let ln = cell firstLine;
-    while (@ln < endLine) {
-        let dispIdx = @ln;
-        let rowY = bounds.y + editorTopPad() + intToFloat(dispIdx) * lh - sy;
+    for (dispIdx = firstLine) {
+        if (dispIdx < endLine) {
+            let rowY = bounds.y + editorTopPad() + intToFloat(dispIdx) * lh - sy;
 
-        // 1. Active line / Jump flash background
-        if (dispIdx == hlLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), jumpFlashBg)
-        } else if (dispIdx == caretDispLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
-        };
+            // 1. Active line / Jump flash background
+            if (dispIdx == hlLine) {
+                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), jumpFlashBg)
+            } else if (dispIdx == caretDispLine) {
+                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
+            };
 
-        // 2. Right-aligned virtual line number in gutter
-        let numStr = intToStr(dispIdx + 1);
-        let numW = intToFloat(strLen(numStr)) * 7.0;
-        let numX = bounds.x + gutterW - 22.0 - numW;
-        let numCol = if (dispIdx == caretDispLine) gutterActiveInk else gutterInk;
-        drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+            // 2. Right-aligned virtual line number in gutter
+            let numStr = intToStr(dispIdx + 1);
+            let numW = intToFloat(strLen(numStr)) * 7.0;
+            let numX = bounds.x + gutterW - 22.0 - numW;
+            let numCol = if (dispIdx == caretDispLine) gutterActiveInk else gutterInk;
+            drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
 
-        match vpProjectDisplayLine(vpPretty, tape, dispIdx) {
-            Some(vln) -> {
-                // 3. Clickable fold chevron (`▾` / `▸`) for non-empty containers
-                if (vln.isFoldable) {
-                    let glyph = if (vln.isFolded) "▸" else "▾";
-                    drawTextRunEx(p, bounds.x + gutterW - 15.0, rowY + gutterBaselineOffset, 14.0, badgeFont, chevCol, glyph, false)
-                };
-
-                // 4. Subtle vertical indent guides (capped at 24 levels)
-                let gdMax = if (vln.depth > 24) 24 else vln.depth;
-                let gd = cell 1;
-                while (@gd <= gdMax) {
-                    let gx = codeX0 + intToFloat((@gd - 1) * 2) * charW + 3.0;
-                    if (gx > bounds.x + gutterW + 1.0 && gx < codeRightX) {
-                        drawFillRect(p, rect(gx, rowY, 1.0, lh), guideCol)
+            match vpProjectDisplayLine(vpPretty, tape, dispIdx) {
+                Some(vln) -> {
+                    // 3. Clickable fold chevron (`▾` / `▸`) for non-empty containers
+                    if (vln.isFoldable) {
+                        let glyph = if (vln.isFolded) "▸" else "▾";
+                        drawTextRunEx(p, bounds.x + gutterW - 15.0, rowY + gutterBaselineOffset, 14.0, badgeFont, chevCol, glyph, false)
                     };
-                    gd <- @gd + 1
-                };
+
+                    // 4. Subtle vertical indent guides (capped at 24 levels)
+                    let gdMax = if (vln.depth > 24) 24 else vln.depth;
+                    for (gd = 1) {
+                        if (gd <= gdMax) {
+                            let gx = codeX0 + intToFloat((gd - 1) * 2) * charW + 3.0;
+                            if (gx > bounds.x + gutterW + 1.0 && gx < codeRightX) {
+                                drawFillRect(p, rect(gx, rowY, 1.0, lh), guideCol)
+                            };
+                            continue(gd + 1)
+                        } else ()
+                    };
 
                 // 5. Selection highlight on key or value span
                 if (selHi > selLo) {
@@ -919,7 +910,8 @@ def paintVirtualPrettyCanvas(
             }
         };
 
-        ln <- dispIdx + 1
+        continue(dispIdx + 1)
+        } else ()
     };
 
     // 8. Minimalist scrollbar thumb
@@ -1248,151 +1240,155 @@ def paintRawEditorCanvas(
     let visStartByte = if (firstLine < endLine) bufLineStartByte(buf, firstLine) else 0;
     let matchStartIdx = if (matchCount > 0) lowerBoundMatchByEnd(searchMatches, visStartByte) else 0;
 
-    let ln = cell firstLine;
-    while (@ln < endLine) {
-        let lineIdx = @ln;
-        let rowY = bounds.y + editorTopPad() + intToFloat(lineIdx) * lh - sy;
-        let (ls, le) = bufLineRange(buf, lineIdx);
-        let fullLineLen = le - ls;
+    for (lineIdx = firstLine) {
+        if (lineIdx < endLine) {
+            let rowY = bounds.y + editorTopPad() + intToFloat(lineIdx) * lh - sy;
+            let (ls, le) = bufLineRange(buf, lineIdx);
+            let fullLineLen = le - ls;
 
-        // Zero Line Materialization: normal lines read full line; mega-lines (>4096B) slice ONLY
-        // the visible horizontal column window `[winStart, winEnd)` in O(log N)!
-        let isMegaLine = fullLineLen > 4096;
-        let (winStart, winEnd, winText) = if (isMegaLine) {
-            sliceViewportWindow(buf, lineIdx, firstCol, visCols)
-        } else {
-            (ls, le, if (le > ls) bufSlice(buf, ls, le) else "")
-        };
-        let winLen = strLen(winText);
-        let winX0 = if (isMegaLine) codeX0 + intToFloat(firstCol) * charW else codeX0;
-
-        // 1. Active line or Structured-jump subtle highlight
-        if (lineIdx == hlLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), jumpFlashBg)
-        } else if (lineIdx == caretLine) {
-            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
-        };
-
-        // 2. Search match highlights clipped to `[winStart, winEnd]`
-        if (matchCount > 0) {
-            let mi = cell matchStartIdx;
-            while (@mi < matchCount) {
-                match vecGet(searchMatches, @mi) {
-                    Some((ms, me)) -> {
-                        if (ms > winEnd) {
-                            mi <- matchCount
-                        } else if (me > winStart) {
-                            let cLo = clampOffset(ms - winStart, winLen);
-                            let cHi = clampOffset(me - winStart, winLen);
-                            if (cHi > cLo) {
-                                let x1 = winX0 + measureCodePrefix(winText, cLo, charW, measureFn, fs);
-                                let x2 = winX0 + measureCodePrefix(winText, cHi, charW, measureFn, fs);
-                                let col = if (@mi == activeMatchIdx) activeMatchBg else matchBg;
-                                drawQuad(p, rect(x1, rowY + 1.5, maxFloat(x2 - x1, 4.0), lh - 3.0), col, col, edgesZero(), 2.5)
-                            }
-                        }
-                    },
-                    None -> { mi <- matchCount },
-                };
-                mi <- @mi + 1
-            }
-        };
-
-        // 3. O(log K) Viewport-Clipped Multi-Selection highlights on `[winStart, winEnd]`
-        let (selIdxLo, selIdxHi) = editorVisibleCursorRange(selsVec, winStart, winEnd, totalDocLen);
-        let si = cell selIdxLo;
-        while (@si < selIdxHi) {
-            match vecGet(selsVec, @si) {
-                Some(s) -> {
-                    let (selLo, selHi) = normalizeRange(s.anchor, s.cursor, totalDocLen);
-                    if (selHi > selLo && selHi > winStart && selLo <= winEnd) {
-                        let cLo = clampOffset(selLo - winStart, winLen);
-                        let cHi = clampOffset(selHi - winStart, winLen);
-                        let x1 = winX0 + measureCodePrefix(winText, cLo, charW, measureFn, fs);
-                        let x2 = if (selHi > winEnd) {
-                            winX0 + measureCodePrefix(winText, winLen, charW, measureFn, fs) + charW * 0.7
-                        } else {
-                            winX0 + measureCodePrefix(winText, cHi, charW, measureFn, fs)
-                        };
-                        let cx1 = maxFloat(x1, bounds.x + gutterW + 1.0);
-                        let cx2 = minFloat(x2, codeRightX);
-                        if (cx2 > cx1) {
-                            drawFillRect(p, rect(cx1, rowY, cx2 - cx1, lh), selBg)
-                        }
-                    }
-                },
-                None -> (),
+            // Zero Line Materialization: normal lines read full line; mega-lines (>4096B) slice ONLY
+            // the visible horizontal column window `[winStart, winEnd)` in O(log N)!
+            let isMegaLine = fullLineLen > 4096;
+            let (winStart, winEnd, winText) = if (isMegaLine) {
+                sliceViewportWindow(buf, lineIdx, firstCol, visCols)
+            } else {
+                (ls, le, if (le > ls) bufSlice(buf, ls, le) else "")
             };
-            si <- @si + 1
-        };
+            let winLen = strLen(winText);
+            let winX0 = if (isMegaLine) codeX0 + intToFloat(firstCol) * charW else codeX0;
 
-        // 4. Right-aligned muted `tabularNums` line number in gutter
-        let numStr = intToStr(lineIdx + 1);
-        let numW = intToFloat(strLen(numStr)) * 7.0;
-        let numX = bounds.x + gutterW - 14.0 - numW;
-        let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
-        drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+            // 1. Active line or Structured-jump subtle highlight
+            if (lineIdx == hlLine) {
+                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), jumpFlashBg)
+            } else if (lineIdx == caretLine) {
+                drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
+            };
 
-        // 5. Dual-Checkpoint incremental syntax-highlighted text runs strictly for `[winStart, winEnd)`
-        if (winLen > 0) {
-            let toks = highlightViewportWindow(hlCache, buf, lang, lineIdx, winStart, winEnd);
-            let penX = cell winX0;
-            for (tk, slice) in toks {
-                let sl = strLen(slice);
-                if (sl > 0) {
-                    let adv = if (isAsciiOnly(slice)) intToFloat(sl) * charW else measureFn(slice, fs);
-                    if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
-                        let availW = maxFloat(codeRightX - @penX, 0.0);
-                        let c = tokenColor(tk, pal, isDark);
-                        drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
-                    };
-                    penX <- @penX + adv
+            // 2. Search match highlights clipped to `[winStart, winEnd]`
+            if (matchCount > 0) {
+                for (mi = matchStartIdx) {
+                    if (mi < matchCount) {
+                        match vecGet(searchMatches, mi) {
+                            Some((ms, me)) -> {
+                                if (ms > winEnd) ()
+                                else {
+                                    if (me > winStart) {
+                                        let cLo = clampOffset(ms - winStart, winLen);
+                                        let cHi = clampOffset(me - winStart, winLen);
+                                        if (cHi > cLo) {
+                                            let x1 = winX0 + measureCodePrefix(winText, cLo, charW, measureFn, fs);
+                                            let x2 = winX0 + measureCodePrefix(winText, cHi, charW, measureFn, fs);
+                                            let col = if (mi == activeMatchIdx) activeMatchBg else matchBg;
+                                            drawQuad(p, rect(x1, rowY + 1.5, maxFloat(x2 - x1, 4.0), lh - 3.0), col, col, edgesZero(), 2.5)
+                                        }
+                                    };
+                                    continue(mi + 1)
+                                }
+                            },
+                            None -> (),
+                        }
+                    } else ()
                 }
-            }
-        } else if (lc == 1 && lineIdx == 0 && fullLineLen == 0 && !(@(vp.interacted)) && !hasPreedit) {
-            let mod = if (hostOs() == "macos") "⌘" else "Ctrl+";
-            let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "P for commands";
-            drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(codeAreaW - 24.0, 80.0), monoFont, gutterInk, hint, false)
-        };
+            };
 
-        // 6. O(log K) Viewport-Clipped Multi-Cursors + Vim Block Cursor + IME preedit
-        if (isFocused) {
-            let ci = cell selIdxLo;
-            while (@ci < selIdxHi) {
-                match vecGet(selsVec, @ci) {
-                    Some(s) -> {
-                        let sc = s.cursor;
-                        if (sc >= winStart && sc <= winEnd) {
-                            let relCur = clampOffset(sc - winStart, winLen);
-                            let cx = winX0 + measureCodePrefix(winText, relCur, charW, measureFn, fs);
-                            if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
-                                if (sc == cur && hasPreedit) {
-                                    let preW = maxFloat(measureFn(preedit, fs), charW);
-                                    let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
-                                    drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
-                                    drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
-                                    drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
-                                    drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
-                                } else if (blockCursor) {
-                                    let chW = if (relCur < winLen) {
-                                        let nxt = utf8StepRightOffset(winText, relCur);
-                                        let chStr = strSlice(winText, relCur, nxt);
-                                        maxFloat(if (isAsciiOnly(chStr)) charW else measureFn(chStr, fs), charW)
-                                    } else charW;
-                                    drawQuad(p, rect(cx, rowY + 1.5, chW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
+            // 3. O(log K) Viewport-Clipped Multi-Selection highlights on `[winStart, winEnd]`
+            let (selIdxLo, selIdxHi) = editorVisibleCursorRange(selsVec, winStart, winEnd, totalDocLen);
+            for (si = selIdxLo) {
+                if (si < selIdxHi) {
+                    match vecGet(selsVec, si) {
+                        Some(s) -> {
+                            let (selLo, selHi) = normalizeRange(s.anchor, s.cursor, totalDocLen);
+                            if (selHi > selLo && selHi > winStart && selLo <= winEnd) {
+                                let cLo = clampOffset(selLo - winStart, winLen);
+                                let cHi = clampOffset(selHi - winStart, winLen);
+                                let x1 = winX0 + measureCodePrefix(winText, cLo, charW, measureFn, fs);
+                                let x2 = if (selHi > winEnd) {
+                                    winX0 + measureCodePrefix(winText, winLen, charW, measureFn, fs) + charW * 0.7
                                 } else {
-                                    drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                                    winX0 + measureCodePrefix(winText, cHi, charW, measureFn, fs)
+                                };
+                                let cx1 = maxFloat(x1, bounds.x + gutterW + 1.0);
+                                let cx2 = minFloat(x2, codeRightX);
+                                if (cx2 > cx1) {
+                                    drawFillRect(p, rect(cx1, rowY, cx2 - cx1, lh), selBg)
                                 }
                             }
-                        }
-                    },
-                    None -> (),
-                };
-                ci <- @ci + 1
-            }
-        };
+                        },
+                        None -> (),
+                    };
+                    continue(si + 1)
+                } else ()
+            };
 
-        ln <- lineIdx + 1
+            // 4. Right-aligned muted `tabularNums` line number in gutter
+            let numStr = intToStr(lineIdx + 1);
+            let numW = intToFloat(strLen(numStr)) * 7.0;
+            let numX = bounds.x + gutterW - 14.0 - numW;
+            let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
+            drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+
+            // 5. Dual-Checkpoint incremental syntax-highlighted text runs strictly for `[winStart, winEnd)`
+            if (winLen > 0) {
+                let toks = highlightViewportWindow(hlCache, buf, lang, lineIdx, winStart, winEnd);
+                let penX = cell winX0;
+                for (tk, slice) in toks {
+                    let sl = strLen(slice);
+                    if (sl > 0) {
+                        let adv = if (isAsciiOnly(slice)) intToFloat(sl) * charW else measureFn(slice, fs);
+                        if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
+                            let availW = maxFloat(codeRightX - @penX, 0.0);
+                            let c = tokenColor(tk, pal, isDark);
+                            drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
+                        };
+                        penX <- @penX + adv
+                    }
+                }
+            } else if (lc == 1 && lineIdx == 0 && fullLineLen == 0 && !(@(vp.interacted)) && !hasPreedit) {
+                let mod = if (hostOs() == "macos") "⌘" else "Ctrl+";
+                let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "P for commands";
+                drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(codeAreaW - 24.0, 80.0), monoFont, gutterInk, hint, false)
+            };
+
+            // 6. O(log K) Viewport-Clipped Multi-Cursors + Vim Block Cursor + IME preedit
+            if (isFocused) {
+                for (ci = selIdxLo) {
+                    if (ci < selIdxHi) {
+                        match vecGet(selsVec, ci) {
+                            Some(s) -> {
+                                let sc = s.cursor;
+                                if (sc >= winStart && sc <= winEnd) {
+                                    let relCur = clampOffset(sc - winStart, winLen);
+                                    let cx = winX0 + measureCodePrefix(winText, relCur, charW, measureFn, fs);
+                                    if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
+                                        if (sc == cur && hasPreedit) {
+                                            let preW = maxFloat(measureFn(preedit, fs), charW);
+                                            let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
+                                            drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
+                                            drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
+                                            drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
+                                            drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                                        } else if (blockCursor) {
+                                            let chW = if (relCur < winLen) {
+                                                let nxt = utf8StepRightOffset(winText, relCur);
+                                                let chStr = strSlice(winText, relCur, nxt);
+                                                maxFloat(if (isAsciiOnly(chStr)) charW else measureFn(chStr, fs), charW)
+                                            } else charW;
+                                            drawQuad(p, rect(cx, rowY + 1.5, chW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
+                                        } else {
+                                            drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                                        }
+                                    }
+                                }
+                            },
+                            None -> (),
+                        };
+                        continue(ci + 1)
+                    } else ()
+                }
+            };
+
+            continue(lineIdx + 1)
+        } else ()
     };
 
     // 7. 120Hz GPU Vector Minimap OR minimalist scrollbar thumb

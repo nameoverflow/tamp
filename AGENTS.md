@@ -11,8 +11,9 @@
    - The existing `host/` directory (`host/tamp_io/`, `host/tamp_cli.c`, `host/linux/`) is strictly a **temporary transitional shim**; once the upstream Sidra / Carafe primitives land, the entire `host/` directory will be deleted to reach 0 lines of C.
 2. **Spec-First Formal Verification & Zero-Orphan Kernels**:
    - All decidable state-transition, bounds, indexing, bit-packing, and bidirectional mapping invariants MUST live in `*_kernel.sdr` (`verified def`) and serve as the single source of truth called directly by production hot paths (`MACOSX_DEPLOYMENT_TARGET=14.0 sidra verify --check-wired --timeout 15000`, strictly **0 orphan**).
-3. **Strict Effect & Layer Discipline**:
+3. **Strict Effect, Loop & Layer Discipline**:
    - `[lints] effect-l3 = "deny"` and `effect-accidental-l3 = "deny"` in `sidra.toml`.
+   - Zero `while` loops: **NEVER** use `while` anywhere in `src/` or `tests/`. Always use immutable state loops `for (a = init, ...) { ... continue(nextA, ...) }` (or `for x in xs { ... }` for traversal), avoiding redundant `Cell` counters.
    - Zero `carafe.flex` imports; zero `Mk*` constructor prefixes; use `cell` / `@` / `<-`.
 4. **Visual Taste**:
    - Flat, restrained minimalism: zero gradients, zero shadows on flat surfaces, crisp 1px hairline dividers, muted `tabularNums` line-number gutter, generous optical breathing room, soft diffuse shadow + hairline only on floating overlays (Command Palette, dialogs, toasts).

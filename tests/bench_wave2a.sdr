@@ -57,10 +57,11 @@ def fmtMb(bytes: Int): String = {
 def generateLargeLogFile(path: String, targetMb: Int): Int = {
     // Build a 64KB block of realistic 64-byte log lines (1024 lines per 64KB block)
     let blkB = bytesNew();
-    let i = cell 0;
-    while (@i < 1024) {
-        bytesPushStr(blkB, "2026-12-30T18:00:00Z INFO  [worker-04] req=00001234 status=200\n"); // 63 bytes
-        i <- @i + 1
+    for (i = 0) {
+        if (i < 1024) {
+            bytesPushStr(blkB, "2026-12-30T18:00:00Z INFO  [worker-04] req=00001234 status=200\n"); // 63 bytes
+            continue(i + 1)
+        } else ()
     };
     let block64k = bytesToString(blkB);
     let blockLen = strLen(block64k);
@@ -69,13 +70,14 @@ def generateLargeLogFile(path: String, targetMb: Int): Int = {
     match streamSaveOpen(path) {
         Err(e) -> panic("gen log open failed: " + e),
         Ok(w) -> {
-            let b = cell 0;
-            while (@b < totalBlocks) {
-                match streamSaveWriteStr(w, block64k, 0, blockLen) {
-                    Err(e) -> { streamSaveAbort(w); panic("gen log write failed: " + e) },
-                    Ok(_) -> (),
-                };
-                b <- @b + 1
+            for (b = 0) {
+                if (b < totalBlocks) {
+                    match streamSaveWriteStr(w, block64k, 0, blockLen) {
+                        Err(e) -> { streamSaveAbort(w); panic("gen log write failed: " + e) },
+                        Ok(_) -> (),
+                    };
+                    continue(b + 1)
+                } else ()
             };
             match streamSaveCommit(w) {
                 Err(e) -> panic("gen log commit failed: " + e),
@@ -176,18 +178,24 @@ def benchMegaSingleLine128MB(): Void = {
     //   remainder up to 128MB: valid JS statements
     let unit = "let x=1234;const y=5678;foo(x,y);"; // 33 bytes
     let blkB = bytesNew();
-    while (bytesLen(blkB) + 33 <= 65536) { bytesPushStr(blkB, unit) };
-    while (bytesLen(blkB) < 65536) { bytesPushStr(blkB, " ") };
+    for () {
+        if (bytesLen(blkB) + 33 <= 65536) { bytesPushStr(blkB, unit); continue() } else ()
+    };
+    for () {
+        if (bytesLen(blkB) < 65536) { bytesPushStr(blkB, " "); continue() } else ()
+    };
     let codeBlock64k = bytesToString(blkB); // exact 65536B, 0 newlines
 
     let commB = bytesNew();
-    let ci = cell 0;
-    while (@ci < 2048) { bytesPushStr(commB, "still_inside_50mb_block_comment_"); ci <- @ci + 1 }; // 65536B
+    for (ci = 0) {
+        if (ci < 2048) { bytesPushStr(commB, "still_inside_50mb_block_comment_"); continue(ci + 1) } else ()
+    }; // 65536B
     let commBody64k = bytesToString(commB);
 
     let strB = bytesNew();
-    let si = cell 0;
-    while (@si < 2048) { bytesPushStr(strB, "still_inside_50mb_string_values_"); si <- @si + 1 }; // 65536B
+    for (si = 0) {
+        if (si < 2048) { bytesPushStr(strB, "still_inside_50mb_string_values_"); continue(si + 1) } else ()
+    }; // 65536B
     let strBody64k = bytesToString(strB);
 
     // 763 * 65536 = 50,003,968 bytes (~50MB)
@@ -199,28 +207,29 @@ def benchMegaSingleLine128MB(): Void = {
     match streamSaveOpen(path) {
         Err(e) -> panic("gen single-line open failed: " + e),
         Ok(w) -> {
-            let b = cell 0;
-            while (@b < totalBlocks) {
-                let blk = if (@b == prefixBlocks) {
-                    "/*" + strSlice(commBody64k, 2, 65536)
-                } else if (@b == prefixBlocks + 1 || @b == prefixBlocks + 2) {
-                    commBody64k
-                } else if (@b == prefixBlocks + 3) {
-                    strSlice(commBody64k, 0, 65534) + "*/"
-                } else if (@b == prefixBlocks + 4) {
-                    "let s=\"" + strSlice(strBody64k, 7, 65536)
-                } else if (@b == prefixBlocks + 5 || @b == prefixBlocks + 6) {
-                    strBody64k
-                } else if (@b == prefixBlocks + 7) {
-                    strSlice(strBody64k, 0, 65534) + "\";"
-                } else {
-                    codeBlock64k
-                };
-                match streamSaveWriteStr(w, blk, 0, 65536) {
-                    Err(e) -> { streamSaveAbort(w); panic("gen single-line write failed: " + e) },
-                    Ok(_) -> (),
-                };
-                b <- @b + 1
+            for (b = 0) {
+                if (b < totalBlocks) {
+                    let blk = if (b == prefixBlocks) {
+                        "/*" + strSlice(commBody64k, 2, 65536)
+                    } else if (b == prefixBlocks + 1 || b == prefixBlocks + 2) {
+                        commBody64k
+                    } else if (b == prefixBlocks + 3) {
+                        strSlice(commBody64k, 0, 65534) + "*/"
+                    } else if (b == prefixBlocks + 4) {
+                        "let s=\"" + strSlice(strBody64k, 7, 65536)
+                    } else if (b == prefixBlocks + 5 || b == prefixBlocks + 6) {
+                        strBody64k
+                    } else if (b == prefixBlocks + 7) {
+                        strSlice(strBody64k, 0, 65534) + "\";"
+                    } else {
+                        codeBlock64k
+                    };
+                    match streamSaveWriteStr(w, blk, 0, 65536) {
+                        Err(e) -> { streamSaveAbort(w); panic("gen single-line write failed: " + e) },
+                        Ok(_) -> (),
+                    };
+                    continue(b + 1)
+                } else ()
             };
             match streamSaveCommit(w) {
                 Err(e) -> panic("gen single-line commit failed: " + e),
@@ -261,12 +270,13 @@ def benchMegaSingleLine128MB(): Void = {
 
     // 3. Measure steady-state horizontal scrolling single-frame latency around 50MB (100 consecutive frames!)
     let tFrame0 = monotonicNanos();
-    let f = cell 0;
-    while (@f < 100) {
-        let col = probeCommentCol + @f * 17;
-        let (ws, we, _) = sliceViewportWindow(buf, 0, col, 160);
-        let _ = highlightViewportWindow(cache, buf, "js", 0, ws, we);
-        f <- @f + 1
+    for (f = 0) {
+        if (f < 100) {
+            let col = probeCommentCol + f * 17;
+            let (ws, we, _) = sliceViewportWindow(buf, 0, col, 160);
+            let _ = highlightViewportWindow(cache, buf, "js", 0, ws, we);
+            continue(f + 1)
+        } else ()
     };
     let tAvgFrameUs = (monotonicNanos() - tFrame0) / 100 / 1000;
 
@@ -293,10 +303,11 @@ def benchMegaSingleLine128MB(): Void = {
 /// Benchmark 3: 100,000 Cursors Simultaneous Insert + 1-Step Undo + Viewport Clipping
 def bench100kCursors(): Void = {
     let b = bytesNew();
-    let i = cell 0;
-    while (@i < 100000) {
-        bytesPushStr(b, "row_000000: val=foo;\n"); // 21 bytes per line -> 2.1 MB total
-        i <- @i + 1
+    for (i = 0) {
+        if (i < 100000) {
+            bytesPushStr(b, "row_000000: val=foo;\n"); // 21 bytes per line -> 2.1 MB total
+            continue(i + 1)
+        } else ()
     };
     let text = bytesToString(b);
     let origLen = strLen(text);
@@ -304,11 +315,12 @@ def bench100kCursors(): Void = {
 
     // Place 100,000 sorted cursors (one on every line right after `val=`)
     let sels: Vec Selection = vecNew();
-    let k = cell 0;
-    while (@k < 100000) {
-        let pos = @k * 21 + 16; // points at "foo"
-        vecPush(sels, Selection { anchor: pos, cursor: pos + 3 });
-        k <- @k + 1
+    for (k = 0) {
+        if (k < 100000) {
+            let pos = k * 21 + 16; // points at "foo"
+            vecPush(sels, Selection { anchor: pos, cursor: pos + 3 });
+            continue(k + 1)
+        } else ()
     };
     let tSet0 = monotonicNanos();
     bufSetSelectionsVec(buf, sels);
@@ -329,15 +341,14 @@ def bench100kCursors(): Void = {
     let vStart = bufLineStartByte(buf, 50000);
     let vEnd = bufLineStartByte(buf, 50040) - 1;
     let tClip0 = monotonicNanos();
-    let clipIter = cell 0;
-    let clippedCount = cell 0;
-    while (@clipIter < 1000) {
-        let (lo, hi) = editorVisibleCursorRange(bufSelectionsVec(buf), vStart, vEnd, bufLen(buf));
-        clippedCount <- hi - lo;
-        clipIter <- @clipIter + 1
+    let clippedCount = for (clipIter = 0, lastCount = 0) {
+        if (clipIter < 1000) {
+            let (lo, hi) = editorVisibleCursorRange(bufSelectionsVec(buf), vStart, vEnd, bufLen(buf));
+            continue(clipIter + 1, hi - lo)
+        } else lastCount
     };
     let tClipAvgNs = (monotonicNanos() - tClip0) / 1000;
-    assertOk(@clippedCount == 40, "viewport clipped 100,000 cursors down to exactly 40");
+    assertOk(clippedCount == 40, "viewport clipped 100,000 cursors down to exactly 40");
 
     // 3. Single-step O(1) structural-sharing Undo of all 100,000 edits!
     let tUndo0 = monotonicNanos();

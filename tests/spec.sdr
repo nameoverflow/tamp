@@ -455,15 +455,14 @@ def testCodeMinimapGeometry(): Void = {
     check(editorMinimapWidth(960.0, false) == 0.0, "minimap hides when toggled off");
 
     // 2. Uniform sampling on 100,000-line file stays strictly monotonic & bounded
-    let prev = cell (-1);
-    let slot = cell 0;
-    while (@slot < 240) {
-        let ln = minimapSampleLine(@slot, 240, 100000);
-        check(ln >= 0 && ln < 100000 && ln >= @prev, "minimap sample monotonic & in bounds");
-        prev <- ln;
-        slot <- @slot + 1
+    let lastLn = for (slot = 0, prev = -1) {
+        if (slot < 240) {
+            let ln = minimapSampleLine(slot, 240, 100000);
+            check(ln >= 0 && ln < 100000 && ln >= prev, "minimap sample monotonic & in bounds");
+            continue(slot + 1, ln)
+        } else prev
     };
-    check(@prev > 99000, "minimap reaches end of 100k-line document");
+    check(lastLn > 99000, "minimap reaches end of 100k-line document");
 
     // 3. Viewport slider & click-to-scroll mapping
     let (sy0, sh0) = minimapSliderGeom(0, 700, 210000, 700, 24);
@@ -489,20 +488,20 @@ def testStructuredJsonYamlToml(): Void = {
             let expAll = setAllStructuredExpanded(root, true);
             let rows = flattenStructuredTree(root, expAll, "");
             check(vecLen(rows) == 7, "JSON total flattened rows");
-            let foundPort0 = cell false;
-            let i = cell 0;
-            while (@i < vecLen(rows)) {
-                match vecGet(rows, @i) {
-                    Some(r) if (r.path == "root.server.ports[0]") -> {
-                        check(r.line == 4, "JSON ports[0] exact line 4");
-                        check(r.rawValue == "8080", "JSON ports[0] value");
-                        foundPort0 <- true
-                    },
-                    _ -> (),
-                };
-                i <- @i + 1
+            let foundPort0 = for (i = 0, found = false) {
+                if (i < vecLen(rows)) {
+                    let hit = match vecGet(rows, i) {
+                        Some(r) if (r.path == "root.server.ports[0]") -> {
+                            check(r.line == 4, "JSON ports[0] exact line 4");
+                            check(r.rawValue == "8080", "JSON ports[0] value");
+                            true
+                        },
+                        _ -> false,
+                    };
+                    continue(i + 1, found || hit)
+                } else found
             };
-            check(@foundPort0, "found root.server.ports[0]");
+            check(foundPort0, "found root.server.ports[0]");
             let filtered = flattenStructuredTree(root, mapNew(), "8443");
             check(vecLen(filtered) >= 3, "JSON filter includes ancestor chain to 8443")
         },
@@ -518,26 +517,25 @@ def testStructuredJsonYamlToml(): Void = {
         Ok(root) -> {
             let expAll = setAllStructuredExpanded(root, true);
             let rows = flattenStructuredTree(root, expAll, "");
-            let foundRoute = cell false;
-            let foundNotes = cell false;
-            let i = cell 0;
-            while (@i < vecLen(rows)) {
-                match vecGet(rows, @i) {
-                    Some(r) if (r.path == "root.routes[1].path") -> {
-                        check(r.rawValue == "/health", "YAML seq-map value");
-                        check(r.line == 9, "YAML exact line 9");
-                        foundRoute <- true
-                    },
-                    Some(r) if (r.path == "root.notes") -> {
-                        check(strContains(r.rawValue, "line one") && strContains(r.rawValue, "line two"), "YAML block scalar");
-                        foundNotes <- true
-                    },
-                    _ -> (),
-                };
-                i <- @i + 1
+            let (foundRoute, foundNotes) = for (i = 0, fr = false, fn_ = false) {
+                if (i < vecLen(rows)) {
+                    let (hr, hn) = match vecGet(rows, i) {
+                        Some(r) if (r.path == "root.routes[1].path") -> {
+                            check(r.rawValue == "/health", "YAML seq-map value");
+                            check(r.line == 9, "YAML exact line 9");
+                            (true, false)
+                        },
+                        Some(r) if (r.path == "root.notes") -> {
+                            check(strContains(r.rawValue, "line one") && strContains(r.rawValue, "line two"), "YAML block scalar");
+                            (false, true)
+                        },
+                        _ -> (false, false),
+                    };
+                    continue(i + 1, fr || hr, fn_ || hn)
+                } else (fr, fn_)
             };
-            check(@foundRoute, "found YAML root.routes[1].path");
-            check(@foundNotes, "found YAML block scalar")
+            check(foundRoute, "found YAML root.routes[1].path");
+            check(foundNotes, "found YAML block scalar")
         },
     };
     match parseStructured(FmtYaml, "a: 1\n\tb: 2\n") {
@@ -551,20 +549,20 @@ def testStructuredJsonYamlToml(): Void = {
         Ok(root) -> {
             let expAll = setAllStructuredExpanded(root, true);
             let rows = flattenStructuredTree(root, expAll, "");
-            let foundPort = cell false;
-            let i = cell 0;
-            while (@i < vecLen(rows)) {
-                match vecGet(rows, @i) {
-                    Some(r) if (r.path == "root.server.port") -> {
-                        check(r.line == 5, "TOML server.port exact line 5");
-                        check(r.rawValue == "9000", "TOML server.port value");
-                        foundPort <- true
-                    },
-                    _ -> (),
-                };
-                i <- @i + 1
+            let foundPort = for (i = 0, found = false) {
+                if (i < vecLen(rows)) {
+                    let hit = match vecGet(rows, i) {
+                        Some(r) if (r.path == "root.server.port") -> {
+                            check(r.line == 5, "TOML server.port exact line 5");
+                            check(r.rawValue == "9000", "TOML server.port value");
+                            true
+                        },
+                        _ -> false,
+                    };
+                    continue(i + 1, found || hit)
+                } else found
             };
-            check(@foundPort, "found TOML root.server.port")
+            check(foundPort, "found TOML root.server.port")
         },
     };
     match parseStructured(FmtToml, "name = \"unterminated\n") {
@@ -575,14 +573,15 @@ def testStructuredJsonYamlToml(): Void = {
 
 def testLargeFilePerformance(): Void = {
     let b = bytesNew();
-    let i = cell 0;
-    while (@i < 100000) {
-        bytesPushStr(b, "  \"item_");
-        bytesPushStr(b, intToStr(@i));
-        bytesPushStr(b, "\": {\"id\": ");
-        bytesPushStr(b, intToStr(@i));
-        bytesPushStr(b, ", \"active\": true},\n");
-        i <- @i + 1
+    for (i = 0) {
+        if (i < 100000) {
+            bytesPushStr(b, "  \"item_");
+            bytesPushStr(b, intToStr(i));
+            bytesPushStr(b, "\": {\"id\": ");
+            bytesPushStr(b, intToStr(i));
+            bytesPushStr(b, ", \"active\": true},\n");
+            continue(i + 1)
+        } else ()
     };
     let bigText = bytesToString(b);
     let bigBytes = strLen(bigText);
@@ -596,29 +595,27 @@ def testLargeFilePerformance(): Void = {
     let t1 = monotonicNanos();
     let (vLo, vHi) = visibleLineRange(50000 * 21, 840, 21, lc, 2);
     let hlCache = lineHighlightCacheNew();
-    let ln = cell vLo;
-    let visChars = cell 0;
-    while (@ln < vHi) {
-        let s = bufGetLine(buf, @ln);
-        let _ = highlightVisibleLine(hlCache, 0, "json", @ln, s);
-        visChars <- @visChars + strLen(s);
-        ln <- @ln + 1
+    let visChars = for (ln = vLo, chars = 0) {
+        if (ln < vHi) {
+            let s = bufGetLine(buf, ln);
+            let _ = highlightVisibleLine(hlCache, 0, "json", ln, s);
+            continue(ln + 1, chars + strLen(s))
+        } else chars
     };
     let tViewportUs = (monotonicNanos() - t1) / 1000;
-    check(@visChars > 1000, "viewport read non-empty");
+    check(visChars > 1000, "viewport read non-empty");
 
     // Measure 240-slot minimap uniform sample pass on 100k-line file
     let tMm0 = monotonicNanos();
-    let ms = cell 0;
-    let mmHits = cell 0;
-    while (@ms < 240) {
-        let sln = minimapSampleLine(@ms, 240, lc);
-        let line = bufGetLine(buf, sln);
-        if (strLen(line) > 0) { mmHits <- @mmHits + 1 };
-        ms <- @ms + 1
+    let mmHits = for (ms = 0, hits = 0) {
+        if (ms < 240) {
+            let sln = minimapSampleLine(ms, 240, lc);
+            let line = bufGetLine(buf, sln);
+            continue(ms + 1, if (strLen(line) > 0) hits + 1 else hits)
+        } else hits
     };
     let tMinimapUs = (monotonicNanos() - tMm0) / 1000;
-    check(@mmHits > 200, "minimap sampled non-empty lines");
+    check(mmHits > 200, "minimap sampled non-empty lines");
 
     let t2 = monotonicNanos();
     let midOff = bufLineColToOffset(buf, 50000, 4);
@@ -629,15 +626,16 @@ def testLargeFilePerformance(): Void = {
 
     let jb = bytesNew();
     bytesPushStr(jb, "{\n  \"records\": [\n");
-    let j = cell 0;
-    while (@j < 2000) {
-        bytesPushStr(jb, "    {\"id\": ");
-        bytesPushStr(jb, intToStr(@j));
-        bytesPushStr(jb, ", \"name\": \"node_");
-        bytesPushStr(jb, intToStr(@j));
-        bytesPushStr(jb, "\", \"ok\": true}");
-        if (@j + 1 < 2000) { bytesPushStr(jb, ",\n") } else { bytesPushStr(jb, "\n") };
-        j <- @j + 1
+    for (j = 0) {
+        if (j < 2000) {
+            bytesPushStr(jb, "    {\"id\": ");
+            bytesPushStr(jb, intToStr(j));
+            bytesPushStr(jb, ", \"name\": \"node_");
+            bytesPushStr(jb, intToStr(j));
+            bytesPushStr(jb, "\", \"ok\": true}");
+            if (j + 1 < 2000) { bytesPushStr(jb, ",\n") } else { bytesPushStr(jb, "\n") };
+            continue(j + 1)
+        } else ()
     };
     bytesPushStr(jb, "  ]\n}");
     let bigJson = bytesToString(jb);
@@ -729,10 +727,8 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
 
     bufSetSelection(buf, bufLen(buf), bufLen(buf));
     let piecesBefore = bufPieceCount(buf);
-    let k = cell 0;
-    while (@k < 200) {
-        bufInsertText(buf, "a");
-        k <- @k + 1
+    for (k = 0) {
+        if (k < 200) { bufInsertText(buf, "a"); continue(k + 1) } else ()
     };
     // Continuous typing coalesces into at most 1 extra SrcAdd piece (NOT 200 pieces!)
     check(bufPieceCount(buf) <= piecesBefore + 1, "continuous typing coalesced into <= 1 add piece");
@@ -740,10 +736,11 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
 
     // 2. Zero-line-materialization `sliceViewportWindow` on a 128KB single-line buffer
     let megaB = bytesNew();
-    let mi = cell 0;
-    while (@mi < 2048) {
-        bytesPushStr(megaB, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); // 64B
-        mi <- @mi + 1
+    for (mi = 0) {
+        if (mi < 2048) {
+            bytesPushStr(megaB, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); // 64B
+            continue(mi + 1)
+        } else ()
     };
     let megaBuf = bufFromString(bytesToString(megaB));
     check(bufLineCount(megaBuf) == 1, "mega single line has 1 line");
@@ -754,10 +751,11 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
     // 3. Real `mmap` + SIMD 64KB chunk open + 1-byte edit + streaming atomic save (cross-platform path)
     let tmpPath = "tamp_spec_mmap_save_test.log";
     let sb = bytesNew();
-    let si = cell 0;
-    while (@si < 3000) {
-        bytesPushStr(sb, "line_" + intToStr(@si) + "_payload_0123456789abcdef\n");
-        si <- @si + 1
+    for (si = 0) {
+        if (si < 3000) {
+            bytesPushStr(sb, "line_" + intToStr(si) + "_payload_0123456789abcdef\n");
+            continue(si + 1)
+        } else ()
     };
     let origStr = bytesToString(sb);
     match writeFile(tmpPath, origStr) {
@@ -794,10 +792,11 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
     //    (a) 64-line sparse checkpoints + multi-line block comment + localized Early-Stop
     let cb = bytesNew();
     bytesPushStr(cb, "let head = 1;\n");
-    let li = cell 0;
-    while (@li < 90) {
-        bytesPushStr(cb, "let v_" + intToStr(@li) + " = " + intToStr(@li) + ";\n");
-        li <- @li + 1
+    for (li = 0) {
+        if (li < 90) {
+            bytesPushStr(cb, "let v_" + intToStr(li) + " = " + intToStr(li) + ";\n");
+            continue(li + 1)
+        } else ()
     };
     let codeBuf = bufFromString(bytesToString(cb));
     let hlCache = lineHighlightCacheNew();
@@ -833,8 +832,9 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
     let jBufB = bytesNew();
     bytesPushStr(jBufB, "{\"prefix\": \""); // 12 bytes
     // Pad up to byte 4095 with 'x' (4095 - 12 = 4083 'x's)
-    let px = cell 0;
-    while (@px < 4083) { bytesPushStr(jBufB, "x"); px <- @px + 1 };
+    for (px = 0) {
+        if (px < 4083) { bytesPushStr(jBufB, "x"); continue(px + 1) } else ()
+    };
     // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
     bytesPushStr(jBufB, "\\\"still_in_string_after_4k\", \"target_key\"   : 42}");
     let jBuf = bufFromString(bytesToString(jBufB));
@@ -854,10 +854,8 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
 
     // 5. Vectorized 10,000-cursor simultaneous edit + O(1) Undo + O(log K) viewport cursor clipping
     let mcb = bytesNew();
-    let ci = cell 0;
-    while (@ci < 10000) {
-        bytesPushStr(mcb, "item=foo\n");
-        ci <- @ci + 1
+    for (ci = 0) {
+        if (ci < 10000) { bytesPushStr(mcb, "item=foo\n"); continue(ci + 1) } else ()
     };
     let mcBuf = bufFromString(bytesToString(mcb));
     let matched = bufSelectAllOccurrences(mcBuf, "foo", true);
@@ -931,8 +929,9 @@ def testWave2bJsonTapeVirtualPrettyAndStructured(): Void = {
     // Build a >8KB single-line JSON with `\"` straddling exact byte 4095/4096 AND `\\"` straddling 63/64!
     let jb = bytesNew();
     bytesPushStr(jb, "{\"pad\":\""); // 8 bytes
-    let pi = cell 0;
-    while (@pi < 4087) { bytesPushStr(jb, "x"); pi <- @pi + 1 }; // byte 4095 is next!
+    for (pi = 0) {
+        if (pi < 4087) { bytesPushStr(jb, "x"); continue(pi + 1) } else ()
+    }; // byte 4095 is next!
     // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
     bytesPushStr(jb, "\\\"after4k\",\"afterKey\":12345}");
     let j4kBuf = bufFromString(bytesToString(jb));

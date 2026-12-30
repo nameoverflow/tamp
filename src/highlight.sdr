@@ -40,11 +40,12 @@ use tamp.buffer.{
 def lowerExt(s: String): String = {
     let n = strLen(s);
     let b = bytesNew();
-    let i = cell 0;
-    while (@i < n) {
-        let ch = strByteAt(s, @i) & 255;
-        bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
-        i <- @i + 1
+    for (i = 0) {
+        if (i < n) {
+            let ch = strByteAt(s, i) & 255;
+            bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
+            continue(i + 1)
+        } else ()
     };
     bytesToString(b)
 }
@@ -211,9 +212,6 @@ pub def advanceLexerStateRange(lang: String, text: String, startOff: Int, endOff
         let tLen = strLen(text);
         let s0 = if (startOff < 0) 0 else if (startOff > tLen) tLen else startOff;
         let n = if (endOff < s0) s0 else if (endOff > tLen) tLen else endOff;
-        let mode = cell lexerStateMode(startState);
-        let flags = cell lexerStateFlags(startState);
-        let depth = cell lexerStateDepth(startState);
         let cComm = langHasCComments(lang);
         let nestedComm = langHasNestedBlockComments(lang);
         let hashComm = langHasHashComments(lang);
@@ -224,199 +222,131 @@ pub def advanceLexerStateRange(lang: String, text: String, startOff: Int, endOff
         let isSql = lang == "sql";
         let isHtml = lang == "html";
 
-        let i = cell s0;
-        while (@i < n) {
-            let b = strByteAt(text, @i) & 255;
-            let m = @mode;
-            if (m == 0) {
-                // LS_NORMAL
-                if (b == 10) {
-                    flags <- @flags & 2; // preserve JSON expect_key across newlines
-                    i <- @i + 1
-                } else if (cComm && b == 47 && @i + 1 < n) {
-                    let nb = strByteAt(text, @i + 1) & 255;
-                    if (nb == 47) {
-                        mode <- 5; flags <- 0; depth <- 0;
-                        i <- @i + 2
-                    } else if (nb == 42) {
-                        mode <- 4; flags <- 0; depth <- 1;
-                        i <- @i + 2
+        let (endMode, endFlags, endDepth) = for (
+            i = s0,
+            mode = lexerStateMode(startState),
+            flags = lexerStateFlags(startState),
+            depth = lexerStateDepth(startState)
+        ) {
+            if (i < n) {
+                let b = strByteAt(text, i) & 255;
+                if (mode == 0) {
+                    // LS_NORMAL
+                    if (b == 10) {
+                        continue(i + 1, mode, flags & 2, depth) // preserve JSON expect_key across newlines
+                    } else if (cComm && b == 47 && i + 1 < n) {
+                        let nb = strByteAt(text, i + 1) & 255;
+                        if (nb == 47) continue(i + 2, 5, 0, 0)
+                        else if (nb == 42) continue(i + 2, 4, 0, 1)
+                        else continue(i + 1, mode, flags, depth)
+                    } else if (hashComm && b == 35) {
+                        continue(i + 1, 5, 0, 0)
+                    } else if (isSql && b == 45 && i + 1 < n && (strByteAt(text, i + 1) & 255) == 45) {
+                        continue(i + 2, 5, 0, 0)
+                    } else if (isHtml && b == 60 && i + 3 < n
+                        && (strByteAt(text, i + 1) & 255) == 33
+                        && (strByteAt(text, i + 2) & 255) == 45
+                        && (strByteAt(text, i + 3) & 255) == 45) {
+                        continue(i + 4, 8, 0, 0)
+                    } else if (b == 34) {
+                        if (hasTriple && i + 2 < n
+                            && (strByteAt(text, i + 1) & 255) == 34
+                            && (strByteAt(text, i + 2) & 255) == 34) {
+                            continue(i + 3, 6, 0, 0)
+                        } else {
+                            // Preserve FLAG_JSON_EXPECT_KEY (bit 1 = 2) inside double-quoted strings!
+                            continue(i + 1, 1, if (isJson) (flags & 2) else 0, 0)
+                        }
+                    } else if (hasSQuote && b == 39) {
+                        if (hasTriple && i + 2 < n
+                            && (strByteAt(text, i + 1) & 255) == 39
+                            && (strByteAt(text, i + 2) & 255) == 39) {
+                            continue(i + 3, 7, 0, 0)
+                        } else {
+                            continue(i + 1, 2, 0, 0)
+                        }
+                    } else if (hasTick && b == 96) {
+                        continue(i + 1, 3, 0, 0)
                     } else {
-                        i <- @i + 1
+                        let nf = if (isJson) {
+                            if (b == 123) flags | 2        // '{' -> expect key
+                            else if (b == 58) flags & 13   // ':' -> expect value
+                            else if (b == 91) flags & 13   // '[' -> array elements (values)
+                            else if (b == 44) flags | 2    // ',' -> potential next key (lookahead refines)
+                            else if (b == 125 || b == 93) flags & 13
+                            else flags
+                        } else flags;
+                        continue(i + 1, mode, nf, depth)
                     }
-                } else if (hashComm && b == 35) {
-                    mode <- 5; flags <- 0; depth <- 0;
-                    i <- @i + 1
-                } else if (isSql && b == 45 && @i + 1 < n && (strByteAt(text, @i + 1) & 255) == 45) {
-                    mode <- 5; flags <- 0; depth <- 0;
-                    i <- @i + 2
-                } else if (isHtml && b == 60 && @i + 3 < n
-                    && (strByteAt(text, @i + 1) & 255) == 33
-                    && (strByteAt(text, @i + 2) & 255) == 45
-                    && (strByteAt(text, @i + 3) & 255) == 45) {
-                    mode <- 8; flags <- 0; depth <- 0;
-                    i <- @i + 4
-                } else if (b == 34) {
-                    if (hasTriple && @i + 2 < n
-                        && (strByteAt(text, @i + 1) & 255) == 34
-                        && (strByteAt(text, @i + 2) & 255) == 34) {
-                        mode <- 6; flags <- 0; depth <- 0;
-                        i <- @i + 3
+                } else if (mode == 1) {
+                    // LS_STR_DOUBLE
+                    if ((flags & 1) != 0) continue(i + 1, mode, flags & 14, depth)
+                    else if (b == 92) continue(i + 1, mode, flags | 1, depth)
+                    else if (b == 34) continue(i + 1, 0, if (isJson) (flags & 2) else 0, depth)
+                    else if (b == 10 && !isJson) continue(i + 1, 0, 0, depth)
+                    else continue(i + 1, mode, flags, depth)
+                } else if (mode == 2) {
+                    // LS_STR_SINGLE
+                    if ((flags & 1) != 0) continue(i + 1, mode, flags & 14, depth)
+                    else if (b == 92) continue(i + 1, mode, flags | 1, depth)
+                    else if (b == 39 || b == 10) continue(i + 1, 0, 0, depth)
+                    else continue(i + 1, mode, flags, depth)
+                } else if (mode == 3) {
+                    // LS_STR_TEMPLATE (`...` spans multiple lines)
+                    if ((flags & 1) != 0) continue(i + 1, mode, flags & 14, depth)
+                    else if (b == 92) continue(i + 1, mode, flags | 1, depth)
+                    else if (b == 96) continue(i + 1, 0, 0, depth)
+                    else continue(i + 1, mode, flags, depth)
+                } else if (mode == 4) {
+                    // LS_BLOCK_COMMENT (/* ... */, preserves `*` and `/` across 4KB boundary via flags 4 and 8)
+                    if ((flags & 4) != 0 && b == 47) {
+                        let d = if (depth > 1) depth - 1 else 0;
+                        if (d == 0) continue(i + 1, 0, 0, 0)
+                        else continue(i + 1, mode, 0, d)
+                    } else if (nestedComm && (flags & 8) != 0 && b == 42) {
+                        continue(i + 1, mode, 0, if (depth < 255) depth + 1 else 255)
+                    } else if (b == 42) {
+                        continue(i + 1, mode, 4, depth)
+                    } else if (nestedComm && b == 47) {
+                        continue(i + 1, mode, 8, depth)
                     } else {
-                        mode <- 1;
-                        // Preserve FLAG_JSON_EXPECT_KEY (bit 1 = 2) inside double-quoted strings!
-                        flags <- if (isJson) (@flags & 2) else 0;
-                        depth <- 0;
-                        i <- @i + 1
+                        continue(i + 1, mode, 0, depth)
                     }
-                } else if (hasSQuote && b == 39) {
-                    if (hasTriple && @i + 2 < n
-                        && (strByteAt(text, @i + 1) & 255) == 39
-                        && (strByteAt(text, @i + 2) & 255) == 39) {
-                        mode <- 7; flags <- 0; depth <- 0;
-                        i <- @i + 3
-                    } else {
-                        mode <- 2; flags <- 0; depth <- 0;
-                        i <- @i + 1
-                    }
-                } else if (hasTick && b == 96) {
-                    mode <- 3; flags <- 0; depth <- 0;
-                    i <- @i + 1
+                } else if (mode == 5) {
+                    // LS_LINE_COMMENT -> resets ONLY on `\n` (critical for 10MB single-line comments!)
+                    if (b == 10) continue(i + 1, 0, 0, 0)
+                    else continue(i + 1, mode, flags, depth)
+                } else if (mode == 6) {
+                    // LS_TRIPLE_DOUBLE
+                    if ((flags & 1) != 0) continue(i + 1, mode, 0, depth)
+                    else if (b == 92) continue(i + 1, mode, 1, depth)
+                    else if (b == 34 && i + 2 < n
+                        && (strByteAt(text, i + 1) & 255) == 34
+                        && (strByteAt(text, i + 2) & 255) == 34) {
+                        continue(i + 3, 0, 0, 0)
+                    } else continue(i + 1, mode, flags, depth)
+                } else if (mode == 7) {
+                    // LS_TRIPLE_SINGLE
+                    if ((flags & 1) != 0) continue(i + 1, mode, 0, depth)
+                    else if (b == 92) continue(i + 1, mode, 1, depth)
+                    else if (b == 39 && i + 2 < n
+                        && (strByteAt(text, i + 1) & 255) == 39
+                        && (strByteAt(text, i + 2) & 255) == 39) {
+                        continue(i + 3, 0, 0, 0)
+                    } else continue(i + 1, mode, flags, depth)
+                } else if (mode == 8) {
+                    // LS_HTML_COMMENT
+                    if (b == 45 && i + 2 < n
+                        && (strByteAt(text, i + 1) & 255) == 45
+                        && (strByteAt(text, i + 2) & 255) == 62) {
+                        continue(i + 3, 0, 0, 0)
+                    } else continue(i + 1, mode, flags, depth)
                 } else {
-                    if (isJson) {
-                        if (b == 123) { flags <- @flags | 2 }       // '{' -> expect key
-                        else if (b == 58) { flags <- @flags & 13 }  // ':' -> expect value
-                        else if (b == 91) { flags <- @flags & 13 }  // '[' -> array elements (values)
-                        else if (b == 44) { flags <- @flags | 2 }   // ',' -> potential next key (lookahead refines)
-                        else if (b == 125 || b == 93) { flags <- @flags & 13 }
-                    };
-                    i <- @i + 1
+                    continue(i + 1, 0, 0, 0)
                 }
-            } else if (m == 1) {
-                // LS_STR_DOUBLE
-                if ((@flags & 1) != 0) {
-                    flags <- @flags & 14; // clear escape bit
-                    i <- @i + 1
-                } else if (b == 92) {
-                    flags <- @flags | 1;
-                    i <- @i + 1
-                } else if (b == 34) {
-                    mode <- 0;
-                    flags <- if (isJson) (@flags & 2) else 0;
-                    i <- @i + 1
-                } else if (b == 10 && !isJson) {
-                    // Single-line string terminates on newline in code langs
-                    mode <- 0; flags <- 0;
-                    i <- @i + 1
-                } else {
-                    i <- @i + 1
-                }
-            } else if (m == 2) {
-                // LS_STR_SINGLE
-                if ((@flags & 1) != 0) {
-                    flags <- @flags & 14;
-                    i <- @i + 1
-                } else if (b == 92) {
-                    flags <- @flags | 1;
-                    i <- @i + 1
-                } else if (b == 39 || b == 10) {
-                    mode <- 0; flags <- 0;
-                    i <- @i + 1
-                } else {
-                    i <- @i + 1
-                }
-            } else if (m == 3) {
-                // LS_STR_TEMPLATE (`...` spans multiple lines)
-                if ((@flags & 1) != 0) {
-                    flags <- @flags & 14;
-                    i <- @i + 1
-                } else if (b == 92) {
-                    flags <- @flags | 1;
-                    i <- @i + 1
-                } else if (b == 96) {
-                    mode <- 0; flags <- 0;
-                    i <- @i + 1
-                } else {
-                    i <- @i + 1
-                }
-            } else if (m == 4) {
-                // LS_BLOCK_COMMENT (/* ... */, preserves `*` and `/` across 4KB boundary via flags 4 and 8)
-                if ((@flags & 4) != 0 && b == 47) {
-                    // Previous byte was `*`, current is `/` -> close one nesting level
-                    let d = if (@depth > 1) @depth - 1 else 0;
-                    if (d == 0) { mode <- 0; flags <- 0; depth <- 0 }
-                    else { depth <- d; flags <- 0 };
-                    i <- @i + 1
-                } else if (nestedComm && (@flags & 8) != 0 && b == 42) {
-                    // Previous byte was `/`, current is `*` -> open nested block comment
-                    let d = if (@depth < 255) @depth + 1 else 255;
-                    depth <- d;
-                    flags <- 0;
-                    i <- @i + 1
-                } else if (b == 42) {
-                    flags <- 4;
-                    i <- @i + 1
-                } else if (nestedComm && b == 47) {
-                    flags <- 8;
-                    i <- @i + 1
-                } else {
-                    flags <- 0;
-                    i <- @i + 1
-                }
-            } else if (m == 5) {
-                // LS_LINE_COMMENT -> resets ONLY on `\n` (critical for 10MB single-line comments!)
-                if (b == 10) {
-                    mode <- 0; flags <- 0; depth <- 0
-                };
-                i <- @i + 1
-            } else if (m == 6) {
-                // LS_TRIPLE_DOUBLE
-                if ((@flags & 1) != 0) {
-                    flags <- 0;
-                    i <- @i + 1
-                } else if (b == 92) {
-                    flags <- 1;
-                    i <- @i + 1
-                } else if (b == 34 && @i + 2 < n
-                    && (strByteAt(text, @i + 1) & 255) == 34
-                    && (strByteAt(text, @i + 2) & 255) == 34) {
-                    mode <- 0; flags <- 0; depth <- 0;
-                    i <- @i + 3
-                } else {
-                    i <- @i + 1
-                }
-            } else if (m == 7) {
-                // LS_TRIPLE_SINGLE
-                if ((@flags & 1) != 0) {
-                    flags <- 0;
-                    i <- @i + 1
-                } else if (b == 92) {
-                    flags <- 1;
-                    i <- @i + 1
-                } else if (b == 39 && @i + 2 < n
-                    && (strByteAt(text, @i + 1) & 255) == 39
-                    && (strByteAt(text, @i + 2) & 255) == 39) {
-                    mode <- 0; flags <- 0; depth <- 0;
-                    i <- @i + 3
-                } else {
-                    i <- @i + 1
-                }
-            } else if (m == 8) {
-                // LS_HTML_COMMENT
-                if (b == 45 && @i + 2 < n
-                    && (strByteAt(text, @i + 1) & 255) == 45
-                    && (strByteAt(text, @i + 2) & 255) == 62) {
-                    mode <- 0; flags <- 0; depth <- 0;
-                    i <- @i + 3
-                } else {
-                    i <- @i + 1
-                }
-            } else {
-                mode <- 0; flags <- 0; depth <- 0;
-                i <- @i + 1
-            }
+            } else (mode, flags, depth)
         };
-        packLexerState(@mode, @flags, @depth)
+        packLexerState(endMode, endFlags, endDepth)
     }
 }
 
@@ -433,17 +363,12 @@ def advanceNewlineState(lang: String, st: Int): Int =
 
 def nextNonSpaceByte(s: String, fromIdx: Int): Int = {
     let n = strLen(s);
-    let i = cell fromIdx;
-    let found = cell 0;
-    while (@i < n && @found == 0) {
-        let b = strByteAt(s, @i) & 255;
-        if (b == 32 || b == 9 || b == 13 || b == 10) {
-            i <- @i + 1
-        } else {
-            found <- b
-        }
-    };
-    @found
+    for (i = fromIdx) {
+        if (i < n) {
+            let b = strByteAt(s, i) & 255;
+            if (b == 32 || b == 9 || b == 13 || b == 10) continue(i + 1) else b
+        } else 0
+    }
 }
 
 def tokenizeMarkdownLine(line: String): List (HlTok, String) = {
@@ -522,336 +447,284 @@ pub def lexSliceWindow(
             }
         };
 
-        let i = cell 0;
-        while (@i < n && @i < emitEnd) {
-            let start = @i;
-            let m = @mode;
-            if (m == 1) {
-                // Continuing or scanning LS_STR_DOUBLE `"..."`
-                let expectKeyOnEnter = (@flags & 2) != 0;
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 1) != 0) {
-                        flags <- @flags & 14;
-                        i <- @i + 1
-                    } else if (b == 92) {
-                        flags <- @flags | 1;
-                        i <- @i + 1
-                    } else if (b == 34) {
-                        i <- @i + 1;
-                        mode <- 0;
-                        closed <- true
-                    } else if (b == 10 && !isJson) {
-                        mode <- 0; flags <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                let tok = if (isJson) {
-                    if (@closed) {
-                        if (nextNonSpaceByte(scanText, @i) == 58) HtProp else HtString
-                    } else if (expectKeyOnEnter) HtProp else HtString
-                } else HtString;
-                emitSpan(tok, start, @i)
-            } else if (m == 2) {
-                // LS_STR_SINGLE `'...'`
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 1) != 0) {
-                        flags <- @flags & 14;
-                        i <- @i + 1
-                    } else if (b == 92) {
-                        flags <- @flags | 1;
-                        i <- @i + 1
-                    } else if (b == 39) {
-                        i <- @i + 1;
-                        mode <- 0; flags <- 0;
-                        closed <- true
-                    } else if (b == 10) {
-                        mode <- 0; flags <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtString, start, @i)
-            } else if (m == 3) {
-                // LS_STR_TEMPLATE `` `...` ``
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 1) != 0) {
-                        flags <- @flags & 14;
-                        i <- @i + 1
-                    } else if (b == 92) {
-                        flags <- @flags | 1;
-                        i <- @i + 1
-                    } else if (b == 96) {
-                        i <- @i + 1;
-                        mode <- 0; flags <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtString, start, @i)
-            } else if (m == 4) {
-                // LS_BLOCK_COMMENT `/* ... */`
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 4) != 0 && b == 47) {
-                        let d = if (@depth > 1) @depth - 1 else 0;
-                        i <- @i + 1;
-                        if (d == 0) {
-                            mode <- 0; flags <- 0; depth <- 0;
-                            closed <- true
-                        } else {
-                            depth <- d; flags <- 0
-                        }
-                    } else if (nestedComm && (@flags & 8) != 0 && b == 42) {
-                        depth <- if (@depth < 255) @depth + 1 else 255;
-                        flags <- 0;
-                        i <- @i + 1
-                    } else if (b == 42) {
-                        flags <- 4;
-                        i <- @i + 1
-                    } else if (nestedComm && b == 47) {
-                        flags <- 8;
-                        i <- @i + 1
-                    } else {
-                        flags <- 0;
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtComment, start, @i)
-            } else if (m == 5) {
-                // LS_LINE_COMMENT
-                while (@i < n && (strByteAt(scanText, @i) & 255) != 10) {
-                    i <- @i + 1
-                };
-                emitSpan(HtComment, start, @i);
-                if (@i < n && (strByteAt(scanText, @i) & 255) == 10) {
-                    mode <- 0; flags <- 0; depth <- 0;
-                    i <- @i + 1
-                }
-            } else if (m == 6) {
-                // LS_TRIPLE_DOUBLE
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
-                    else if (b == 92) { flags <- 1; i <- @i + 1 }
-                    else if (b == 34 && @i + 2 < n
-                        && (strByteAt(scanText, @i + 1) & 255) == 34
-                        && (strByteAt(scanText, @i + 2) & 255) == 34) {
-                        i <- @i + 3;
-                        mode <- 0; flags <- 0; depth <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtString, start, @i)
-            } else if (m == 7) {
-                // LS_TRIPLE_SINGLE
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
-                    else if (b == 92) { flags <- 1; i <- @i + 1 }
-                    else if (b == 39 && @i + 2 < n
-                        && (strByteAt(scanText, @i + 1) & 255) == 39
-                        && (strByteAt(scanText, @i + 2) & 255) == 39) {
-                        i <- @i + 3;
-                        mode <- 0; flags <- 0; depth <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtString, start, @i)
-            } else if (m == 8) {
-                // LS_HTML_COMMENT
-                let closed = cell false;
-                while (@i < n && !(@closed)) {
-                    let b = strByteAt(scanText, @i) & 255;
-                    if (b == 45 && @i + 2 < n
-                        && (strByteAt(scanText, @i + 1) & 255) == 45
-                        && (strByteAt(scanText, @i + 2) & 255) == 62) {
-                        i <- @i + 3;
-                        mode <- 0; flags <- 0; depth <- 0;
-                        closed <- true
-                    } else {
-                        i <- @i + 1
-                    }
-                };
-                emitSpan(HtComment, start, @i)
-            } else {
-                // LS_NORMAL
-                let b = strByteAt(scanText, @i) & 255;
-                if (b == 32 || b == 9 || b == 13 || b == 10) {
-                    while (@i < n && {
-                        let wb = strByteAt(scanText, @i) & 255;
-                        wb == 32 || wb == 9 || wb == 13 || wb == 10
-                    }) { i <- @i + 1 };
-                    emitSpan(HtPlain, start, @i)
-                } else if (cComm && b == 47 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 47) {
-                    mode <- 5; flags <- 0; depth <- 0;
-                    i <- @i + 2;
-                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
-                    emitSpan(HtComment, start, @i)
-                } else if (cComm && b == 47 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 42) {
-                    mode <- 4; flags <- 0; depth <- 1;
-                    i <- @i + 2;
-                    let closed = cell false;
-                    while (@i < n && !(@closed)) {
-                        let cb = strByteAt(scanText, @i) & 255;
-                        if ((@flags & 4) != 0 && cb == 47) {
-                            let d = if (@depth > 1) @depth - 1 else 0;
-                            i <- @i + 1;
-                            if (d == 0) { mode <- 0; flags <- 0; depth <- 0; closed <- true }
-                            else { depth <- d; flags <- 0 }
-                        } else if (nestedComm && (@flags & 8) != 0 && cb == 42) {
-                            depth <- if (@depth < 255) @depth + 1 else 255;
-                            flags <- 0;
-                            i <- @i + 1
-                        } else if (cb == 42) { flags <- 4; i <- @i + 1 }
-                        else if (nestedComm && cb == 47) { flags <- 8; i <- @i + 1 }
-                        else { flags <- 0; i <- @i + 1 }
-                    };
-                    emitSpan(HtComment, start, @i)
-                } else if (hashComm && b == 35) {
-                    mode <- 5; flags <- 0; depth <- 0;
-                    i <- @i + 1;
-                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
-                    emitSpan(HtComment, start, @i)
-                } else if (isSql && b == 45 && @i + 1 < n && (strByteAt(scanText, @i + 1) & 255) == 45) {
-                    mode <- 5; flags <- 0; depth <- 0;
-                    i <- @i + 2;
-                    while (@i < n && (strByteAt(scanText, @i) & 255) != 10) { i <- @i + 1 };
-                    emitSpan(HtComment, start, @i)
-                } else if (isHtml && b == 60 && @i + 3 < n
-                    && (strByteAt(scanText, @i + 1) & 255) == 33
-                    && (strByteAt(scanText, @i + 2) & 255) == 45
-                    && (strByteAt(scanText, @i + 3) & 255) == 45) {
-                    mode <- 8; flags <- 0; depth <- 0;
-                    i <- @i + 4;
-                    let closed = cell false;
-                    while (@i < n && !(@closed)) {
-                        if ((strByteAt(scanText, @i) & 255) == 45 && @i + 2 < n
-                            && (strByteAt(scanText, @i + 1) & 255) == 45
-                            && (strByteAt(scanText, @i + 2) & 255) == 62) {
-                            i <- @i + 3; mode <- 0; closed <- true
-                        } else { i <- @i + 1 }
-                    };
-                    emitSpan(HtComment, start, @i)
-                } else if (b == 34) {
-                    if (hasTriple && @i + 2 < n
-                        && (strByteAt(scanText, @i + 1) & 255) == 34
-                        && (strByteAt(scanText, @i + 2) & 255) == 34) {
-                        mode <- 6; flags <- 0; depth <- 0;
-                        i <- @i + 3;
-                        let closed = cell false;
-                        while (@i < n && !(@closed)) {
-                            let sb = strByteAt(scanText, @i) & 255;
-                            if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
-                            else if (sb == 92) { flags <- 1; i <- @i + 1 }
-                            else if (sb == 34 && @i + 2 < n
-                                && (strByteAt(scanText, @i + 1) & 255) == 34
-                                && (strByteAt(scanText, @i + 2) & 255) == 34) {
-                                i <- @i + 3; mode <- 0; flags <- 0; closed <- true
-                            } else { i <- @i + 1 }
-                        };
-                        emitSpan(HtString, start, @i)
-                    } else {
-                        let expectKey = isJson && ((@flags & 2) != 0);
-                        mode <- 1;
-                        flags <- if (isJson) (@flags & 2) else 0;
-                        i <- @i + 1;
-                        let closed = cell false;
-                        while (@i < n && !(@closed)) {
-                            let sb = strByteAt(scanText, @i) & 255;
-                            if ((@flags & 1) != 0) { flags <- @flags & 14; i <- @i + 1 }
-                            else if (sb == 92) { flags <- @flags | 1; i <- @i + 1 }
-                            else if (sb == 34) { i <- @i + 1; mode <- 0; closed <- true }
-                            else if (sb == 10 && !isJson) { mode <- 0; flags <- 0; closed <- true }
-                            else { i <- @i + 1 }
-                        };
-                        let tok = if (isJson) {
-                            if (@closed) {
-                                if (nextNonSpaceByte(scanText, @i) == 58) HtProp else HtString
-                            } else if (expectKey) HtProp else HtString
-                        } else HtString;
-                        emitSpan(tok, start, @i)
-                    }
-                } else if (hasSQuote && b == 39) {
-                    mode <- 2; flags <- 0;
-                    i <- @i + 1;
-                    let closed = cell false;
-                    while (@i < n && !(@closed)) {
-                        let sb = strByteAt(scanText, @i) & 255;
-                        if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
-                        else if (sb == 92) { flags <- 1; i <- @i + 1 }
-                        else if (sb == 39) { i <- @i + 1; mode <- 0; flags <- 0; closed <- true }
-                        else if (sb == 10) { mode <- 0; flags <- 0; closed <- true }
-                        else { i <- @i + 1 }
-                    };
-                    emitSpan(HtString, start, @i)
-                } else if (hasTick && b == 96) {
-                    mode <- 3; flags <- 0;
-                    i <- @i + 1;
-                    let closed = cell false;
-                    while (@i < n && !(@closed)) {
-                        let sb = strByteAt(scanText, @i) & 255;
-                        if ((@flags & 1) != 0) { flags <- 0; i <- @i + 1 }
-                        else if (sb == 92) { flags <- 1; i <- @i + 1 }
-                        else if (sb == 96) { i <- @i + 1; mode <- 0; flags <- 0; closed <- true }
-                        else { i <- @i + 1 }
-                    };
-                    emitSpan(HtString, start, @i)
-                } else if (isDigitByte(b) || (b == 45 && isJson && @i + 1 < n && isDigitByte(strByteAt(scanText, @i + 1) & 255))) {
-                    i <- @i + 1;
-                    while (@i < n && {
-                        let nb = strByteAt(scanText, @i) & 255;
-                        isDigitByte(nb) || nb == 46 || nb == 95 || nb == 120 || nb == 88
-                            || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70)
-                            || nb == 101 || nb == 69
-                    }) { i <- @i + 1 };
-                    emitSpan(HtNumber, start, @i)
-                } else if (isIdentStartByte(b)) {
-                    i <- @i + 1;
-                    while (@i < n && {
-                        let nb = strByteAt(scanText, @i) & 255;
-                        isIdentContByte(nb) || ((isYaml || isToml) && nb == 45)
-                    }) { i <- @i + 1 };
-                    let word = strSlice(scanText, start, @i);
-                    let nxtB = nextNonSpaceByte(scanText, @i);
-                    let tok = if (isKeywordForLang(lang, word)) HtKeyword
-                              else if ((isYaml && nxtB == 58) || (isToml && nxtB == 61)) HtProp
-                              else if (nxtB == 40 && !isJson && !isYaml && !isToml) HtFn
-                              else if (b >= 65 && b <= 90 && !isJson && !isYaml && !isToml) HtType
-                              else HtPlain;
-                    emitSpan(tok, start, @i)
-                } else {
-                    if (isJson) {
-                        if (b == 123) { flags <- @flags | 2 }
-                        else if (b == 58) { flags <- @flags & 13 }
-                        else if (b == 91) { flags <- @flags & 13 }
-                        else if (b == 44) { flags <- @flags | 2 }
-                        else if (b == 125 || b == 93) { flags <- @flags & 13 }
-                    };
-                    let isOp = b == 58 || b == 61 || b == 43 || b == 45 || b == 42 || b == 47
-                        || b == 38 || b == 124 || b == 33 || b == 60 || b == 62 || b == 63
-                        || b == 123 || b == 125 || b == 91 || b == 93 || b == 40 || b == 41
-                        || b == 44 || b == 59;
-                    i <- @i + 1;
-                    emitSpan(if (isOp) HtOp else HtPlain, start, @i)
-                }
+        let scanDouble = (i0: Int, f0: Int) -> {
+            for (p = i0, fl = f0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if ((fl & 1) != 0) continue(p + 1, fl & 14)
+                    else if (b == 92) continue(p + 1, fl | 1)
+                    else if (b == 34) (p + 1, fl, true)
+                    else if (b == 10 && !isJson) (p, 0, true)
+                    else continue(p + 1, fl)
+                } else (p, fl, false)
             }
+        };
+        let scanSingle = (i0: Int, f0: Int) -> {
+            for (p = i0, fl = f0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if ((fl & 1) != 0) continue(p + 1, fl & 14)
+                    else if (b == 92) continue(p + 1, fl | 1)
+                    else if (b == 39) (p + 1, 0, true)
+                    else if (b == 10) (p, 0, true)
+                    else continue(p + 1, fl)
+                } else (p, fl, false)
+            }
+        };
+        let scanTemplate = (i0: Int, f0: Int) -> {
+            for (p = i0, fl = f0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if ((fl & 1) != 0) continue(p + 1, fl & 14)
+                    else if (b == 92) continue(p + 1, fl | 1)
+                    else if (b == 96) (p + 1, 0, true)
+                    else continue(p + 1, fl)
+                } else (p, fl, false)
+            }
+        };
+        let scanBlockComm = (i0: Int, f0: Int, d0: Int) -> {
+            for (p = i0, fl = f0, dp = d0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if ((fl & 4) != 0 && b == 47) {
+                        let d = if (dp > 1) dp - 1 else 0;
+                        if (d == 0) (p + 1, 0, 0, true)
+                        else continue(p + 1, 0, d)
+                    } else if (nestedComm && (fl & 8) != 0 && b == 42) {
+                        continue(p + 1, 0, if (dp < 255) dp + 1 else 255)
+                    } else if (b == 42) {
+                        continue(p + 1, 4, dp)
+                    } else if (nestedComm && b == 47) {
+                        continue(p + 1, 8, dp)
+                    } else {
+                        continue(p + 1, 0, dp)
+                    }
+                } else (p, fl, dp, false)
+            }
+        };
+        let scanTriple = (i0: Int, f0: Int, qb: Int) -> {
+            for (p = i0, fl = f0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if ((fl & 1) != 0) continue(p + 1, 0)
+                    else if (b == 92) continue(p + 1, 1)
+                    else if (b == qb && p + 2 < n
+                        && (strByteAt(scanText, p + 1) & 255) == qb
+                        && (strByteAt(scanText, p + 2) & 255) == qb) {
+                        (p + 3, 0, true)
+                    } else continue(p + 1, fl)
+                } else (p, fl, false)
+            }
+        };
+        let scanHtmlComm = (i0: Int) -> {
+            for (p = i0) {
+                if (p < n) {
+                    let b = strByteAt(scanText, p) & 255;
+                    if (b == 45 && p + 2 < n
+                        && (strByteAt(scanText, p + 1) & 255) == 45
+                        && (strByteAt(scanText, p + 2) & 255) == 62) {
+                        (p + 3, true)
+                    } else continue(p + 1)
+                } else (p, false)
+            }
+        };
+        let scanLineComm = (i0: Int) -> {
+            for (p = i0) {
+                if (p < n && (strByteAt(scanText, p) & 255) != 10) continue(p + 1) else p
+            }
+        };
+
+        for (i = 0) {
+            if (i < n && i < emitEnd) {
+                let start = i;
+                let m = @mode;
+                let nextI = if (m == 1) {
+                    // Continuing or scanning LS_STR_DOUBLE `"..."`
+                    let expectKeyOnEnter = (@flags & 2) != 0;
+                    let (p, nf, closed) = scanDouble(i, @flags);
+                    flags <- nf;
+                    if (closed) { mode <- 0 };
+                    let tok = if (isJson) {
+                        if (closed) {
+                            if (nextNonSpaceByte(scanText, p) == 58) HtProp else HtString
+                        } else if (expectKeyOnEnter) HtProp else HtString
+                    } else HtString;
+                    emitSpan(tok, start, p);
+                    p
+                } else if (m == 2) {
+                    // LS_STR_SINGLE `'...'`
+                    let (p, nf, closed) = scanSingle(i, @flags);
+                    flags <- nf;
+                    if (closed) { mode <- 0 };
+                    emitSpan(HtString, start, p);
+                    p
+                } else if (m == 3) {
+                    // LS_STR_TEMPLATE `` `...` ``
+                    let (p, nf, closed) = scanTemplate(i, @flags);
+                    flags <- nf;
+                    if (closed) { mode <- 0 };
+                    emitSpan(HtString, start, p);
+                    p
+                } else if (m == 4) {
+                    // LS_BLOCK_COMMENT `/* ... */`
+                    let (p, nf, nd, closed) = scanBlockComm(i, @flags, @depth);
+                    flags <- nf;
+                    depth <- nd;
+                    if (closed) { mode <- 0 };
+                    emitSpan(HtComment, start, p);
+                    p
+                } else if (m == 5) {
+                    // LS_LINE_COMMENT
+                    let p = scanLineComm(i);
+                    emitSpan(HtComment, start, p);
+                    if (p < n && (strByteAt(scanText, p) & 255) == 10) {
+                        mode <- 0; flags <- 0; depth <- 0;
+                        p + 1
+                    } else p
+                } else if (m == 6) {
+                    // LS_TRIPLE_DOUBLE
+                    let (p, nf, closed) = scanTriple(i, @flags, 34);
+                    flags <- nf;
+                    if (closed) { mode <- 0; depth <- 0 };
+                    emitSpan(HtString, start, p);
+                    p
+                } else if (m == 7) {
+                    // LS_TRIPLE_SINGLE
+                    let (p, nf, closed) = scanTriple(i, @flags, 39);
+                    flags <- nf;
+                    if (closed) { mode <- 0; depth <- 0 };
+                    emitSpan(HtString, start, p);
+                    p
+                } else if (m == 8) {
+                    // LS_HTML_COMMENT
+                    let (p, closed) = scanHtmlComm(i);
+                    if (closed) { mode <- 0; flags <- 0; depth <- 0 };
+                    emitSpan(HtComment, start, p);
+                    p
+                } else {
+                    // LS_NORMAL
+                    let b = strByteAt(scanText, i) & 255;
+                    if (b == 32 || b == 9 || b == 13 || b == 10) {
+                        let p = for (q = i) {
+                            if (q < n) {
+                                let wb = strByteAt(scanText, q) & 255;
+                                if (wb == 32 || wb == 9 || wb == 13 || wb == 10) continue(q + 1) else q
+                            } else q
+                        };
+                        emitSpan(HtPlain, start, p);
+                        p
+                    } else if (cComm && b == 47 && i + 1 < n && (strByteAt(scanText, i + 1) & 255) == 47) {
+                        mode <- 5; flags <- 0; depth <- 0;
+                        let p = scanLineComm(i + 2);
+                        emitSpan(HtComment, start, p);
+                        p
+                    } else if (cComm && b == 47 && i + 1 < n && (strByteAt(scanText, i + 1) & 255) == 42) {
+                        let (p, nf, nd, closed) = scanBlockComm(i + 2, 0, 1);
+                        flags <- nf; depth <- nd;
+                        mode <- if (closed) 0 else 4;
+                        emitSpan(HtComment, start, p);
+                        p
+                    } else if (hashComm && b == 35) {
+                        mode <- 5; flags <- 0; depth <- 0;
+                        let p = scanLineComm(i + 1);
+                        emitSpan(HtComment, start, p);
+                        p
+                    } else if (isSql && b == 45 && i + 1 < n && (strByteAt(scanText, i + 1) & 255) == 45) {
+                        mode <- 5; flags <- 0; depth <- 0;
+                        let p = scanLineComm(i + 2);
+                        emitSpan(HtComment, start, p);
+                        p
+                    } else if (isHtml && b == 60 && i + 3 < n
+                        && (strByteAt(scanText, i + 1) & 255) == 33
+                        && (strByteAt(scanText, i + 2) & 255) == 45
+                        && (strByteAt(scanText, i + 3) & 255) == 45) {
+                        let (p, closed) = scanHtmlComm(i + 4);
+                        flags <- 0; depth <- 0;
+                        mode <- if (closed) 0 else 8;
+                        emitSpan(HtComment, start, p);
+                        p
+                    } else if (b == 34) {
+                        if (hasTriple && i + 2 < n
+                            && (strByteAt(scanText, i + 1) & 255) == 34
+                            && (strByteAt(scanText, i + 2) & 255) == 34) {
+                            let (p, nf, closed) = scanTriple(i + 3, 0, 34);
+                            flags <- nf; depth <- 0;
+                            mode <- if (closed) 0 else 6;
+                            emitSpan(HtString, start, p);
+                            p
+                        } else {
+                            let expectKey = isJson && ((@flags & 2) != 0);
+                            let initF = if (isJson) (@flags & 2) else 0;
+                            let (p, nf, closed) = scanDouble(i + 1, initF);
+                            flags <- nf;
+                            mode <- if (closed) 0 else 1;
+                            let tok = if (isJson) {
+                                if (closed) {
+                                    if (nextNonSpaceByte(scanText, p) == 58) HtProp else HtString
+                                } else if (expectKey) HtProp else HtString
+                            } else HtString;
+                            emitSpan(tok, start, p);
+                            p
+                        }
+                    } else if (hasSQuote && b == 39) {
+                        let (p, nf, closed) = scanSingle(i + 1, 0);
+                        flags <- nf;
+                        mode <- if (closed) 0 else 2;
+                        emitSpan(HtString, start, p);
+                        p
+                    } else if (hasTick && b == 96) {
+                        let (p, nf, closed) = scanTemplate(i + 1, 0);
+                        flags <- nf;
+                        mode <- if (closed) 0 else 3;
+                        emitSpan(HtString, start, p);
+                        p
+                    } else if (isDigitByte(b) || (b == 45 && isJson && i + 1 < n && isDigitByte(strByteAt(scanText, i + 1) & 255))) {
+                        let p = for (q = i + 1) {
+                            if (q < n) {
+                                let nb = strByteAt(scanText, q) & 255;
+                                if (isDigitByte(nb) || nb == 46 || nb == 95 || nb == 120 || nb == 88
+                                    || (nb >= 97 && nb <= 102) || (nb >= 65 && nb <= 70)
+                                    || nb == 101 || nb == 69) continue(q + 1)
+                                else q
+                            } else q
+                        };
+                        emitSpan(HtNumber, start, p);
+                        p
+                    } else if (isIdentStartByte(b)) {
+                        let p = for (q = i + 1) {
+                            if (q < n) {
+                                let nb = strByteAt(scanText, q) & 255;
+                                if (isIdentContByte(nb) || ((isYaml || isToml) && nb == 45)) continue(q + 1)
+                                else q
+                            } else q
+                        };
+                        let word = strSlice(scanText, start, p);
+                        let nxtB = nextNonSpaceByte(scanText, p);
+                        let tok = if (isKeywordForLang(lang, word)) HtKeyword
+                                  else if ((isYaml && nxtB == 58) || (isToml && nxtB == 61)) HtProp
+                                  else if (nxtB == 40 && !isJson && !isYaml && !isToml) HtFn
+                                  else if (b >= 65 && b <= 90 && !isJson && !isYaml && !isToml) HtType
+                                  else HtPlain;
+                        emitSpan(tok, start, p);
+                        p
+                    } else {
+                        if (isJson) {
+                            if (b == 123) { flags <- @flags | 2 }
+                            else if (b == 58) { flags <- @flags & 13 }
+                            else if (b == 91) { flags <- @flags & 13 }
+                            else if (b == 44) { flags <- @flags | 2 }
+                            else if (b == 125 || b == 93) { flags <- @flags & 13 }
+                        };
+                        let isOp = b == 58 || b == 61 || b == 43 || b == 45 || b == 42 || b == 47
+                            || b == 38 || b == 124 || b == 33 || b == 60 || b == 62 || b == 63
+                            || b == 123 || b == 125 || b == 91 || b == 93 || b == 40 || b == 41
+                            || b == 44 || b == 59;
+                        emitSpan(if (isOp) HtOp else HtPlain, start, i + 1);
+                        i + 1
+                    }
+                };
+                continue(nextI)
+            } else ()
         };
 
         let endSt = advanceLexerState(lang, strSlice(scanText, 0, if (emitEnd <= n) emitEnd else n), startState);
@@ -922,10 +795,11 @@ pub def hlCacheSeedByteCheckpoints(
         cache.longLineIdx <- lineIdx;
         cache.longLineEntryState <- lexerStateInitial();
         let v: Vec Int = vecNew();
-        let i = cell 0;
-        while (@i < cpCount) {
-            vecPush(v, cpStateAt(@i));
-            i <- @i + 1
+        for (i = 0) {
+            if (i < cpCount) {
+                vecPush(v, cpStateAt(i));
+                continue(i + 1)
+            } else ()
         };
         cache.byteCpStates <- v
     }
@@ -950,10 +824,11 @@ def truncateVecInt(v: Vec Int, keepLen: Int): Vec Int = {
     else {
         let out: Vec Int = vecNew();
         let lim = if (keepLen < 0) 0 else keepLen;
-        let i = cell 0;
-        while (@i < lim) {
-            match vecGet(v, @i) { Some(x) -> vecPush(out, x), None -> () };
-            i <- @i + 1
+        for (i = 0) {
+            if (i < lim) {
+                match vecGet(v, i) { Some(x) -> vecPush(out, x), None -> () };
+                continue(i + 1)
+            } else ()
         };
         out
     }
@@ -963,16 +838,15 @@ def truncateVecInt(v: Vec Int, keepLen: Int): Vec Int = {
 /// scanning in 64KB chunks if the line is huge so we NEVER materialize a mega-line!
 def advanceAcrossLine(buf: TextBuffer, lang: String, lineIdx: Int, startState: Int): Int = {
     let (ls, le) = bufLineRange(buf, lineIdx);
-    let st = cell startState;
-    let pos = cell ls;
-    while (@pos < le) {
-        let rem = le - @pos;
-        let take = if (rem > 65536) 65536 else rem;
-        let chunk = bufSlice(buf, @pos, @pos + take);
-        st <- advanceLexerState(lang, chunk, @st);
-        pos <- @pos + take
+    let endSt = for (pos = ls, st = startState) {
+        if (pos < le) {
+            let rem = le - pos;
+            let take = if (rem > 65536) 65536 else rem;
+            let chunk = bufSlice(buf, pos, pos + take);
+            continue(pos + take, advanceLexerState(lang, chunk, st))
+        } else st
     };
-    advanceNewlineState(lang, @st)
+    advanceNewlineState(lang, endSt)
 }
 
 /// Ensure sparse 64-line checkpoints are populated up to `targetBlock = lineIdx / 64`,
@@ -983,29 +857,31 @@ def ensureLineEntryState(cache: LineHighlightCache, buf: TextBuffer, lang: Strin
         let targetBlock = lineIdx / 64;
         let lcp = @(cache.lineCpStates);
         if (vecLen(lcp) == 0) { vecPush(lcp, lexerStateInitial()) };
-        while (vecLen(lcp) <= targetBlock) {
-            let prevBlk = vecLen(lcp) - 1;
-            let st = cell (match vecGet(lcp, prevBlk) { Some(x) -> x, None -> lexerStateInitial() });
-            let ln = cell (prevBlk * 64);
-            let lim = (prevBlk + 1) * 64;
-            let lc = bufLineCount(buf);
-            let endLn = if (lim < lc) lim else lc;
-            while (@ln < endLn) {
-                st <- advanceAcrossLine(buf, lang, @ln, @st);
-                ln <- @ln + 1
-            };
-            vecPush(lcp, @st)
+        for () {
+            if (vecLen(lcp) <= targetBlock) {
+                let prevBlk = vecLen(lcp) - 1;
+                let st0 = match vecGet(lcp, prevBlk) { Some(x) -> x, None -> lexerStateInitial() };
+                let lim = (prevBlk + 1) * 64;
+                let lc = bufLineCount(buf);
+                let endLn = if (lim < lc) lim else lc;
+                let endSt = for (ln = prevBlk * 64, st = st0) {
+                    if (ln < endLn) continue(ln + 1, advanceAcrossLine(buf, lang, ln, st))
+                    else st
+                };
+                vecPush(lcp, endSt);
+                continue()
+            } else ()
         };
-        let st = cell (match vecGet(lcp, targetBlock) { Some(x) -> x, None -> lexerStateInitial() });
-        let ln = cell (targetBlock * 64);
-        while (@ln < lineIdx) {
-            match mapGet(@(cache.lineEndStates), @ln) {
-                Some(cachedEnd) -> { st <- cachedEnd },
-                None -> { st <- advanceAcrossLine(buf, lang, @ln, @st) },
-            };
-            ln <- @ln + 1
-        };
-        @st
+        let blkSt = match vecGet(lcp, targetBlock) { Some(x) -> x, None -> lexerStateInitial() };
+        for (ln = targetBlock * 64, st = blkSt) {
+            if (ln < lineIdx) {
+                let nextSt = match mapGet(@(cache.lineEndStates), ln) {
+                    Some(cachedEnd) -> cachedEnd,
+                    None -> advanceAcrossLine(buf, lang, ln, st),
+                };
+                continue(ln + 1, nextSt)
+            } else st
+        }
     }
 }
 
@@ -1027,11 +903,12 @@ def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String
 
     // 1. Localized line token/state cache update (NO full mapClear!)
     if (lineDelta == 0) {
-        let ln = cell startLine;
-        while (@ln <= oldEndLine) {
-            let _ = mapRemove(tokMap, @ln);
-            let _ = mapRemove(endMap, @ln);
-            ln <- @ln + 1
+        for (ln = startLine) {
+            if (ln <= oldEndLine) {
+                let _ = mapRemove(tokMap, ln);
+                let _ = mapRemove(endMap, ln);
+                continue(ln + 1)
+            } else ()
         }
     } else {
         // Shift cached entries strictly below `oldEndLine`, preserve `< startLine` untouched!
@@ -1054,15 +931,15 @@ def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String
     let dirtyCpBlk = startLine / 64;
     if (lineDelta == 0) {
         // Recompute from `startLine` through `newEndLine` and test state convergence
-        let curSt = cell ensureLineEntryState(cache, buf, lang, startLine);
-        let ln = cell startLine;
-        while (@ln <= newEndLine) {
-            curSt <- advanceAcrossLine(buf, lang, @ln, @curSt);
-            mapInsert(@(cache.lineEndStates), @ln, @curSt);
-            ln <- @ln + 1
+        let curSt = for (ln = startLine, st = ensureLineEntryState(cache, buf, lang, startLine)) {
+            if (ln <= newEndLine) {
+                let nextSt = advanceAcrossLine(buf, lang, ln, st);
+                mapInsert(@(cache.lineEndStates), ln, nextSt);
+                continue(ln + 1, nextSt)
+            } else st
         };
         let convergedEarly = match prevOldEndStateOpt {
-            Some(oldSt) if (oldSt == @curSt) -> true,
+            Some(oldSt) if (oldSt == curSt) -> true,
             _ -> false,
         };
         if (convergedEarly) {
@@ -1072,38 +949,36 @@ def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String
         } else {
             // Propagate forward until a cached line or 64-line checkpoint converges
             let lc = bufLineCount(buf);
-            let nextBlkIdx = cell (dirtyCpBlk + 1);
-            let walkLn = cell (newEndLine + 1);
-            let stopped = cell false;
-            while (@walkLn < lc && !(@stopped)) {
-                let targetLn = @walkLn;
-                // Check convergence at 64-line checkpoint boundary
-                if ((targetLn & 63) == 0 && @nextBlkIdx < vecLen(lcp)) {
-                    let oldCp = match vecGet(lcp, @nextBlkIdx) { Some(x) -> x, None -> -1 };
-                    if (oldCp == @curSt) {
-                        cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
-                        stopped <- true
-                    } else {
-                        let _ = vecSet(lcp, @nextBlkIdx, @curSt);
-                        nextBlkIdx <- @nextBlkIdx + 1
-                    }
-                };
-                if (!(@stopped)) {
-                    let _ = mapRemove(@(cache.lineTokens), targetLn);
-                    let prevEnd = mapGet(@(cache.lineEndStates), targetLn);
-                    let nextSt = advanceAcrossLine(buf, lang, targetLn, @curSt);
-                    mapInsert(@(cache.lineEndStates), targetLn, nextSt);
-                    curSt <- nextSt;
-                    match prevEnd {
-                        Some(pe) if (pe == nextSt) -> {
+            let stopped = for (walkLn = newEndLine + 1, nextBlkIdx = dirtyCpBlk + 1, st = curSt) {
+                if (walkLn < lc) {
+                    // Check convergence at 64-line checkpoint boundary
+                    let (blkStopped, nbi) = if ((walkLn & 63) == 0 && nextBlkIdx < vecLen(lcp)) {
+                        let oldCp = match vecGet(lcp, nextBlkIdx) { Some(x) -> x, None -> -1 };
+                        if (oldCp == st) {
                             cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
-                            stopped <- true
-                        },
-                        _ -> { walkLn <- targetLn + 1 },
+                            (true, nextBlkIdx)
+                        } else {
+                            let _ = vecSet(lcp, nextBlkIdx, st);
+                            (false, nextBlkIdx + 1)
+                        }
+                    } else (false, nextBlkIdx);
+                    if (blkStopped) true
+                    else {
+                        let _ = mapRemove(@(cache.lineTokens), walkLn);
+                        let prevEnd = mapGet(@(cache.lineEndStates), walkLn);
+                        let nextSt = advanceAcrossLine(buf, lang, walkLn, st);
+                        mapInsert(@(cache.lineEndStates), walkLn, nextSt);
+                        match prevEnd {
+                            Some(pe) if (pe == nextSt) -> {
+                                cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
+                                true
+                            },
+                            _ -> continue(walkLn + 1, nbi, nextSt),
+                        }
                     }
-                }
+                } else false
             };
-            if (!(@stopped)) {
+            if (!stopped) {
                 cache.lineCpStates <- truncateVecInt(lcp, dirtyCpBlk + 1)
             }
         }
@@ -1111,15 +986,15 @@ def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String
         // Line count shifted: keep all sparse checkpoints strictly up to `dirtyCpBlk` intact,
         // and verify whether shifted downstream cached lines converged!
         cache.lineCpStates <- truncateVecInt(lcp, dirtyCpBlk + 1);
-        let curSt = cell ensureLineEntryState(cache, buf, lang, startLine);
-        let ln = cell startLine;
-        while (@ln <= newEndLine) {
-            curSt <- advanceAcrossLine(buf, lang, @ln, @curSt);
-            mapInsert(@(cache.lineEndStates), @ln, @curSt);
-            ln <- @ln + 1
+        let curSt = for (ln = startLine, st = ensureLineEntryState(cache, buf, lang, startLine)) {
+            if (ln <= newEndLine) {
+                let nextSt = advanceAcrossLine(buf, lang, ln, st);
+                mapInsert(@(cache.lineEndStates), ln, nextSt);
+                continue(ln + 1, nextSt)
+            } else st
         };
         match prevOldEndStateOpt {
-            Some(oldSt) if (oldSt == @curSt) -> {
+            Some(oldSt) if (oldSt == curSt) -> {
                 // EARLY-STOP! Shifted lines `> newEndLine` keep their exact cached tokens!
                 cache.earlyStopCount <- @(cache.earlyStopCount) + 1
             },
@@ -1153,24 +1028,23 @@ def applyLocalizedDelta(cache: LineHighlightCache, buf: TextBuffer, lang: String
             if (dirtyBlk < bn) {
                 if (byteDelta == 0) {
                     // Same-length edit (e.g. Vim `r` or in-place replace): walk 4KB blocks with Early-Stop!
-                    let st = cell (match vecGet(bcp, dirtyBlk) { Some(x) -> x, None -> @(cache.longLineEntryState) });
-                    let blk = cell dirtyBlk;
-                    let stopped = cell false;
-                    while (@blk + 1 < bn && !(@stopped)) {
-                        let bStart = ls + @blk * 4096;
-                        let bEnd0 = bStart + 4096;
-                        let bEnd = if (bEnd0 > le) le else bEnd0;
-                        let slice = bufSlice(buf, bStart, bEnd);
-                        st <- advanceLexerState(lang, slice, @st);
-                        let oldNext = match vecGet(bcp, @blk + 1) { Some(x) -> x, None -> -1 };
-                        if (oldNext == @st) {
-                            // EARLY-STOP! All remaining 4KB checkpoints in this 100MB line stay 100% valid!
-                            cache.earlyStopCount <- @(cache.earlyStopCount) + 1;
-                            stopped <- true
-                        } else {
-                            let _ = vecSet(bcp, @blk + 1, @st);
-                            blk <- @blk + 1
-                        }
+                    let st0 = match vecGet(bcp, dirtyBlk) { Some(x) -> x, None -> @(cache.longLineEntryState) };
+                    for (blk = dirtyBlk, st = st0) {
+                        if (blk + 1 < bn) {
+                            let bStart = ls + blk * 4096;
+                            let bEnd0 = bStart + 4096;
+                            let bEnd = if (bEnd0 > le) le else bEnd0;
+                            let slice = bufSlice(buf, bStart, bEnd);
+                            let nextSt = advanceLexerState(lang, slice, st);
+                            let oldNext = match vecGet(bcp, blk + 1) { Some(x) -> x, None -> -1 };
+                            if (oldNext == nextSt) {
+                                // EARLY-STOP! All remaining 4KB checkpoints in this 100MB line stay 100% valid!
+                                cache.earlyStopCount <- @(cache.earlyStopCount) + 1
+                            } else {
+                                let _ = vecSet(bcp, blk + 1, nextSt);
+                                continue(blk + 1, nextSt)
+                            }
+                        } else ()
                     }
                 } else {
                     // Length changed: keep ALL prefix 4KB checkpoints `[0 .. dirtyBlk]` intact,
@@ -1226,27 +1100,29 @@ def ensureByteCheckpointsUpTo(
     if (vecLen(bcp) == 0) { vecPush(bcp, entryState) };
 
     // Batch-read 64KB (16 x 4KB blocks) per SumTree slice for maximum throughput on 100MB+ lines!
-    while (vecLen(bcp) <= targetCpIdx) {
-        let startBlk = vecLen(bcp) - 1;
-        let remBlks = targetCpIdx - startBlk;
-        let batchBlks = if (remBlks > 16) 16 else remBlks;
-        let batchStart = lineStart + startBlk * 4096;
-        let batchEnd0 = batchStart + batchBlks * 4096;
-        let batchEnd = if (batchEnd0 > lineEnd) lineEnd else batchEnd0;
-        let bigChunk = bufSlice(buf, batchStart, batchEnd);
-        let bigLen = strLen(bigChunk);
-        let st = cell (match vecGet(bcp, startBlk) { Some(x) -> x, None -> entryState });
-        let bi = cell 0;
-        while (@bi < batchBlks) {
-            let off0 = @bi * 4096;
-            let off10 = off0 + 4096;
-            let off1 = if (off10 > bigLen) bigLen else off10;
-            if (off0 < off1) {
-                st <- advanceLexerStateRange(lang, bigChunk, off0, off1, @st)
+    for () {
+        if (vecLen(bcp) <= targetCpIdx) {
+            let startBlk = vecLen(bcp) - 1;
+            let remBlks = targetCpIdx - startBlk;
+            let batchBlks = if (remBlks > 16) 16 else remBlks;
+            let batchStart = lineStart + startBlk * 4096;
+            let batchEnd0 = batchStart + batchBlks * 4096;
+            let batchEnd = if (batchEnd0 > lineEnd) lineEnd else batchEnd0;
+            let bigChunk = bufSlice(buf, batchStart, batchEnd);
+            let bigLen = strLen(bigChunk);
+            let st0 = match vecGet(bcp, startBlk) { Some(x) -> x, None -> entryState };
+            for (bi = 0, st = st0) {
+                if (bi < batchBlks) {
+                    let off0 = bi * 4096;
+                    let off10 = off0 + 4096;
+                    let off1 = if (off10 > bigLen) bigLen else off10;
+                    let nextSt = if (off0 < off1) advanceLexerStateRange(lang, bigChunk, off0, off1, st) else st;
+                    vecPush(bcp, nextSt);
+                    continue(bi + 1, nextSt)
+                } else ()
             };
-            vecPush(bcp, @st);
-            bi <- @bi + 1
-        }
+            continue()
+        } else ()
     };
     match vecGet(bcp, targetCpIdx) {
         Some(s) -> s,

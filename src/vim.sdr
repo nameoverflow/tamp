@@ -264,19 +264,22 @@ def charClass(b: Int): Int =
 
 def stepWordForward(text: String, startOff: Int): Int = {
     let n = strLen(text);
-    let p = cell clampOffset(startOff, n);
-    if (@p >= n) n
+    let p0 = clampOffset(startOff, n);
+    if (p0 >= n) n
     else {
-        let c0 = charClass(strByteAt(text, @p) & 255);
-        if (c0 != 0) {
-            while (@p < n && charClass(strByteAt(text, @p) & 255) == c0) {
-                p <- utf8StepRightOffset(text, @p)
+        let c0 = charClass(strByteAt(text, p0) & 255);
+        let p1 = if (c0 != 0) {
+            for (p = p0) {
+                if (p < n && charClass(strByteAt(text, p) & 255) == c0)
+                    continue(utf8StepRightOffset(text, p))
+                else p
             }
-        };
-        while (@p < n && charClass(strByteAt(text, @p) & 255) == 0) {
-            p <- utf8StepRightOffset(text, @p)
-        };
-        @p
+        } else p0;
+        for (p = p1) {
+            if (p < n && charClass(strByteAt(text, p) & 255) == 0)
+                continue(utf8StepRightOffset(text, p))
+            else p
+        }
     }
 }
 
@@ -284,43 +287,41 @@ def stepWordEnd(text: String, startOff: Int): Int = {
     let n = strLen(text);
     if (n == 0) 0
     else {
-        let p = cell utf8StepRightOffset(text, clampOffset(startOff, n));
-        while (@p < n && charClass(strByteAt(text, @p) & 255) == 0) {
-            p <- utf8StepRightOffset(text, @p)
+        let p0 = utf8StepRightOffset(text, clampOffset(startOff, n));
+        let p1 = for (p = p0) {
+            if (p < n && charClass(strByteAt(text, p) & 255) == 0)
+                continue(utf8StepRightOffset(text, p))
+            else p
         };
-        if (@p >= n) utf8StepLeftOffset(text, n)
+        if (p1 >= n) utf8StepLeftOffset(text, n)
         else {
-            let cls = charClass(strByteAt(text, @p) & 255);
-            let done = cell false;
-            while (!(@done)) {
-                let nxt = utf8StepRightOffset(text, @p);
-                if (nxt >= n || charClass(strByteAt(text, nxt) & 255) != cls) {
-                    done <- true
-                } else {
-                    p <- nxt
-                }
-            };
-            @p
+            let cls = charClass(strByteAt(text, p1) & 255);
+            for (p = p1) {
+                let nxt = utf8StepRightOffset(text, p);
+                if (nxt >= n || charClass(strByteAt(text, nxt) & 255) != cls) p
+                else continue(nxt)
+            }
         }
     }
 }
 
 def stepWordBackward(text: String, startOff: Int): Int = {
-    let p = cell clampOffset(startOff, strLen(text));
-    if (@p <= 0) 0
+    let p0 = clampOffset(startOff, strLen(text));
+    if (p0 <= 0) 0
     else {
-        p <- utf8StepLeftOffset(text, @p);
-        while (@p > 0 && charClass(strByteAt(text, @p) & 255) == 0) {
-            p <- utf8StepLeftOffset(text, @p)
+        let p1 = for (p = utf8StepLeftOffset(text, p0)) {
+            if (p > 0 && charClass(strByteAt(text, p) & 255) == 0)
+                continue(utf8StepLeftOffset(text, p))
+            else p
         };
-        let cls = charClass(strByteAt(text, @p) & 255);
-        let done = cell false;
-        while (@p > 0 && !(@done)) {
-            let prev = utf8StepLeftOffset(text, @p);
-            if (charClass(strByteAt(text, prev) & 255) == cls) { p <- prev }
-            else { done <- true }
-        };
-        @p
+        let cls = charClass(strByteAt(text, p1) & 255);
+        for (p = p1) {
+            if (p > 0) {
+                let prev = utf8StepLeftOffset(text, p);
+                if (charClass(strByteAt(text, prev) & 255) == cls) continue(prev)
+                else p
+            } else p
+        }
     }
 }
 
@@ -330,18 +331,18 @@ def findMatchingBracket(text: String, startOff: Int): Int = {
     else {
         let p = clampOffset(startOff, n - 1);
         // Find bracket on current line at or after cursor if current char isn't a bracket
-        let scan = cell p;
         let isBracket = (b: Int) -> b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125;
-        let foundStart = cell (-1);
-        while (@scan < n && @foundStart < 0) {
-            let ch = strByteAt(text, @scan) & 255;
-            if (isBracket(ch)) { foundStart <- @scan }
-            else if (ch == 10) { scan <- n }
-            else { scan <- @scan + 1 }
+        let foundStart = for (scan = p) {
+            if (scan < n) {
+                let ch = strByteAt(text, scan) & 255;
+                if (isBracket(ch)) scan
+                else if (ch == 10) -1
+                else continue(scan + 1)
+            } else -1
         };
-        if (@foundStart < 0) p
+        if (foundStart < 0) p
         else {
-            let b0 = strByteAt(text, @foundStart) & 255;
+            let b0 = strByteAt(text, foundStart) & 255;
             let (openB, closeB, forward) =
                 if (b0 == 40) (40, 41, true)
                 else if (b0 == 41) (40, 41, false)
@@ -349,27 +350,20 @@ def findMatchingBracket(text: String, startOff: Int): Int = {
                 else if (b0 == 93) (91, 93, false)
                 else if (b0 == 123) (123, 125, true)
                 else (123, 125, false);
-            let depth = cell 0;
-            let i = cell @foundStart;
-            let res = cell @foundStart;
-            let done = cell false;
-            while (!(@done)) {
-                let ch = strByteAt(text, @i) & 255;
+            for (i = foundStart, depth = 0) {
+                let ch = strByteAt(text, i) & 255;
                 if (forward) {
-                    if (ch == openB) { depth <- @depth + 1 }
-                    else if (ch == closeB) { depth <- @depth - 1 };
-                    if (@depth == 0) { res <- @i; done <- true }
-                    else if (@i + 1 >= n) { done <- true }
-                    else { i <- @i + 1 }
+                    let nd = if (ch == openB) depth + 1 else if (ch == closeB) depth - 1 else depth;
+                    if (nd == 0) i
+                    else if (i + 1 >= n) foundStart
+                    else continue(i + 1, nd)
                 } else {
-                    if (ch == closeB) { depth <- @depth + 1 }
-                    else if (ch == openB) { depth <- @depth - 1 };
-                    if (@depth == 0) { res <- @i; done <- true }
-                    else if (@i <= 0) { done <- true }
-                    else { i <- @i - 1 }
+                    let nd = if (ch == closeB) depth + 1 else if (ch == openB) depth - 1 else depth;
+                    if (nd == 0) i
+                    else if (i <= 0) foundStart
+                    else continue(i - 1, nd)
                 }
-            };
-            @res
+            }
         }
     }
 }
@@ -385,44 +379,33 @@ def findCharOnLine(buf: TextBuffer, startOff: Int, kind: String, target: String,
         let rel = clampOffset(startOff - ls, n);
         let fwd = kind == "f" || kind == "t";
         let till = kind == "t" || kind == "T";
-        let pos = cell rel;
-        let rem = cell count;
-        let lastHit = cell (-1);
-        let done = cell false;
-        while (@rem > 0 && !(@done)) {
-            if (fwd) {
-                let s = cell utf8StepRightOffset(line, @pos);
-                let hit = cell (-1);
-                while (@s < n && @hit < 0) {
-                    if ((strByteAt(line, @s) & 255) == tb) { hit <- @s }
-                    else { s <- utf8StepRightOffset(line, @s) }
-                };
-                if (@hit >= 0) {
-                    pos <- @hit;
-                    lastHit <- @hit;
-                    rem <- @rem - 1
-                } else { done <- true }
-            } else {
-                let s = cell utf8StepLeftOffset(line, @pos);
-                let hit = cell (-1);
-                let stop = cell (@pos == 0);
-                while (!(@stop) && @hit < 0) {
-                    if ((strByteAt(line, @s) & 255) == tb) { hit <- @s }
-                    else if (@s == 0) { stop <- true }
-                    else { s <- utf8StepLeftOffset(line, @s) }
-                };
-                if (@hit >= 0) {
-                    pos <- @hit;
-                    lastHit <- @hit;
-                    rem <- @rem - 1
-                } else { done <- true }
-            }
+        let lastHit = for (pos = rel, rem = count, last = -1) {
+            if (rem > 0) {
+                if (fwd) {
+                    let hit = for (s = utf8StepRightOffset(line, pos)) {
+                        if (s < n) {
+                            if ((strByteAt(line, s) & 255) == tb) s
+                            else continue(utf8StepRightOffset(line, s))
+                        } else -1
+                    };
+                    if (hit >= 0) continue(hit, rem - 1, hit) else last
+                } else {
+                    let hit = if (pos == 0) -1 else {
+                        for (s = utf8StepLeftOffset(line, pos)) {
+                            if ((strByteAt(line, s) & 255) == tb) s
+                            else if (s == 0) -1
+                            else continue(utf8StepLeftOffset(line, s))
+                        }
+                    };
+                    if (hit >= 0) continue(hit, rem - 1, hit) else last
+                }
+            } else last
         };
-        if (@lastHit < 0) None
+        if (lastHit < 0) None
         else {
-            let adj = if (!till) @lastHit
-                      else if (fwd) utf8StepLeftOffset(line, @lastHit)
-                      else utf8StepRightOffset(line, @lastHit);
+            let adj = if (!till) lastHit
+                      else if (fwd) utf8StepLeftOffset(line, lastHit)
+                      else utf8StepRightOffset(line, lastHit);
             Some(ls + adj)
         }
     }
@@ -432,37 +415,44 @@ def firstNonBlankOnLine(buf: TextBuffer, lineIdx: Int): Int = {
     let (ls, le) = bufLineRange(buf, lineIdx);
     let line = bufSlice(buf, ls, le);
     let n = strLen(line);
-    let i = cell 0;
-    while (@i < n && ((strByteAt(line, @i) & 255) == 32 || (strByteAt(line, @i) & 255) == 9)) {
-        i <- @i + 1
+    let i = for (i0 = 0) {
+        if (i0 < n && ((strByteAt(line, i0) & 255) == 32 || (strByteAt(line, i0) & 255) == 9))
+            continue(i0 + 1)
+        else i0
     };
-    ls + @i
+    ls + i
 }
 
 def paragraphJump(buf: TextBuffer, curLine: Int, count: Int, forward: Bool): Int = {
     let lc = bufLineCount(buf);
-    let ln = cell curLine;
-    let rem = cell count;
-    while (@rem > 0) {
-        if (forward) {
-            if (@ln + 1 >= lc) { rem <- 0 }
-            else {
-                ln <- @ln + 1;
-                while (@ln + 1 < lc && strLen(strTrim(bufGetLine(buf, @ln))) == 0) { ln <- @ln + 1 };
-                while (@ln + 1 < lc && strLen(strTrim(bufGetLine(buf, @ln))) > 0) { ln <- @ln + 1 };
-                rem <- @rem - 1
+    let finalLn = for (ln = curLine, rem = count) {
+        if (rem > 0) {
+            if (forward) {
+                if (ln + 1 >= lc) ln
+                else {
+                    let l1 = for (p = ln + 1) {
+                        if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p + 1) else p
+                    };
+                    let l2 = for (p = l1) {
+                        if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p + 1) else p
+                    };
+                    continue(l2, rem - 1)
+                }
+            } else {
+                if (ln <= 0) ln
+                else {
+                    let l1 = for (p = ln - 1) {
+                        if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p - 1) else p
+                    };
+                    let l2 = for (p = l1) {
+                        if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p - 1) else p
+                    };
+                    continue(l2, rem - 1)
+                }
             }
-        } else {
-            if (@ln <= 0) { rem <- 0 }
-            else {
-                ln <- @ln - 1;
-                while (@ln > 0 && strLen(strTrim(bufGetLine(buf, @ln))) == 0) { ln <- @ln - 1 };
-                while (@ln > 0 && strLen(strTrim(bufGetLine(buf, @ln))) > 0) { ln <- @ln - 1 };
-                rem <- @rem - 1
-            }
-        }
+        } else ln
     };
-    let (ls, _) = bufLineRange(buf, @ln);
+    let (ls, _) = bufLineRange(buf, finalLn);
     ls
 }
 
@@ -481,23 +471,17 @@ def resolveMotion(
     let (ls, le) = bufLineRange(buf, curLn);
     if (motionKey == "h") {
         let line = bufSlice(buf, ls, le);
-        let p = cell clampOffset(fromOff - ls, strLen(line));
-        let k = cell 0;
-        while (@k < count && @p > 0) {
-            p <- utf8StepLeftOffset(line, @p);
-            k <- @k + 1
+        let p = for (cur = clampOffset(fromOff - ls, strLen(line)), k = 0) {
+            if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
         };
-        Some((ls + @p, false, false))
+        Some((ls + p, false, false))
     } else if (motionKey == "l") {
         let line = bufSlice(buf, ls, le);
         let n = strLen(line);
-        let p = cell clampOffset(fromOff - ls, n);
-        let k = cell 0;
-        while (@k < count && @p < n) {
-            p <- utf8StepRightOffset(line, @p);
-            k <- @k + 1
+        let p = for (cur = clampOffset(fromOff - ls, n), k = 0) {
+            if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
         };
-        Some((ls + @p, false, false))
+        Some((ls + p, false, false))
     } else if (motionKey == "j") {
         let targetLn = clampLineIndex(curLn + count, lc);
         Some((bufLineColToOffset(buf, targetLn, curCol), false, true))
@@ -523,28 +507,28 @@ def resolveMotion(
         let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
         let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
         let text = bufSlice(buf, winLo, winHi);
-        let p = cell (fromOff - winLo);
-        let k = cell 0;
-        while (@k < count) { p <- stepWordForward(text, @p); k <- @k + 1 };
-        Some((winLo + @p, false, false))
+        let p = for (cur = fromOff - winLo, k = 0) {
+            if (k < count) continue(stepWordForward(text, cur), k + 1) else cur
+        };
+        Some((winLo + p, false, false))
     } else if (motionKey == "e") {
         let total = bufLen(buf);
         let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
         let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
         let text = bufSlice(buf, winLo, winHi);
-        let p = cell (fromOff - winLo);
-        let k = cell 0;
-        while (@k < count) { p <- stepWordEnd(text, @p); k <- @k + 1 };
-        Some((winLo + @p, true, false))
+        let p = for (cur = fromOff - winLo, k = 0) {
+            if (k < count) continue(stepWordEnd(text, cur), k + 1) else cur
+        };
+        Some((winLo + p, true, false))
     } else if (motionKey == "b") {
         let total = bufLen(buf);
         let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
         let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
         let text = bufSlice(buf, winLo, winHi);
-        let p = cell (fromOff - winLo);
-        let k = cell 0;
-        while (@k < count) { p <- stepWordBackward(text, @p); k <- @k + 1 };
-        Some((winLo + @p, false, false))
+        let p = for (cur = fromOff - winLo, k = 0) {
+            if (k < count) continue(stepWordBackward(text, cur), k + 1) else cur
+        };
+        Some((winLo + p, false, false))
     } else if (motionKey == "%") {
         let total = bufLen(buf);
         let winLo = if (total > 262144 && fromOff > 65536) fromOff - 65536 else 0;
@@ -577,33 +561,35 @@ def resolveWordTextObj(buf: TextBuffer, off: Int, isAround: Bool): Option (Int, 
         let rel = utf8AlignFloor(line, clampOffset(off - ls, n));
         let idx = if (rel >= n) utf8StepLeftOffset(line, n) else rel;
         let cls = charClass(strByteAt(line, idx) & 255);
-        let lo = cell idx;
-        let loDone = cell false;
-        while (@lo > 0 && !(@loDone)) {
-            let prev = utf8StepLeftOffset(line, @lo);
-            if (charClass(strByteAt(line, prev) & 255) == cls) { lo <- prev } else { loDone <- true }
+        let lo0 = for (lo = idx) {
+            if (lo > 0) {
+                let prev = utf8StepLeftOffset(line, lo);
+                if (charClass(strByteAt(line, prev) & 255) == cls) continue(prev) else lo
+            } else lo
         };
-        let hi = cell utf8StepRightOffset(line, idx);
-        let hiDone = cell false;
-        while (@hi < n && !(@hiDone)) {
-            if (charClass(strByteAt(line, @hi) & 255) == cls) { hi <- utf8StepRightOffset(line, @hi) }
-            else { hiDone <- true }
+        let hi0 = for (hi = utf8StepRightOffset(line, idx)) {
+            if (hi < n && charClass(strByteAt(line, hi) & 255) == cls)
+                continue(utf8StepRightOffset(line, hi))
+            else hi
         };
-        if (isAround && cls != 0) {
+        let (finalLo, finalHi) = if (isAround && cls != 0) {
             // Include trailing spaces, or leading spaces if at end of line
-            let trail = cell @hi;
-            while (@trail < n && ((strByteAt(line, @trail) & 255) == 32 || (strByteAt(line, @trail) & 255) == 9)) {
-                trail <- @trail + 1
+            let trail = for (t = hi0) {
+                if (t < n && ((strByteAt(line, t) & 255) == 32 || (strByteAt(line, t) & 255) == 9))
+                    continue(t + 1)
+                else t
             };
-            if (@trail > @hi) {
-                hi <- @trail
-            } else {
-                while (@lo > 0 && ((strByteAt(line, @lo - 1) & 255) == 32 || (strByteAt(line, @lo - 1) & 255) == 9)) {
-                    lo <- @lo - 1
-                }
+            if (trail > hi0) (lo0, trail)
+            else {
+                let lead = for (l = lo0) {
+                    if (l > 0 && ((strByteAt(line, l - 1) & 255) == 32 || (strByteAt(line, l - 1) & 255) == 9))
+                        continue(l - 1)
+                    else l
+                };
+                (lead, hi0)
             }
-        };
-        Some((ls + @lo, ls + @hi))
+        } else (lo0, hi0);
+        Some((ls + finalLo, ls + finalHi))
     }
 }
 
@@ -614,34 +600,27 @@ def resolveQuoteTextObj(buf: TextBuffer, off: Int, quoteByte: Int, isAround: Boo
     let n = strLen(line);
     let rel = clampOffset(off - ls, n);
     // Find all unescaped quote positions on the current line
-    let openPos = cell (-1);
-    let closePos = cell (-1);
-    let i = cell 0;
-    let curOpen = cell (-1);
-    while (@i < n && @closePos < 0) {
-        let b = strByteAt(line, @i) & 255;
-        if (b == 92 && @i + 1 < n) {
-            i <- @i + 2
-        } else if (b == quoteByte) {
-            if (@curOpen < 0) {
-                curOpen <- @i
-            } else {
-                // Found pair [@curOpen, @i]; accept if cursor is inside or before this pair
-                if (rel <= @i) {
-                    openPos <- @curOpen;
-                    closePos <- @i
+    let (openPos, closePos) = for (i = 0, curOpen = -1) {
+        if (i < n) {
+            let b = strByteAt(line, i) & 255;
+            if (b == 92 && i + 1 < n) {
+                continue(i + 2, curOpen)
+            } else if (b == quoteByte) {
+                if (curOpen < 0) {
+                    continue(i + 1, i)
                 } else {
-                    curOpen <- -1
+                    // Found pair [curOpen, i]; accept if cursor is inside or before this pair
+                    if (rel <= i) (curOpen, i)
+                    else continue(i + 1, -1)
                 }
-            };
-            i <- @i + 1
-        } else {
-            i <- @i + 1
-        }
+            } else {
+                continue(i + 1, curOpen)
+            }
+        } else (-1, -1)
     };
-    if (@openPos >= 0 && @closePos > @openPos) {
-        if (isAround) Some((ls + @openPos, ls + @closePos + 1))
-        else Some((ls + @openPos + 1, ls + @closePos))
+    if (openPos >= 0 && closePos > openPos) {
+        if (isAround) Some((ls + openPos, ls + closePos + 1))
+        else Some((ls + openPos + 1, ls + closePos))
     } else None
 }
 
@@ -655,41 +634,37 @@ def resolvePairTextObj(buf: TextBuffer, off: Int, openB: Int, closeB: Int, isAro
     else {
         let cur = clampOffset(off - winLo, n - 1);
         // Walk backward to find enclosing unmatched openB
-        let i = cell cur;
-        let depth = cell 0;
-        let openIdx = cell (-1);
-        if ((strByteAt(text, cur) & 255) == openB) {
-            openIdx <- cur
+        let openIdx = if ((strByteAt(text, cur) & 255) == openB) {
+            cur
         } else {
-            let stop = cell false;
-            while (!(@stop) && @openIdx < 0) {
-                let b = strByteAt(text, @i) & 255;
-                if (b == closeB && @i != cur) { depth <- @depth + 1 }
-                else if (b == openB) {
-                    if (@depth == 0) { openIdx <- @i }
-                    else { depth <- @depth - 1 }
-                };
-                if (@i == 0) { stop <- true } else { i <- @i - 1 }
+            for (i = cur, depth = 0) {
+                let b = strByteAt(text, i) & 255;
+                if (b == closeB && i != cur) {
+                    if (i == 0) -1 else continue(i - 1, depth + 1)
+                } else if (b == openB) {
+                    if (depth == 0) i
+                    else if (i == 0) -1
+                    else continue(i - 1, depth - 1)
+                } else {
+                    if (i == 0) -1 else continue(i - 1, depth)
+                }
             }
         };
-        if (@openIdx < 0) None
+        if (openIdx < 0) None
         else {
             // Walk forward to find matching closeB
-            let j = cell (@openIdx + 1);
-            let d2 = cell 1;
-            let closeIdx = cell (-1);
-            while (@j < n && @closeIdx < 0) {
-                let b = strByteAt(text, @j) & 255;
-                if (b == openB) { d2 <- @d2 + 1 }
-                else if (b == closeB) {
-                    d2 <- @d2 - 1;
-                    if (@d2 == 0) { closeIdx <- @j }
-                };
-                j <- @j + 1
+            let closeIdx = for (j = openIdx + 1, d2 = 1) {
+                if (j < n) {
+                    let b = strByteAt(text, j) & 255;
+                    if (b == openB) continue(j + 1, d2 + 1)
+                    else if (b == closeB) {
+                        if (d2 - 1 == 0) j else continue(j + 1, d2 - 1)
+                    } else continue(j + 1, d2)
+                } else -1
             };
-            if (@closeIdx > @openIdx) {
-                if (isAround) Some((winLo + @openIdx, winLo + @closeIdx + 1))
-                else Some((winLo + @openIdx + 1, winLo + @closeIdx))
+            if (closeIdx > openIdx) {
+                if (isAround) Some((winLo + openIdx, winLo + closeIdx + 1))
+                else Some((winLo + openIdx + 1, winLo + closeIdx))
             } else None
         }
     }
@@ -811,15 +786,15 @@ def executeDeleteChars(v: VimState, buf: TextBuffer, count: Int, backward: Bool,
     let n = strLen(line);
     let rel = clampOffset(cur - ls, n);
     let (lo, hi) = if (backward) {
-        let p = cell rel;
-        let k = cell 0;
-        while (@k < count && @p > 0) { p <- utf8StepLeftOffset(line, @p); k <- @k + 1 };
-        (ls + @p, ls + rel)
+        let p = for (cur = rel, k = 0) {
+            if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
+        };
+        (ls + p, ls + rel)
     } else {
-        let p = cell rel;
-        let k = cell 0;
-        while (@k < count && @p < n) { p <- utf8StepRightOffset(line, @p); k <- @k + 1 };
-        (ls + rel, ls + @p)
+        let p = for (cur = rel, k = 0) {
+            if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
+        };
+        (ls + rel, ls + p)
     };
     if (hi > lo) {
         yankRegister(v, bufSlice(buf, lo, hi), false);
@@ -836,17 +811,16 @@ def executeReplaceChar(v: VimState, buf: TextBuffer, count: Int, ch: String, rec
     let line = bufSlice(buf, ls, le);
     let n = strLen(line);
     let rel = clampOffset(cur - ls, n);
-    let p = cell rel;
     let out = bytesNew();
-    let k = cell 0;
-    while (@k < count && @p < n) {
-        p <- utf8StepRightOffset(line, @p);
-        bytesPushStr(out, ch);
-        k <- @k + 1
+    let (endP, doneCount) = for (p = rel, k = 0) {
+        if (k < count && p < n) {
+            bytesPushStr(out, ch);
+            continue(utf8StepRightOffset(line, p), k + 1)
+        } else (p, k)
     };
-    if (@k == count && @p > rel) {
+    if (doneCount == count && endP > rel) {
         let rep = bytesToString(out);
-        bufReplaceRange(buf, ls + rel, ls + @p, rep);
+        bufReplaceRange(buf, ls + rel, ls + endP, rep);
         setNormalCaret(buf, ls + rel + strLen(rep) - strLen(ch));
         if (record) { v.lastAction <- Some(ActReplaceChar(count, ch)) }
     }
@@ -861,25 +835,27 @@ def executeJoinLines(v: VimState, buf: TextBuffer, count: Int, record: Bool): Vo
         let (s0, _) = bufLineRange(buf, curLn);
         let (_, eEnd) = bufLineRange(buf, endLn);
         let out = bytesNew();
-        let ln = cell curLn;
-        let lastJoinPos = cell 0;
-        while (@ln <= endLn) {
-            let line = bufGetLine(buf, @ln);
-            if (@ln == curLn) {
-                bytesPushStr(out, line)
-            } else {
-                let trimmed = strTrim(line);
-                if (strLen(trimmed) > 0) {
-                    lastJoinPos <- strLen(bytesToString(out));
-                    bytesPushByte(out, 32);
-                    bytesPushStr(out, trimmed)
-                }
-            };
-            ln <- @ln + 1
+        let lastJoinPos = for (ln = curLn, lastPos = 0) {
+            if (ln <= endLn) {
+                let line = bufGetLine(buf, ln);
+                let nextPos = if (ln == curLn) {
+                    bytesPushStr(out, line);
+                    lastPos
+                } else {
+                    let trimmed = strTrim(line);
+                    if (strLen(trimmed) > 0) {
+                        let p = strLen(bytesToString(out));
+                        bytesPushByte(out, 32);
+                        bytesPushStr(out, trimmed);
+                        p
+                    } else lastPos
+                };
+                continue(ln + 1, nextPos)
+            } else lastPos
         };
         let joined = bytesToString(out);
         bufReplaceRange(buf, s0, eEnd, joined);
-        setNormalCaret(buf, s0 + @lastJoinPos);
+        setNormalCaret(buf, s0 + lastJoinPos);
         if (record) { v.lastAction <- Some(ActJoinLines(count)) }
     }
 }
@@ -890,10 +866,11 @@ def executePut(v: VimState, buf: TextBuffer, count: Int, before: Bool, record: B
     else {
         let linewise = @(v.registerLinewise);
         let rep = bytesNew();
-        let k = cell 0;
-        while (@k < count) {
-            bytesPushStr(rep, reg);
-            k <- @k + 1
+        for (k = 0) {
+            if (k < count) {
+                bytesPushStr(rep, reg);
+                continue(k + 1)
+            } else ()
         };
         let payload = bytesToString(rep);
         if (linewise) {
@@ -1033,31 +1010,30 @@ def jumpSearchMatch(v: VimState, buf: TextBuffer, backward: Bool, cb: VimCallbac
             cb.notify("Pattern not found: " + q)
         } else {
             let cur = bufCursor(buf);
-            let targetIdx = cell (-1);
-            if (!backward) {
-                let i = cell 0;
-                while (@i < n && @targetIdx < 0) {
-                    match vecGet(matches, @i) {
-                        Some((s, _)) if (s > cur) -> { targetIdx <- @i },
-                        _ -> (),
-                    };
-                    i <- @i + 1
+            let targetIdx = if (!backward) {
+                let found = for (i = 0) {
+                    if (i < n) {
+                        match vecGet(matches, i) {
+                            Some((s, _)) if (s > cur) -> i,
+                            _ -> continue(i + 1),
+                        }
+                    } else -1
                 };
-                if (@targetIdx < 0) { targetIdx <- 0 }
+                if (found < 0) 0 else found
             } else {
-                let i = cell (n - 1);
-                while (@i >= 0 && @targetIdx < 0) {
-                    match vecGet(matches, @i) {
-                        Some((s, _)) if (s < cur) -> { targetIdx <- @i },
-                        _ -> (),
-                    };
-                    i <- @i - 1
+                let found = for (i = n - 1) {
+                    if (i >= 0) {
+                        match vecGet(matches, i) {
+                            Some((s, _)) if (s < cur) -> i,
+                            _ -> continue(i - 1),
+                        }
+                    } else -1
                 };
-                if (@targetIdx < 0) { targetIdx <- n - 1 }
+                if (found < 0) n - 1 else found
             };
-            let idx = wrapMatchIndex(@targetIdx, 0, n);
+            let idx = wrapMatchIndex(targetIdx, 0, n);
             let _ = idx;
-            match vecGet(matches, @targetIdx) {
+            match vecGet(matches, targetIdx) {
                 Some((s, _)) -> {
                     if (peek(v.mode) == VimVisualChar || peek(v.mode) == VimVisualLine) {
                         updateVisualSelection(v, buf, s)
@@ -1236,8 +1212,9 @@ pub def vimHandleKey(
             } else if (ctrlOnly && (key == "r" || key == "R")) {
                 let n = vimEffectiveCount(@(v.countBuf));
                 vimResetPending(v);
-                let k = cell 0;
-                while (@k < n) { let _ = bufRedo(buf); k <- @k + 1 };
+                for (k = 0) {
+                    if (k < n) { let _ = bufRedo(buf); continue(k + 1) } else ()
+                };
                 setNormalCaret(buf, bufCursor(buf));
                 true
             } else if (cmd) {
@@ -1438,8 +1415,9 @@ pub def vimHandleKey(
                                 true
                             } else if (key == "u") {
                                 vimResetPending(v);
-                                let k = cell 0;
-                                while (@k < effCount) { let _ = bufUndo(buf); k <- @k + 1 };
+                                for (k = 0) {
+                                    if (k < effCount) { let _ = bufUndo(buf); continue(k + 1) } else ()
+                                };
                                 setNormalCaret(buf, bufCursor(buf));
                                 true
                             } else if (key == ".") {
@@ -1463,10 +1441,11 @@ pub def vimHandleKey(
                                 true
                             } else if (key == "n" || key == "N") {
                                 vimResetPending(v);
-                                let k = cell 0;
-                                while (@k < effCount) {
-                                    jumpSearchMatch(v, buf, key == "N", cb);
-                                    k <- @k + 1
+                                for (k = 0) {
+                                    if (k < effCount) {
+                                        jumpSearchMatch(v, buf, key == "N", cb);
+                                        continue(k + 1)
+                                    } else ()
                                 };
                                 true
                             } else {

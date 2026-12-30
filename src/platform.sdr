@@ -20,27 +20,23 @@ pub def hostCtrlOnlyHeld(): Bool = {
 /// Return `true` if `--vim` was passed on the command line (`tamp --vim [files...]`).
 pub def cliHasVimFlag(): Bool = {
     let n = i32ToInt(tampHostArgCount());
-    let i = cell 1;
-    let found = cell false;
-    while (@i < n && !(@found)) {
-        if (tampHostArgAt(intToI32(@i)) == "--vim") { found <- true };
-        i <- @i + 1
-    };
-    @found
+    for (i = 1) {
+        if (i < n) {
+            if (tampHostArgAt(intToI32(i)) == "--vim") true
+            else continue(i + 1)
+        } else false
+    }
 }
 
 /// Return optional `--select <pattern>` query passed on the command line (`tamp --select foo file.sdr`).
 pub def cliSelectPattern(): String = {
     let n = i32ToInt(tampHostArgCount());
-    let i = cell 1;
-    let found = cell "";
-    while (@i + 1 < n && strLen(@found) == 0) {
-        if (tampHostArgAt(intToI32(@i)) == "--select") {
-            found <- tampHostArgAt(intToI32(@i + 1))
-        };
-        i <- @i + 1
-    };
-    @found
+    for (i = 1) {
+        if (i + 1 < n) {
+            if (tampHostArgAt(intToI32(i)) == "--select") tampHostArgAt(intToI32(i + 1))
+            else continue(i + 1)
+        } else ""
+    }
 }
 
 /// Return optional `--diff <left> <right>` file paths passed on the command line.
@@ -84,24 +80,23 @@ pub def cliHasTailFlag(): Bool = {
 /// filtering out Carafe host flags (`--smoke`, `--shot <path>`, `--width <w>`, `--height <h>`, `--click <x> <y>`).
 pub def cliFileArgs(): List String = {
     let n = i32ToInt(tampHostArgCount());
-    let i = cell 1;
-    let rev = cell Nil;
-    while (@i < n) {
-        let arg = tampHostArgAt(intToI32(@i));
-        if (arg == "--smoke" || arg == "--vim" || arg == "--tail") {
-            i <- @i + 1
-        } else if (arg == "--shot" || arg == "--width" || arg == "--height" || arg == "--select" || arg == "--filter") {
-            i <- @i + 2
-        } else if (arg == "--click" || arg == "--diff") {
-            i <- @i + 3
-        } else if (strStartsWith(arg, "-psn_")) {
-            i <- @i + 1
-        } else if (strLen(arg) > 0) {
-            rev <- Cons(arg, @rev);
-            i <- @i + 1
-        } else {
-            i <- @i + 1
-        }
+    let rev = for (i = 1, acc: List String = Nil) {
+        if (i < n) {
+            let arg = tampHostArgAt(intToI32(i));
+            if (arg == "--smoke" || arg == "--vim" || arg == "--tail") {
+                continue(i + 1, acc)
+            } else if (arg == "--shot" || arg == "--width" || arg == "--height" || arg == "--select" || arg == "--filter") {
+                continue(i + 2, acc)
+            } else if (arg == "--click" || arg == "--diff") {
+                continue(i + 3, acc)
+            } else if (strStartsWith(arg, "-psn_")) {
+                continue(i + 1, acc)
+            } else if (strLen(arg) > 0) {
+                continue(i + 1, Cons(arg, acc))
+            } else {
+                continue(i + 1, acc)
+            }
+        } else acc
     };
-    listRev(@rev)
+    listRev(rev)
 }
