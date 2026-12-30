@@ -1,0 +1,243 @@
+// `tamp` Verified Buffer Kernel (`src/buffer_kernel.sdr`)
+// Spec-First SMT-verified pure bounds, UTF-8 boundary, Piece-Table split,
+// line-index binary search, and viewport windowing kernels.
+// Every `verified def` here is called directly by production code (`sidra verify --check-wired`).
+
+use std.vec.{Vec, vecLen, vecGet}
+use std.option.{Some, None}
+
+/// Clamp a byte or character offset strictly into `[0, len]`.
+pub verified def clampOffset(off: Int, len: Int): Int
+    requires len >= 0
+    ensures r -> r >= 0 && r <= len
+        && (off < 0 ==> r == 0)
+        && (off > len ==> r == len)
+        && (off >= 0 && off <= len ==> r == off)
+= if (off < 0) 0 else if (off > len) len else off
+
+/// Normalize an arbitrary `(a, b)` selection pair into an ordered `[lo, hi]` range inside `[0, len]`.
+pub verified def normalizeRange(a: Int, b: Int, len: Int): (Int, Int)
+    requires len >= 0
+    ensures res -> {
+        let (lo, hi) = res;
+        lo >= 0 && lo <= hi && hi <= len
+    }
+= {
+    let ca = clampOffset(a, len);
+    let cb = clampOffset(b, len);
+    if (ca <= cb) (ca, cb) else (cb, ca)
+}
+
+/// Clamp a 0-based line index strictly into `[0, lineCount - 1]`.
+pub verified def clampLineIndex(line: Int, lineCount: Int): Int
+    requires lineCount >= 1
+    ensures r -> r >= 0 && r < lineCount
+        && (line < 0 ==> r == 0)
+        && (line >= lineCount ==> r == lineCount - 1)
+= if (line < 0) 0 else if (line >= lineCount) lineCount - 1 else line
+
+/// Return the UTF-8 byte sequence length (`1..4`) implied by lead byte `b` (`0..255`).
+pub verified def utf8LeadByteLen(b: Int): Int
+    requires b >= 0 && b <= 255
+    ensures r -> r >= 1 && r <= 4
+        && (b < 128 ==> r == 1)
+        && (b >= 192 && b < 224 ==> r == 2)
+        && (b >= 224 && b < 240 ==> r == 3)
+        && (b >= 240 ==> r == 4)
+= if (b < 128) 1
+  else if (b < 192) 1
+  else if (b < 224) 2
+  else if (b < 240) 3
+  else 4
+
+/// Return `true` iff unsigned byte `b` is a UTF-8 continuation byte (`0x80..0xBF`).
+pub verified def utf8IsContByte(b: Int): Bool
+    ensures r -> r <==> (b >= 128 && b < 192)
+= b >= 128 && b < 192
+
+/// Clamp `off` into `[0, strLen(s)]` and back off any UTF-8 continuation bytes so the
+/// result always lies on a valid UTF-8 codepoint boundary.
+pub verified def utf8AlignFloor(s: String, off: Int): Int
+    ensures r -> r >= 0 && r <= strLen(s)
+= {
+    let n = strLen(s);
+    let p = cell clampOffset(off, n);
+    if (@p < n) {
+        let steps = cell 0;
+        while (@p > 0 && @steps < 4 && utf8IsContByte(strByteAt(s, @p) & 255))
+            invariant @p >= 0 && @p <= n && @steps >= 0 && @steps <= 4
+            decreases 4 - @steps
+        {
+            p <- @p - 1;
+            steps <- @steps + 1
+        }
+    };
+    @p
+}
+
+/// Step one UTF-8 codepoint forward from `off` inside `s`, strictly within `[0, strLen(s)]`.
+pub verified def utf8StepRightOffset(s: String, off: Int): Int
+    requires off >= 0 && off <= strLen(s)
+    ensures r -> r >= off && r <= strLen(s) && (off < strLen(s) ==> r > off)
+= {
+    let n = strLen(s);
+    if (off >= n) n
+    else {
+        let b = strByteAt(s, off) & 255;
+        let step = utf8LeadByteLen(b);
+        let next = off + step;
+        if (next > n) n else next
+    }
+}
+
+/// Step one UTF-8 codepoint backward from `off` inside `s`, strictly within `[0, strLen(s)]`.
+pub verified def utf8StepLeftOffset(s: String, off: Int): Int
+    requires off >= 0 && off <= strLen(s)
+    ensures r -> r >= 0 && r <= off && (off > 0 ==> r < off)
+= {
+    if (off <= 0) 0
+    else {
+        let p = cell (off - 1);
+        let steps = cell 0;
+        while (@p > 0 && @steps < 3 && utf8IsContByte(strByteAt(s, @p) & 255))
+            invariant @p >= 0 && @p < off && @steps >= 0 && @steps <= 3
+            decreases 3 - @steps
+        {
+            p <- @p - 1;
+            steps <- @steps + 1
+        };
+        @p
+    }
+}
+
+/// Count UTF-8 codepoint columns preceding byte offset `byteOff` in line `s`.
+pub verified def utf8ByteToCol(s: String, byteOff: Int): Int
+    requires byteOff >= 0 && byteOff <= strLen(s)
+    ensures c -> c >= 0 && c <= byteOff
+= {
+    let i = cell 0;
+    let col = cell 0;
+    while (@i < byteOff)
+        invariant @i >= 0 && @i <= byteOff && @col >= 0 && @col <= @i
+        decreases byteOff - @i
+    {
+        let b = strByteAt(s, @i) & 255;
+        let step = utf8LeadByteLen(b);
+        let next = @i + step;
+        i <- if (next > byteOff) byteOff else next;
+        col <- @col + 1
+    };
+    @col
+}
+
+/// Convert a 0-based UTF-8 codepoint column `targetCol` into a safe byte offset in `s`.
+pub verified def utf8ColToByte(s: String, targetCol: Int): Int
+    requires targetCol >= 0
+    ensures b -> b >= 0 && b <= strLen(s)
+= {
+    let n = strLen(s);
+    let i = cell 0;
+    let col = cell 0;
+    while (@i < n && @col < targetCol)
+        invariant @i >= 0 && @i <= n && @col >= 0 && @col <= targetCol
+        decreases n - @i
+    {
+        let b = strByteAt(s, @i) & 255;
+        let step = utf8LeadByteLen(b);
+        let next = @i + step;
+        i <- if (next > n) n else next;
+        col <- @col + 1
+    };
+    @i
+}
+
+/// Compute exact `(leftLen, rightLen)` lengths when splitting a Piece-Table piece at `relOff`.
+pub verified def pieceSplitOffsets(pieceLen: Int, relOff: Int): (Int, Int)
+    requires pieceLen >= 0 && relOff >= 0 && relOff <= pieceLen
+    ensures res -> {
+        let (l, r) = res;
+        l >= 0 && r >= 0 && l + r == pieceLen && l == relOff
+    }
+= (relOff, pieceLen - relOff)
+
+/// Binary-search a non-empty `lineStarts` table to find the 0-based line index for byte offset `off`.
+pub verified def offsetToLineIndex(starts: Vec Int, off: Int): Int
+    requires vecLen(starts) >= 1 && vecLen(starts) <= 1073741824
+    ensures idx -> idx >= 0 && idx < vecLen(starts)
+= {
+    let n = vecLen(starts);
+    let lo = cell 0;
+    let hi = cell (n - 1);
+    while (@lo < @hi)
+        invariant @lo >= 0 && @lo <= @hi && @hi < n
+        decreases @hi - @lo
+    {
+        let diff = @hi - @lo;
+        let step = (diff + 1) / 2;
+        let mid = @lo + step;
+        let s = match vecGet(starts, mid) {
+            Some(v) -> v,
+            None -> 0,
+        };
+        if (s <= off) {
+            lo <- mid
+        } else {
+            hi <- mid - 1
+        }
+    };
+    @lo
+}
+
+/// Compute the half-open visible row/line window `[firstLine, endLine)` for viewport virtualization.
+pub verified def visibleLineRange(
+    scrollY: Int,
+    viewportH: Int,
+    lineHeight: Int,
+    totalLines: Int,
+    overscan: Int
+): (Int, Int)
+    requires viewportH >= 0 && lineHeight >= 1 && totalLines >= 0 && overscan >= 0
+    ensures res -> {
+        let (lo, hi) = res;
+        lo >= 0 && lo <= hi && hi <= totalLines
+    }
+= {
+    if (totalLines == 0) (0, 0)
+    else {
+        let sy = if (scrollY < 0) 0 else scrollY;
+        let rawFirst = sy / lineHeight;
+        let first0 = rawFirst - overscan;
+        let first = if (first0 < 0) 0 else if (first0 > totalLines) totalLines else first0;
+        let visCount = (viewportH + lineHeight - 1) / lineHeight + 1;
+        let rawEnd = rawFirst + visCount + overscan;
+        let end = if (rawEnd < first) first else if (rawEnd > totalLines) totalLines else rawEnd;
+        (first, end)
+    }
+}
+
+/// Clamp vertical scroll offset into `[0, max(0, totalH - viewportH)]`.
+pub verified def clampScrollOffset(scrollY: Int, totalH: Int, viewportH: Int): Int
+    requires totalH >= 0 && viewportH >= 0
+    ensures r -> r >= 0
+        && (totalH <= viewportH ==> r == 0)
+        && (totalH > viewportH ==> r <= totalH - viewportH)
+= {
+    let maxY = if (totalH > viewportH) totalH - viewportH else 0;
+    if (scrollY < 0) 0 else if (scrollY > maxY) maxY else scrollY
+}
+
+/// Wrap a search-match index `cur + delta` cleanly into `[0, count - 1]`, or `-1` when empty.
+pub verified def wrapMatchIndex(cur: Int, delta: Int, count: Int): Int
+    requires count >= 0
+    ensures r -> (count == 0 ==> r == -1) && (count > 0 ==> r >= 0 && r < count)
+= {
+    if (count == 0) -1
+    else {
+        let base = if (cur < 0 || cur >= count) 0 else cur;
+        let step = if (delta >= 0) 1 else -1;
+        let next = base + step;
+        if (next < 0) count - 1
+        else if (next >= count) 0
+        else next
+    }
+}

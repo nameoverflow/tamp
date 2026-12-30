@@ -1,0 +1,501 @@
+// `tamp` 120Hz Viewport-Virtualized GPU Code Editor (`src/editor_view.sdr`)
+// Strictly renders ONLY visible lines computed by `buffer_kernel.visibleLineRange`.
+// Supports muted `tabularNums` line-number gutter, syntax highlighting, active-line subtle cue,
+// click/drag selection, double-click word selection, search highlights, CJK IME preedit + caret
+// screen rect export, and crisp smooth scrolling.
+
+use std.option.{Option, Some, None}
+use std.vec.{Vec, vecNew, vecLen, vecGet}
+use std.str.intToStr
+use std.math.floor
+use sys.env.hostOs
+use carafe.geom.{Rect, rect, CursorText, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.color.{Color, hex, rgba, withAlpha}
+use carafe.text.{FontSpec, fontMono, fontSansTabular}
+use carafe.paint.{Painter, drawFillRect, drawLine, drawTextRunEx, drawQuad}
+use carafe.geom.edgesZero
+use carafe.reactive.Env
+use carafe.dsl.{Build, canvas}
+use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
+use carafe.view.{
+    View, withNode, fill, cursor, onDrag, onDragEnd, onDoubleTap, onWheel, testId
+}
+use carafe.signal.{Signal, get, set, peek, effect, withOwner}
+use carafe_ui.theme.{Theme, theme, peekTheme}
+use tamp.buffer_kernel.{
+    clampOffset, normalizeRange, clampLineIndex, visibleLineRange, clampScrollOffset,
+    utf8AlignFloor, utf8StepRightOffset
+}
+use tamp.buffer.{
+    TextBuffer, bufVersion, bufLineCount, bufLineRange, bufGetLine, bufSlice,
+    bufCursor, bufAnchor, bufPreedit, bufHasSelection, bufSelectionRange,
+    bufOffsetToLineCol, bufSetSelection, bufSelectWordAt
+}
+use tamp.highlight.{
+    LineHighlightCache, highlightVisibleLine, tokenColor, editorSyntaxPalette
+}
+
+/// Per-tab viewport scroll & layout metrics for the GPU editor canvas.
+pub data EditorViewport {
+    scrollY: Cell Float,
+    scrollX: Cell Float,
+    fontSize: Cell Float,
+    lineHeight: Cell Float,
+    charWidth: Cell Float,
+    lastRect: Cell Rect,
+    dragAnchorOff: Cell Int,
+    dragging: Cell Bool,
+    highlightLine: Cell Int, // 0-based line highlighted from Structured View click (-1 if none)
+    interacted: Cell Bool,
+    paintTick: Signal Int,
+}
+
+pub def editorViewportNew(): EditorViewport = EditorViewport {
+    scrollY: cell 0.0,
+    scrollX: cell 0.0,
+    fontSize: cell 13.5,
+    lineHeight: cell 21.0,
+    charWidth: cell 8.1,
+    lastRect: cell rect(0.0, 0.0, 800.0, 600.0),
+    dragAnchorOff: cell 0,
+    dragging: cell false,
+    highlightLine: cell (-1),
+    interacted: cell false,
+    paintTick: carafe.signal.signal(0),
+}
+
+pub def editorBumpPaint(vp: EditorViewport): Void = {
+    set(vp.paintTick, peek(vp.paintTick) + 1)
+}
+
+/// Compute gutter width (px) cleanly adapting to line count digits (48px minimum, tabularNums).
+pub def editorGutterWidth(lineCount: Int): Float = {
+    let digits = if (lineCount >= 100000) 6
+                 else if (lineCount >= 10000) 5
+                 else if (lineCount >= 1000) 4
+                 else 3;
+    intToFloat(digits) * 8.5 + 28.0
+}
+
+def editorCodeLeftPad(): Float = 16.0
+def editorTopPad(): Float = 10.0
+
+def isAsciiOnly(s: String): Bool = {
+    let n = strLen(s);
+    let i = cell 0;
+    let ok = cell true;
+    while (@i < n && @ok) {
+        if ((strByteAt(s, @i) & 255) >= 128) { ok <- false };
+        i <- @i + 1
+    };
+    @ok
+}
+
+/// Measure width of a code string prefix with exact CJK support (fast O(1) path for pure ASCII mono).
+def measureCodePrefix(
+    s: String,
+    byteEnd: Int,
+    charW: Float,
+    measureFn: (String, Float) -> Float,
+    fontSize: Float
+): Float = {
+    let end = clampOffset(byteEnd, strLen(s));
+    if (end == 0) 0.0
+    else {
+        let sub = strSlice(s, 0, end);
+        if (isAsciiOnly(sub)) intToFloat(end) * charW
+        else measureFn(sub, fontSize)
+    }
+}
+
+/// Map a local X coordinate inside the code area to a valid UTF-8 byte offset within `lineText`.
+def xToLineByteOffset(
+    lineText: String,
+    codeX: Float,
+    charW: Float,
+    measureFn: (String, Float) -> Float,
+    fontSize: Float
+): Int = {
+    let n = strLen(lineText);
+    if (codeX <= 0.0 || n == 0) 0
+    else if (isAsciiOnly(lineText)) {
+        let col = roundInt(codeX / maxFloat(charW, 1.0));
+        clampOffset(col, n)
+    } else {
+        let pos = cell 0;
+        let prevW = cell 0.0;
+        let best = cell 0;
+        let done = cell false;
+        while (@pos < n && !(@done)) {
+            let next = utf8StepRightOffset(lineText, @pos);
+            let w = measureFn(strSlice(lineText, 0, next), fontSize);
+            let mid = (@prevW + w) * 0.5;
+            if (codeX < mid) {
+                best <- @pos;
+                done <- true
+            } else {
+                prevW <- w;
+                best <- next;
+                pos <- next
+            }
+        };
+        @best
+    }
+}
+
+/// Convert canvas-local `(lx, ly)` to an exact document byte offset.
+pub def editorPointToOffset(
+    buf: TextBuffer,
+    vp: EditorViewport,
+    lx: Float,
+    ly: Float,
+    measureFn: (String, Float) -> Float
+): Int = {
+    let lc = bufLineCount(buf);
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let gutterW = editorGutterWidth(lc);
+    let rawLine = roundInt(floor((ly + @(vp.scrollY) - editorTopPad()) / lh));
+    let lineIdx = clampLineIndex(rawLine, lc);
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let lineText = bufSlice(buf, ls, le);
+    let codeX = lx - gutterW - editorCodeLeftPad() + @(vp.scrollX);
+    let relByte = xToLineByteOffset(lineText, codeX, @(vp.charWidth), measureFn, @(vp.fontSize));
+    ls + utf8AlignFloor(lineText, relByte)
+}
+
+/// Clamp and set vertical scroll offset via verified `clampScrollOffset`.
+pub def editorSetScrollY(buf: TextBuffer, vp: EditorViewport, nextY: Float): Void = {
+    let r = @(vp.lastRect);
+    let lc = bufLineCount(buf);
+    let lh = roundInt(maxFloat(@(vp.lineHeight), 1.0));
+    let totalH = lc * lh + roundInt(editorTopPad()) * 2 + 80;
+    let vpH = if (r.h > 1.0) roundInt(r.h) else 600;
+    let clamped = clampScrollOffset(roundInt(nextY), totalH, vpH);
+    vp.scrollY <- intToFloat(clamped);
+    editorBumpPaint(vp)
+}
+
+/// Scroll minimally so the current caret line is cleanly visible inside the viewport.
+pub def editorEnsureCaretVisible(buf: TextBuffer, vp: EditorViewport): Void = {
+    let r = @(vp.lastRect);
+    let vpH = if (r.h > 40.0) r.h else 600.0;
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let (lineIdx, _) = bufOffsetToLineCol(buf, bufCursor(buf));
+    let caretTop = editorTopPad() + intToFloat(lineIdx) * lh;
+    let caretBot = caretTop + lh;
+    let sy = @(vp.scrollY);
+    let margin = lh * 1.5;
+    if (caretTop < sy + margin) {
+        editorSetScrollY(buf, vp, caretTop - margin)
+    } else if (caretBot > sy + vpH - margin) {
+        editorSetScrollY(buf, vp, caretBot - vpH + margin)
+    } else {
+        editorBumpPaint(vp)
+    }
+}
+
+/// Center the viewport on 0-based `lineIdx` (used by Structured View jump & Goto Line).
+pub def editorRevealLineCentered(buf: TextBuffer, vp: EditorViewport, lineIdx: Int): Void = {
+    let r = @(vp.lastRect);
+    let vpH = if (r.h > 40.0) r.h else 600.0;
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let targetY = editorTopPad() + intToFloat(lineIdx) * lh - vpH * 0.35;
+    editorSetScrollY(buf, vp, targetY)
+}
+
+/// Compute exact screen `(x, y, h)` of the editor caret for native macOS/Windows CJK IME candidate positioning.
+pub def editorCaretScreenRect(
+    buf: TextBuffer,
+    vp: EditorViewport,
+    measureFn: (String, Float) -> Float
+): (Float, Float, Float) = {
+    let r = @(vp.lastRect);
+    let lc = bufLineCount(buf);
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let gutterW = editorGutterWidth(lc);
+    let cur = bufCursor(buf);
+    let (lineIdx, _) = bufOffsetToLineCol(buf, cur);
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let lineText = bufSlice(buf, ls, le);
+    let relByte = clampOffset(cur - ls, strLen(lineText));
+    let pre = bufPreedit(buf);
+    let prefixW = measureCodePrefix(lineText, relByte, @(vp.charWidth), measureFn, @(vp.fontSize));
+    let preW = if (strLen(pre) > 0) measureFn(pre, @(vp.fontSize)) else 0.0;
+    let sx = r.x + gutterW + editorCodeLeftPad() - @(vp.scrollX) + prefixW + preW;
+    let sy = r.y + editorTopPad() + intToFloat(lineIdx) * lh - @(vp.scrollY);
+    (sx, sy, lh)
+}
+
+/// Render ONLY the visible line window `[firstLine, endLine)` directly into Carafe's GPU `Painter`.
+def paintEditorCanvas(
+    p: Painter,
+    bounds: Rect,
+    buf: TextBuffer,
+    vp: EditorViewport,
+    hlCache: LineHighlightCache,
+    lang: String,
+    searchMatches: Vec (Int, Int),
+    activeMatchIdx: Int,
+    isFocused: Bool,
+    measureFn: (String, Float) -> Float
+): Void = {
+    vp.lastRect <- bounds;
+    let th = peekTheme();
+    let isDark = th.colors.isDark;
+    let pal = editorSyntaxPalette(th);
+
+    let fs = @(vp.fontSize);
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let measuredM = measureFn("MMMMMMMM", fs) / 8.0;
+    let charW = if (measuredM > 3.0 && measuredM < 30.0) {
+        vp.charWidth <- measuredM;
+        measuredM
+    } else @(vp.charWidth);
+
+    let lc = bufLineCount(buf);
+    let gutterW = editorGutterWidth(lc);
+    let codeX0 = bounds.x + gutterW + editorCodeLeftPad() - @(vp.scrollX);
+    let sy = @(vp.scrollY);
+
+    // Canvas background (flat, zero gradient)
+    let editorBg = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
+    let gutterInk = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
+    let gutterActiveInk = if (isDark) hex(0xB4BCCB) else hex(0x3B4252);
+    let hairlineCol = if (isDark) hex(0x1D212A) else hex(0xE6E9F0);
+    let activeLineBg = if (isDark) rgba(255, 255, 255, 9) else rgba(15, 23, 42, 7);
+    let jumpFlashBg = if (isDark) rgba(96, 165, 250, 26) else rgba(37, 99, 235, 18);
+    let selBg = if (isDark) rgba(96, 165, 250, 62) else rgba(37, 99, 235, 40);
+    let matchBg = if (isDark) rgba(251, 191, 36, 48) else rgba(245, 158, 11, 46);
+    let activeMatchBg = if (isDark) rgba(251, 191, 36, 120) else rgba(245, 158, 11, 115);
+    let caretCol = th.colors.accent;
+
+    drawFillRect(p, bounds, editorBg);
+
+    // Subtle 1px vertical hairline separating gutter and code canvas
+    drawLine(p, bounds.x + gutterW, bounds.y, bounds.x + gutterW, bounds.y + bounds.h, 1.0, hairlineCol);
+
+    // Compute visible line range via SMT-verified kernel (`visibleLineRange`)
+    let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
+    let lhInt = if (lh >= 1.0) roundInt(lh) else 21;
+    let syInt = roundInt(maxFloat(sy - editorTopPad(), 0.0));
+    let (firstLine, endLine) = visibleLineRange(syInt, vpHInt, lhInt, lc, 2);
+
+    let cur = bufCursor(buf);
+    let (caretLine, _) = bufOffsetToLineCol(buf, cur);
+    let hasSel = bufHasSelection(buf);
+    let (selLo, selHi) = bufSelectionRange(buf);
+    let hlLine = @(vp.highlightLine);
+    let docVer = bufVersion(buf);
+
+    let monoFont = fontMono(fs);
+    let gutterFont = fontSansTabular(11.5);
+    let textBaselineOffset = (lh - fs) * 0.42;
+    let gutterBaselineOffset = (lh - 11.5) * 0.46;
+
+    let matchCount = vecLen(searchMatches);
+    let preedit = bufPreedit(buf);
+    let hasPreedit = strLen(preedit) > 0;
+
+    let ln = cell firstLine;
+    while (@ln < endLine) {
+        let lineIdx = @ln;
+        let rowY = bounds.y + editorTopPad() + intToFloat(lineIdx) * lh - sy;
+        let (ls, le) = bufLineRange(buf, lineIdx);
+        let lineText = bufSlice(buf, ls, le);
+        let lineLen = strLen(lineText);
+
+        // 1. Active line or Structured-jump subtle highlight
+        if (lineIdx == hlLine) {
+            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, maxFloat(bounds.w - gutterW - 1.0, 0.0), lh), jumpFlashBg)
+        } else if (lineIdx == caretLine) {
+            drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, maxFloat(bounds.w - gutterW - 1.0, 0.0), lh), activeLineBg)
+        };
+
+        // 2. Search match highlights on this visible line
+        if (matchCount > 0) {
+            let mi = cell 0;
+            while (@mi < matchCount) {
+                match vecGet(searchMatches, @mi) {
+                    Some((ms, me)) -> {
+                        if (me > ls && ms <= le) {
+                            let cLo = clampOffset(ms - ls, lineLen);
+                            let cHi = clampOffset(me - ls, lineLen);
+                            if (cHi > cLo) {
+                                let x1 = codeX0 + measureCodePrefix(lineText, cLo, charW, measureFn, fs);
+                                let x2 = codeX0 + measureCodePrefix(lineText, cHi, charW, measureFn, fs);
+                                let col = if (@mi == activeMatchIdx) activeMatchBg else matchBg;
+                                drawQuad(p, rect(x1, rowY + 1.5, maxFloat(x2 - x1, 4.0), lh - 3.0), col, col, edgesZero(), 2.5)
+                            }
+                        }
+                    },
+                    None -> (),
+                };
+                mi <- @mi + 1
+            }
+        };
+
+        // 3. Selection highlight on this visible line
+        if (hasSel && selHi > ls && selLo <= le) {
+            let cLo = clampOffset(selLo - ls, lineLen);
+            let cHi = clampOffset(selHi - ls, lineLen);
+            let x1 = codeX0 + measureCodePrefix(lineText, cLo, charW, measureFn, fs);
+            let x2 = if (selHi > le) {
+                codeX0 + measureCodePrefix(lineText, lineLen, charW, measureFn, fs) + charW * 0.7
+            } else {
+                codeX0 + measureCodePrefix(lineText, cHi, charW, measureFn, fs)
+            };
+            if (x2 > x1) {
+                drawFillRect(p, rect(x1, rowY, x2 - x1, lh), selBg)
+            }
+        };
+
+        // 4. Right-aligned muted `tabularNums` line number in gutter
+        let numStr = intToStr(lineIdx + 1);
+        let numW = intToFloat(strLen(numStr)) * 7.0;
+        let numX = bounds.x + gutterW - 14.0 - numW;
+        let numCol = if (lineIdx == caretLine) gutterActiveInk else gutterInk;
+        drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+
+        // 5. Syntax-highlighted text runs (strictly visible line, zero whole-file tokenization)
+        if (lineLen > 0) {
+            let toks = highlightVisibleLine(hlCache, docVer, lang, lineIdx, lineText);
+            let penX = cell codeX0;
+            let maxX = bounds.x + bounds.w + 40.0;
+            for (tk, slice) in toks {
+                let sl = strLen(slice);
+                if (sl > 0) {
+                    let adv = if (isAsciiOnly(slice)) intToFloat(sl) * charW else measureFn(slice, fs);
+                    if (@penX + adv >= bounds.x + gutterW && @penX <= maxX) {
+                        let c = tokenColor(tk, pal, isDark);
+                        drawTextRunEx(p, @penX, rowY + textBaselineOffset, adv + 16.0, monoFont, c, slice, false)
+                    };
+                    penX <- @penX + adv
+                }
+            }
+        } else if (lc == 1 && lineIdx == 0 && !(@(vp.interacted)) && !hasPreedit) {
+            let mod = if (hostOs() == "macos") "⌘" else "Ctrl+";
+            let hint = "Start typing, or press " + mod + "O to open a file  ·  " + mod + "P for commands";
+            drawTextRunEx(p, codeX0 + 6.0, rowY + textBaselineOffset, maxFloat(bounds.w - gutterW - 32.0, 80.0), monoFont, gutterInk, hint, false)
+        };
+
+        // 6. Caret + live CJK IME preedit underline on the caret line
+        if (lineIdx == caretLine && isFocused) {
+            let relCur = clampOffset(cur - ls, lineLen);
+            let cx = codeX0 + measureCodePrefix(lineText, relCur, charW, measureFn, fs);
+            if (hasPreedit) {
+                let preW = maxFloat(measureFn(preedit, fs), charW);
+                let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
+                drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
+                drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
+                drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
+                drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+            } else {
+                drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+            }
+        };
+
+        ln <- lineIdx + 1
+    };
+
+    // 7. Minimalist vertical scrollbar thumb (only when content exceeds viewport)
+    let totalH = intToFloat(lc) * lh + editorTopPad() * 2.0 + 80.0;
+    if (totalH > bounds.h && bounds.h > 32.0) {
+        let trackH = bounds.h - 12.0;
+        let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
+        let thumbH = maxFloat(28.0, trackH * ratio);
+        let maxScroll = maxFloat(totalH - bounds.h, 1.0);
+        let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
+        let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
+        let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
+        drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+    }
+}
+
+/// Build the 120Hz viewport-virtualized GPU editor canvas `View`.
+pub def editorCanvasView(
+    bufFn: () -> TextBuffer,
+    vpFn: () -> EditorViewport,
+    hlCacheFn: () -> LineHighlightCache,
+    langFn: () -> String,
+    matchesFn: () -> Vec (Int, Int),
+    activeMatchFn: () -> Int,
+    focusedFn: () -> Bool,
+    measureFn: (String, Float) -> Float,
+    onInteract: () -> Void
+): View / {Build, Env} = {
+    let cv = canvas((p, bounds) -> {
+        let vp = vpFn();
+        paintEditorCanvas(
+            p,
+            bounds,
+            bufFn(),
+            vp,
+            hlCacheFn(),
+            langFn(),
+            matchesFn(),
+            activeMatchFn(),
+            focusedFn(),
+            measureFn
+        )
+    });
+    withNode(cv, n -> {
+        let own = nodeEnsureOwner(n);
+        withOwner(own, () -> {
+            effect(() -> {
+                let vp = vpFn();
+                let _ = get(vp.paintTick);
+                let _ = theme();
+                markNodePaintDirty(cv.tree, cv.id)
+            })
+        })
+    })
+        |> fill
+        |> cursor(CursorText)
+        |> testId("tamp-editor-canvas")
+        |> onDrag(
+            (lx, ly) -> {
+                onInteract();
+                let buf = bufFn();
+                let vp = vpFn();
+                vp.interacted <- true;
+                vp.highlightLine <- -1;
+                let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
+                vp.dragAnchorOff <- off;
+                vp.dragging <- true;
+                bufSetSelection(buf, off, off);
+                editorBumpPaint(vp)
+            },
+            (lx, ly, _, _) -> {
+                let buf = bufFn();
+                let vp = vpFn();
+                if (@(vp.dragging)) {
+                    let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
+                    bufSetSelection(buf, @(vp.dragAnchorOff), off);
+                    editorBumpPaint(vp)
+                }
+            }
+        )
+        |> onDragEnd((_, _) -> {
+            let vp = vpFn();
+            vp.dragging <- false
+        })
+        |> onDoubleTap((lx, ly) -> {
+            onInteract();
+            let buf = bufFn();
+            let vp = vpFn();
+            let off = editorPointToOffset(buf, vp, lx, ly, measureFn);
+            bufSelectWordAt(buf, off);
+            editorBumpPaint(vp)
+        })
+        |> onWheel((_, _, dx, dy) -> {
+            let buf = bufFn();
+            let vp = vpFn();
+            editorSetScrollY(buf, vp, @(vp.scrollY) + dy);
+            if (dx != 0.0) {
+                let nextX = maxFloat(0.0, @(vp.scrollX) + dx);
+                vp.scrollX <- nextX;
+                editorBumpPaint(vp)
+            };
+            true
+        })
+}

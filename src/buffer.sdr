@@ -1,0 +1,804 @@
+// `tamp` Piece-Table Document Engine (`src/buffer.sdr`)
+// Fast Piece-Table text buffer with lazy byte-offset line index, transactional Undo/Redo,
+// UTF-8 & word navigation, auto-indent, Tab/Shift-Tab indentation, and Find/Replace.
+// All bounds, UTF-8 alignment, piece splits, and line lookups delegate to `buffer_kernel.sdr`.
+
+use std.option.{Option, Some, None}
+use std.bytes.{Bytes, bytesNew, bytesLen, bytesGet, bytesPushByte, bytesPushStr, bytesToString, bytesSliceToString}
+use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush, vecClear}
+use std.str.{isIdentContByte}
+use tamp.buffer_kernel.{
+    clampOffset, normalizeRange, clampLineIndex,
+    utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset,
+    utf8ByteToCol, utf8ColToByte, pieceSplitOffsets, offsetToLineIndex
+}
+
+pub data PieceSource {
+    SrcOrig,
+    SrcAdd,
+} : Eq
+
+pub data Piece {
+    src: PieceSource,
+    start: Int,
+    length: Int,
+    newlines: Int,
+} : Eq
+
+pub data UndoEntry {
+    offset: Int,
+    deleted: String,
+    inserted: String,
+    beforeAnchor: Int,
+    beforeCursor: Int,
+    afterAnchor: Int,
+    afterCursor: Int,
+} : Eq
+
+pub data TextBuffer {
+    orig: String,
+    addBuf: Bytes,
+    pieces: Cell (Vec Piece),
+    totalLen: Cell Int,
+    lineStarts: Cell (Vec Int),
+    lineIndexDirty: Cell Bool,
+    version: Cell Int,
+    savedVersion: Cell Int,
+    undoStack: Cell (List UndoEntry),
+    redoStack: Cell (List UndoEntry),
+    anchor: Cell Int,
+    cursor: Cell Int,
+    preferredCol: Cell Int,
+    preedit: Cell String,
+}
+
+def countNewlinesInStr(s: String, start: Int, length: Int): Int = {
+    let end = start + length;
+    let i = cell start;
+    let c = cell 0;
+    while (@i < end) {
+        if ((strByteAt(s, @i) & 255) == 10) { c <- @c + 1 };
+        i <- @i + 1
+    };
+    @c
+}
+
+def countNewlinesInBytes(b: Bytes, start: Int, length: Int): Int = {
+    let end = start + length;
+    let i = cell start;
+    let c = cell 0;
+    while (@i < end) {
+        if ((bytesGet(b, @i) & 255) == 10) { c <- @c + 1 };
+        i <- @i + 1
+    };
+    @c
+}
+
+def pieceCountNewlines(buf: TextBuffer, src: PieceSource, start: Int, length: Int): Int =
+    match src {
+        SrcOrig -> countNewlinesInStr(buf.orig, start, length),
+        SrcAdd -> countNewlinesInBytes(buf.addBuf, start, length),
+    }
+
+/// Create a new `TextBuffer` backed zero-copy by `initial` as the immutable original buffer.
+pub def bufFromString(initial: String): TextBuffer = {
+    let ps: Vec Piece = vecNew();
+    let n = strLen(initial);
+    if (n > 0) {
+        vecPush(ps, Piece {
+            src: SrcOrig,
+            start: 0,
+            length: n,
+            newlines: countNewlinesInStr(initial, 0, n),
+        })
+    };
+    let ls: Vec Int = vecNew();
+    vecPush(ls, 0);
+    TextBuffer {
+        orig: initial,
+        addBuf: bytesNew(),
+        pieces: cell ps,
+        totalLen: cell n,
+        lineStarts: cell ls,
+        lineIndexDirty: cell (n > 0),
+        version: cell 0,
+        savedVersion: cell 0,
+        undoStack: cell Nil,
+        redoStack: cell Nil,
+        anchor: cell 0,
+        cursor: cell 0,
+        preferredCol: cell (-1),
+        preedit: cell "",
+    }
+}
+
+pub def bufLen(buf: TextBuffer): Int = @(buf.totalLen)
+pub def bufVersion(buf: TextBuffer): Int = @(buf.version)
+pub def bufIsDirty(buf: TextBuffer): Bool = @(buf.version) != @(buf.savedVersion)
+pub def bufMarkSaved(buf: TextBuffer): Void = { buf.savedVersion <- @(buf.version) }
+pub def bufCursor(buf: TextBuffer): Int = @(buf.cursor)
+pub def bufAnchor(buf: TextBuffer): Int = @(buf.anchor)
+pub def bufPreedit(buf: TextBuffer): String = @(buf.preedit)
+pub def bufSetPreedit(buf: TextBuffer, pre: String): Void = { buf.preedit <- pre }
+pub def bufPieceCount(buf: TextBuffer): Int = vecLen(@(buf.pieces))
+
+pub def bufHasSelection(buf: TextBuffer): Bool = @(buf.anchor) != @(buf.cursor)
+
+pub def bufSelectionRange(buf: TextBuffer): (Int, Int) =
+    normalizeRange(@(buf.anchor), @(buf.cursor), @(buf.totalLen))
+
+/// Rebuild the byte-offset line-start index in a single tight pass over active pieces.
+def ensureLineIndex(buf: TextBuffer): Vec Int = {
+    if (@(buf.lineIndexDirty)) {
+        let starts: Vec Int = vecNew();
+        vecPush(starts, 0);
+        let ps = @(buf.pieces);
+        let pn = vecLen(ps);
+        let docOff = cell 0;
+        let pi = cell 0;
+        while (@pi < pn) {
+            match vecGet(ps, @pi) {
+                Some(p) -> {
+                    if (p.newlines > 0) {
+                        let base = @docOff;
+                        let end = p.start + p.length;
+                        let j = cell p.start;
+                        match p.src {
+                            SrcOrig -> {
+                                while (@j < end) {
+                                    if ((strByteAt(buf.orig, @j) & 255) == 10) {
+                                        vecPush(starts, base + (@j - p.start) + 1)
+                                    };
+                                    j <- @j + 1
+                                }
+                            },
+                            SrcAdd -> {
+                                while (@j < end) {
+                                    if ((bytesGet(buf.addBuf, @j) & 255) == 10) {
+                                        vecPush(starts, base + (@j - p.start) + 1)
+                                    };
+                                    j <- @j + 1
+                                }
+                            },
+                        }
+                    };
+                    docOff <- @docOff + p.length
+                },
+                None -> (),
+            };
+            pi <- @pi + 1
+        };
+        buf.lineStarts <- starts;
+        buf.lineIndexDirty <- false;
+        starts
+    } else {
+        @(buf.lineStarts)
+    }
+}
+
+/// Total logical lines in the document (minimum 1).
+pub def bufLineCount(buf: TextBuffer): Int = {
+    let starts = ensureLineIndex(buf);
+    let n = vecLen(starts);
+    if (n < 1) 1 else n
+}
+
+/// Read byte range `[lo, hi)` directly from active pieces without materializing the whole file.
+pub def bufSlice(buf: TextBuffer, rawLo: Int, rawHi: Int): String = {
+    let (lo, hi) = normalizeRange(rawLo, rawHi, @(buf.totalLen));
+    if (lo >= hi) ""
+    else {
+        let ps = @(buf.pieces);
+        let pn = vecLen(ps);
+        // Fast path: single original piece (zero copy via strSlice)
+        if (pn == 1) {
+            match vecGet(ps, 0) {
+                Some(p) -> match p.src {
+                    SrcOrig -> strSlice(buf.orig, p.start + lo, p.start + hi),
+                    SrcAdd -> bytesSliceToString(buf.addBuf, p.start + lo, hi - lo),
+                },
+                None -> "",
+            }
+        } else {
+            let out = bytesNew();
+            let docOff = cell 0;
+            let pi = cell 0;
+            while (@pi < pn && @docOff < hi) {
+                match vecGet(ps, @pi) {
+                    Some(p) -> {
+                        let pEnd = @docOff + p.length;
+                        if (pEnd > lo) {
+                            let sLo = if (lo > @docOff) lo - @docOff else 0;
+                            let sHi = if (hi < pEnd) hi - @docOff else p.length;
+                            match p.src {
+                                SrcOrig -> bytesPushStr(out, strSlice(buf.orig, p.start + sLo, p.start + sHi)),
+                                SrcAdd -> bytesPushStr(out, bytesSliceToString(buf.addBuf, p.start + sLo, sHi - sLo)),
+                            }
+                        };
+                        docOff <- pEnd
+                    },
+                    None -> (),
+                };
+                pi <- @pi + 1
+            };
+            bytesToString(out)
+        }
+    }
+}
+
+/// Materialize the full UTF-8 document string (used for saving & structured parsing).
+pub def bufText(buf: TextBuffer): String = bufSlice(buf, 0, @(buf.totalLen))
+
+/// Return the byte range `(startByte, endByte)` of 0-based `lineIdx`, excluding trailing `\r`/`\n`.
+pub def bufLineRange(buf: TextBuffer, lineIdx: Int): (Int, Int) = {
+    let starts = ensureLineIndex(buf);
+    let n = vecLen(starts);
+    let lc = if (n < 1) 1 else n;
+    let idx = clampLineIndex(lineIdx, lc);
+    let start = match vecGet(starts, idx) { Some(v) -> v, None -> 0 };
+    let rawEnd = if (idx + 1 < lc) {
+        match vecGet(starts, idx + 1) {
+            Some(nextStart) -> if (nextStart > start) nextStart - 1 else start,
+            None -> @(buf.totalLen),
+        }
+    } else {
+        @(buf.totalLen)
+    };
+    // Strip trailing `\r` on CRLF files when computing visible line end
+    let end = if (rawEnd > start) {
+        let lastCh = bufSlice(buf, rawEnd - 1, rawEnd);
+        if (strLen(lastCh) == 1 && (strByteAt(lastCh, 0) & 255) == 13) rawEnd - 1 else rawEnd
+    } else rawEnd;
+    (start, end)
+}
+
+/// Read the text content of 0-based `lineIdx` (without trailing `\r`/`\n`).
+pub def bufGetLine(buf: TextBuffer, lineIdx: Int): String = {
+    let (s, e) = bufLineRange(buf, lineIdx);
+    bufSlice(buf, s, e)
+}
+
+/// Convert a document byte offset to `(lineIdx, charCol)` (both 0-based).
+pub def bufOffsetToLineCol(buf: TextBuffer, rawOff: Int): (Int, Int) = {
+    let starts = ensureLineIndex(buf);
+    let off = clampOffset(rawOff, @(buf.totalLen));
+    let sn = vecLen(starts);
+    let lineIdx = if (sn >= 1 && sn <= 1073741824) offsetToLineIndex(starts, off) else 0;
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let lineText = bufSlice(buf, ls, le);
+    let relByte = clampOffset(off - ls, strLen(lineText));
+    let aligned = utf8AlignFloor(lineText, relByte);
+    (lineIdx, utf8ByteToCol(lineText, aligned))
+}
+
+/// Convert 0-based `(lineIdx, charCol)` into a valid document UTF-8 byte offset.
+pub def bufLineColToOffset(buf: TextBuffer, lineIdx: Int, col: Int): Int = {
+    let lc = bufLineCount(buf);
+    let clampedLine = clampLineIndex(lineIdx, lc);
+    let (ls, le) = bufLineRange(buf, clampedLine);
+    let lineText = bufSlice(buf, ls, le);
+    let c = if (col < 0) 0 else col;
+    ls + utf8ColToByte(lineText, c)
+}
+
+/// Apply raw piece-table replacement of `[lo, hi)` with `inserted` (no undo recording).
+def applyRawEdit(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Void = {
+    let curLen = @(buf.totalLen);
+    let (lo, hi) = normalizeRange(rawLo, rawHi, curLen);
+    let insLen = strLen(inserted);
+    if (lo == hi && insLen == 0) ()
+    else {
+        // Append inserted text to append-only `addBuf`
+        let addStart = bytesLen(buf.addBuf);
+        if (insLen > 0) { bytesPushStr(buf.addBuf, inserted) };
+        let insPieceOpt = if (insLen > 0) {
+            Some(Piece {
+                src: SrcAdd,
+                start: addStart,
+                length: insLen,
+                newlines: countNewlinesInStr(inserted, 0, insLen),
+            })
+        } else None;
+
+        let oldPs = @(buf.pieces);
+        let pn = vecLen(oldPs);
+        let nextPs: Vec Piece = vecNew();
+        let insertedDone = cell false;
+        let docOff = cell 0;
+        let pi = cell 0;
+
+        let emitInserted = () -> {
+            if (!(@insertedDone)) {
+                insertedDone <- true;
+                match insPieceOpt {
+                    Some(ip) -> vecPush(nextPs, ip),
+                    None -> (),
+                }
+            }
+        };
+
+        while (@pi < pn) {
+            match vecGet(oldPs, @pi) {
+                Some(p) -> {
+                    let pStart = @docOff;
+                    let pEnd = pStart + p.length;
+                    if (pEnd <= lo) {
+                        vecPush(nextPs, p)
+                    } else if (pStart >= hi) {
+                        emitInserted();
+                        vecPush(nextPs, p)
+                    } else {
+                        // Piece overlaps [lo, hi)
+                        if (lo > pStart) {
+                            let relLo = lo - pStart;
+                            let (leftLen, _) = pieceSplitOffsets(p.length, relLo);
+                            if (leftLen > 0) {
+                                vecPush(nextPs, Piece {
+                                    src: p.src,
+                                    start: p.start,
+                                    length: leftLen,
+                                    newlines: pieceCountNewlines(buf, p.src, p.start, leftLen),
+                                })
+                            }
+                        };
+                        emitInserted();
+                        if (hi < pEnd) {
+                            let relHi = hi - pStart;
+                            let (_, rightLen) = pieceSplitOffsets(p.length, relHi);
+                            if (rightLen > 0) {
+                                let rStart = p.start + relHi;
+                                vecPush(nextPs, Piece {
+                                    src: p.src,
+                                    start: rStart,
+                                    length: rightLen,
+                                    newlines: pieceCountNewlines(buf, p.src, rStart, rightLen),
+                                })
+                            }
+                        }
+                    };
+                    docOff <- pEnd
+                },
+                None -> (),
+            };
+            pi <- @pi + 1
+        };
+        emitInserted();
+
+        // Coalesce adjacent contiguous pieces in one pass
+        let coalesced: Vec Piece = vecNew();
+        let cn = vecLen(nextPs);
+        let ci = cell 0;
+        let hasPending = cell false;
+        let pending = cell (Piece { src: SrcOrig, start: 0, length: 0, newlines: 0 });
+        while (@ci < cn) {
+            match vecGet(nextPs, @ci) {
+                Some(cur) if (cur.length > 0) -> {
+                    if (@hasPending) {
+                        let prev = @pending;
+                        if (prev.src == cur.src && prev.start + prev.length == cur.start) {
+                            pending <- Piece {
+                                src: prev.src,
+                                start: prev.start,
+                                length: prev.length + cur.length,
+                                newlines: prev.newlines + cur.newlines,
+                            }
+                        } else {
+                            vecPush(coalesced, prev);
+                            pending <- cur
+                        }
+                    } else {
+                        pending <- cur;
+                        hasPending <- true
+                    }
+                },
+                _ -> (),
+            };
+            ci <- @ci + 1
+        };
+        if (@hasPending) { vecPush(coalesced, @pending) };
+
+        buf.pieces <- coalesced;
+        buf.totalLen <- curLen - (hi - lo) + insLen;
+        buf.lineIndexDirty <- true;
+        buf.version <- @(buf.version) + 1
+    }
+}
+
+/// Apply an undoable replacement of `[rawLo, rawHi)` with `inserted`, setting caret to `newCursor`.
+pub def bufReplaceRange(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Void = {
+    let (lo, hi) = normalizeRange(rawLo, rawHi, @(buf.totalLen));
+    let deleted = if (hi > lo) bufSlice(buf, lo, hi) else "";
+    if (lo == hi && strLen(inserted) == 0) ()
+    else {
+        let bAnc = @(buf.anchor);
+        let bCur = @(buf.cursor);
+        applyRawEdit(buf, lo, hi, inserted);
+        let afterPos = lo + strLen(inserted);
+        buf.anchor <- afterPos;
+        buf.cursor <- afterPos;
+        buf.preferredCol <- -1;
+        let entry = UndoEntry {
+            offset: lo,
+            deleted: deleted,
+            inserted: inserted,
+            beforeAnchor: bAnc,
+            beforeCursor: bCur,
+            afterAnchor: afterPos,
+            afterCursor: afterPos,
+        };
+        buf.undoStack <- Cons(entry, @(buf.undoStack));
+        buf.redoStack <- Nil
+    }
+}
+
+/// Insert `txt` at the current caret (replacing any active selection).
+pub def bufInsertText(buf: TextBuffer, txt: String): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    bufReplaceRange(buf, lo, hi, txt)
+}
+
+/// Insert newline with smart auto-indentation matching the current line's leading whitespace,
+/// plus 2 spaces after opening `{`, `[`, or `:` (great for JSON/YAML/TOML/Sidra/Python/Rust).
+pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
+    let (lo, _) = bufSelectionRange(buf);
+    let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let lineText = bufSlice(buf, ls, le);
+    let beforeLen = clampOffset(lo - ls, strLen(lineText));
+    let indentBytes = bytesNew();
+    let i = cell 0;
+    while (@i < beforeLen) {
+        let b = strByteAt(lineText, @i) & 255;
+        if (b == 32 || b == 9) {
+            bytesPushByte(indentBytes, b);
+            i <- @i + 1
+        } else {
+            i <- beforeLen
+        }
+    };
+    // Check last non-space char before caret for block-open cue
+    let k = cell (beforeLen - 1);
+    let extraIndent = cell false;
+    while (@k >= 0) {
+        let b = strByteAt(lineText, @k) & 255;
+        if (b == 32 || b == 9) {
+            k <- @k - 1
+        } else {
+            if (b == 123 || b == 91 || b == 58) { // '{', '[', ':'
+                extraIndent <- true
+            };
+            k <- -1
+        }
+    };
+    if (@extraIndent) { bytesPushStr(indentBytes, "  ") };
+    bufInsertText(buf, "\n" + bytesToString(indentBytes))
+}
+
+/// Delete selection or one UTF-8 codepoint backward.
+pub def bufBackspace(buf: TextBuffer): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (hi > lo) {
+        bufReplaceRange(buf, lo, hi, "")
+    } else if (lo > 0) {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
+        let (ls, _) = bufLineRange(buf, lineIdx);
+        if (lo == ls) {
+            // Merge with previous line (handle CRLF cleanly)
+            let prevStart = if (lo >= 2) {
+                let pair = bufSlice(buf, lo - 2, lo);
+                if (pair == "\r\n") lo - 2 else lo - 1
+            } else lo - 1;
+            bufReplaceRange(buf, prevStart, lo, "")
+        } else {
+            let lineText = bufSlice(buf, ls, lo);
+            let prevRel = utf8StepLeftOffset(lineText, strLen(lineText));
+            bufReplaceRange(buf, ls + prevRel, lo, "")
+        }
+    }
+}
+
+/// Delete selection or one UTF-8 codepoint forward.
+pub def bufDelete(buf: TextBuffer): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    let total = @(buf.totalLen);
+    if (hi > lo) {
+        bufReplaceRange(buf, lo, hi, "")
+    } else if (lo < total) {
+        let (lineIdx, _) = bufOffsetToLineCol(buf, lo);
+        let (ls, le) = bufLineRange(buf, lineIdx);
+        if (lo >= le) {
+            let nextEnd = if (lo + 2 <= total) {
+                let pair = bufSlice(buf, lo, lo + 2);
+                if (pair == "\r\n") lo + 2 else lo + 1
+            } else lo + 1;
+            bufReplaceRange(buf, lo, nextEnd, "")
+        } else {
+            let lineText = bufSlice(buf, ls, le);
+            let rel = clampOffset(lo - ls, strLen(lineText));
+            let nextRel = utf8StepRightOffset(lineText, rel);
+            bufReplaceRange(buf, lo, ls + nextRel, "")
+        }
+    }
+}
+
+/// Indent (`Tab`) or outdent (`Shift+Tab`) the current line or all selected lines.
+pub def bufIndentLines(buf: TextBuffer, outdent: Bool): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (!outdent && lo == hi) {
+        bufInsertText(buf, "  ")
+    } else {
+        let (startLine, _) = bufOffsetToLineCol(buf, lo);
+        let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
+        let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
+        let (blkStart, _) = bufLineRange(buf, startLine);
+        let (_, blkEnd) = bufLineRange(buf, endLine);
+        let out = bytesNew();
+        let ln = cell startLine;
+        while (@ln <= endLine) {
+            let line = bufGetLine(buf, @ln);
+            if (@ln > startLine) { bytesPushByte(out, 10) };
+            if (outdent) {
+                let n = strLen(line);
+                if (n >= 2 && (strByteAt(line, 0) & 255) == 32 && (strByteAt(line, 1) & 255) == 32) {
+                    bytesPushStr(out, strSlice(line, 2, n))
+                } else if (n >= 1 && ((strByteAt(line, 0) & 255) == 9 || (strByteAt(line, 0) & 255) == 32)) {
+                    bytesPushStr(out, strSlice(line, 1, n))
+                } else {
+                    bytesPushStr(out, line)
+                }
+            } else {
+                bytesPushStr(out, "  ");
+                bytesPushStr(out, line)
+            };
+            ln <- @ln + 1
+        };
+        let rep = bytesToString(out);
+        bufReplaceRange(buf, blkStart, blkEnd, rep);
+        if (lo != hi) {
+            buf.anchor <- blkStart;
+            buf.cursor <- blkStart + strLen(rep)
+        }
+    }
+}
+
+/// Undo the most recent editing transaction. Returns `true` if a transaction was undone.
+pub def bufUndo(buf: TextBuffer): Bool = match @(buf.undoStack) {
+    Nil -> false,
+    Cons(entry, rest) -> {
+        applyRawEdit(buf, entry.offset, entry.offset + strLen(entry.inserted), entry.deleted);
+        buf.undoStack <- rest;
+        buf.redoStack <- Cons(entry, @(buf.redoStack));
+        buf.anchor <- clampOffset(entry.beforeAnchor, @(buf.totalLen));
+        buf.cursor <- clampOffset(entry.beforeCursor, @(buf.totalLen));
+        buf.preferredCol <- -1;
+        true
+    },
+}
+
+/// Redo the most recently undone editing transaction. Returns `true` if redone.
+pub def bufRedo(buf: TextBuffer): Bool = match @(buf.redoStack) {
+    Nil -> false,
+    Cons(entry, rest) -> {
+        applyRawEdit(buf, entry.offset, entry.offset + strLen(entry.deleted), entry.inserted);
+        buf.redoStack <- rest;
+        buf.undoStack <- Cons(entry, @(buf.undoStack));
+        buf.anchor <- clampOffset(entry.afterAnchor, @(buf.totalLen));
+        buf.cursor <- clampOffset(entry.afterCursor, @(buf.totalLen));
+        buf.preferredCol <- -1;
+        true
+    },
+}
+
+/// Set cursor/selection directly (clamped & UTF-8 aligned).
+pub def bufSetSelection(buf: TextBuffer, rawAnchor: Int, rawCursor: Int): Void = {
+    let total = @(buf.totalLen);
+    buf.anchor <- clampOffset(rawAnchor, total);
+    buf.cursor <- clampOffset(rawCursor, total);
+    buf.preferredCol <- -1
+}
+
+/// Move cursor to `newPos`, preserving anchor when `extendSel` is true.
+def moveCursorTo(buf: TextBuffer, newPos: Int, extendSel: Bool, keepPrefCol: Bool): Void = {
+    let p = clampOffset(newPos, @(buf.totalLen));
+    buf.cursor <- p;
+    if (!extendSel) { buf.anchor <- p };
+    if (!keepPrefCol) { buf.preferredCol <- -1 }
+}
+
+pub def bufMoveLeft(buf: TextBuffer, shift: Bool): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (!shift && hi > lo) {
+        moveCursorTo(buf, lo, false, false)
+    } else {
+        let cur = @(buf.cursor);
+        if (cur <= 0) moveCursorTo(buf, 0, shift, false)
+        else {
+            let (lineIdx, _) = bufOffsetToLineCol(buf, cur);
+            let (ls, _) = bufLineRange(buf, lineIdx);
+            if (cur == ls) {
+                let prev = if (cur >= 2 && bufSlice(buf, cur - 2, cur) == "\r\n") cur - 2 else cur - 1;
+                moveCursorTo(buf, prev, shift, false)
+            } else {
+                let prefix = bufSlice(buf, ls, cur);
+                let prevRel = utf8StepLeftOffset(prefix, strLen(prefix));
+                moveCursorTo(buf, ls + prevRel, shift, false)
+            }
+        }
+    }
+}
+
+pub def bufMoveRight(buf: TextBuffer, shift: Bool): Void = {
+    let (lo, hi) = bufSelectionRange(buf);
+    let total = @(buf.totalLen);
+    if (!shift && hi > lo) {
+        moveCursorTo(buf, hi, false, false)
+    } else {
+        let cur = @(buf.cursor);
+        if (cur >= total) moveCursorTo(buf, total, shift, false)
+        else {
+            let (lineIdx, _) = bufOffsetToLineCol(buf, cur);
+            let (ls, le) = bufLineRange(buf, lineIdx);
+            if (cur >= le) {
+                let next = if (cur + 2 <= total && bufSlice(buf, cur, cur + 2) == "\r\n") cur + 2 else cur + 1;
+                moveCursorTo(buf, next, shift, false)
+            } else {
+                let lineText = bufSlice(buf, ls, le);
+                let rel = clampOffset(cur - ls, strLen(lineText));
+                let nextRel = utf8StepRightOffset(lineText, rel);
+                moveCursorTo(buf, ls + nextRel, shift, false)
+            }
+        }
+    }
+}
+
+pub def bufMoveVertical(buf: TextBuffer, deltaLines: Int, shift: Bool): Void = {
+    let (lineIdx, col) = bufOffsetToLineCol(buf, @(buf.cursor));
+    let targetCol = if (@(buf.preferredCol) >= 0) @(buf.preferredCol) else {
+        buf.preferredCol <- col;
+        col
+    };
+    let lc = bufLineCount(buf);
+    let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
+    let newOff = bufLineColToOffset(buf, targetLine, targetCol);
+    moveCursorTo(buf, newOff, shift, true)
+}
+
+pub def bufMoveHome(buf: TextBuffer, shift: Bool): Void = {
+    let (lineIdx, _) = bufOffsetToLineCol(buf, @(buf.cursor));
+    let (ls, _) = bufLineRange(buf, lineIdx);
+    moveCursorTo(buf, ls, shift, false)
+}
+
+pub def bufMoveEnd(buf: TextBuffer, shift: Bool): Void = {
+    let (lineIdx, _) = bufOffsetToLineCol(buf, @(buf.cursor));
+    let (_, le) = bufLineRange(buf, lineIdx);
+    moveCursorTo(buf, le, shift, false)
+}
+
+pub def bufMoveDocStart(buf: TextBuffer, shift: Bool): Void = moveCursorTo(buf, 0, shift, false)
+pub def bufMoveDocEnd(buf: TextBuffer, shift: Bool): Void = moveCursorTo(buf, @(buf.totalLen), shift, false)
+
+pub def bufSelectAll(buf: TextBuffer): Void = {
+    buf.anchor <- 0;
+    buf.cursor <- @(buf.totalLen);
+    buf.preferredCol <- -1
+}
+
+pub def bufSelectedText(buf: TextBuffer): String = {
+    let (lo, hi) = bufSelectionRange(buf);
+    bufSlice(buf, lo, hi)
+}
+
+def isWordCharByte(b: Int): Bool = isIdentContByte(b) || b >= 128
+
+/// Double-click word selection around `rawOff`.
+pub def bufSelectWordAt(buf: TextBuffer, rawOff: Int): Void = {
+    let (lineIdx, _) = bufOffsetToLineCol(buf, rawOff);
+    let (ls, le) = bufLineRange(buf, lineIdx);
+    let lineText = bufSlice(buf, ls, le);
+    let n = strLen(lineText);
+    if (n == 0) {
+        bufSetSelection(buf, ls, ls)
+    } else {
+        let rel = utf8AlignFloor(lineText, clampOffset(rawOff - ls, n));
+        let idx = if (rel >= n && n > 0) utf8StepLeftOffset(lineText, n) else rel;
+        let b0 = strByteAt(lineText, idx) & 255;
+        let wantWord = isWordCharByte(b0);
+        let lo = cell idx;
+        let loDone = cell false;
+        while (@lo > 0 && !(@loDone)) {
+            let prev = utf8StepLeftOffset(lineText, @lo);
+            let pb = strByteAt(lineText, prev) & 255;
+            if (isWordCharByte(pb) == wantWord) { lo <- prev } else { loDone <- true }
+        };
+        let hi = cell utf8StepRightOffset(lineText, idx);
+        let hiDone = cell false;
+        while (@hi < n && !(@hiDone)) {
+            let nb = strByteAt(lineText, @hi) & 255;
+            if (isWordCharByte(nb) == wantWord) { hi <- utf8StepRightOffset(lineText, @hi) } else { hiDone <- true }
+        };
+        bufSetSelection(buf, ls + @lo, ls + @hi)
+    }
+}
+
+/// Jump caret directly to 1-based line number `line1` (column 0).
+pub def bufGotoLine(buf: TextBuffer, line1: Int): Int = {
+    let lc = bufLineCount(buf);
+    let idx = clampLineIndex(line1 - 1, lc);
+    let (ls, _) = bufLineRange(buf, idx);
+    bufSetSelection(buf, ls, ls);
+    idx
+}
+
+def lowerAsciiByte(b: Int): Int = if (b >= 65 && b <= 90) b + 32 else b
+
+/// Find all non-overlapping occurrences of `query` in `buf`, returning `(startByte, endByte)` pairs.
+pub def bufFindAll(buf: TextBuffer, query: String, caseSensitive: Bool): Vec (Int, Int) = {
+    let res: Vec (Int, Int) = vecNew();
+    let qLen = strLen(query);
+    if (qLen == 0) res
+    else {
+        let text = bufText(buf);
+        let n = strLen(text);
+        if (qLen > n) res
+        else {
+            let firstQ = strByteAt(query, 0) & 255;
+            let firstQLow = if (caseSensitive) firstQ else lowerAsciiByte(firstQ);
+            let i = cell 0;
+            let limit = n - qLen;
+            while (@i <= limit) {
+                let tb = strByteAt(text, @i) & 255;
+                let tbCmp = if (caseSensitive) tb else lowerAsciiByte(tb);
+                if (tbCmp == firstQLow) {
+                    let j = cell 1;
+                    let ok = cell true;
+                    while (@j < qLen && @ok) {
+                        let a = strByteAt(text, @i + @j) & 255;
+                        let b = strByteAt(query, @j) & 255;
+                        let eq = if (caseSensitive) a == b else lowerAsciiByte(a) == lowerAsciiByte(b);
+                        if (!eq) { ok <- false };
+                        j <- @j + 1
+                    };
+                    if (@ok) {
+                        vecPush(res, (@i, @i + qLen));
+                        i <- @i + qLen
+                    } else {
+                        i <- @i + 1
+                    }
+                } else {
+                    i <- @i + 1
+                }
+            };
+            res
+        }
+    }
+}
+
+/// Replace all occurrences of `query` with `replacement` in a single atomic undoable edit.
+/// Returns the number of replacements made.
+pub def bufReplaceAll(buf: TextBuffer, query: String, replacement: String, caseSensitive: Bool): Int = {
+    let matches = bufFindAll(buf, query, caseSensitive);
+    let mCount = vecLen(matches);
+    if (mCount == 0) 0
+    else {
+        let text = bufText(buf);
+        let n = strLen(text);
+        let out = bytesNew();
+        let pos = cell 0;
+        let mi = cell 0;
+        while (@mi < mCount) {
+            match vecGet(matches, @mi) {
+                Some((s, e)) -> {
+                    if (s > @pos) { bytesPushStr(out, strSlice(text, @pos, s)) };
+                    bytesPushStr(out, replacement);
+                    pos <- e
+                },
+                None -> (),
+            };
+            mi <- @mi + 1
+        };
+        if (@pos < n) { bytesPushStr(out, strSlice(text, @pos, n)) };
+        bufReplaceRange(buf, 0, n, bytesToString(out));
+        mCount
+    }
+}

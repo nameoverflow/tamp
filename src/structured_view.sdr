@@ -1,0 +1,455 @@
+// `tamp` Viewport-Virtualized Structured Tree View (`src/structured_view.sdr`)
+// Native JSON / YAML / TOML inspector with:
+// - Strictly viewport-virtualized row canvas (`visibleLineRange` verified kernel)
+// - Semantic type coloring (keys, strings, numbers, booleans, null, object/array counts)
+// - Breadcrumb path bar (`root.server.ports[0]`) + one-click Copy Path / Copy Value
+// - Real-time key/value search filter & Expand All / Collapse All
+// - Click any node to jump straight to its exact source line in the editor
+// - Graceful `Ln:Col` error state when syntax is invalid
+
+use std.option.{Option, Some, None}
+use std.result.{Result, Ok, Err}
+use std.vec.{Vec, vecNew, vecLen, vecGet}
+use std.map.{Map, mapNew, mapInsert}
+use std.str.intToStr
+use std.math.floor
+use carafe.geom.{Rect, rect, edgesZero, CursorPointer, clampFloat, maxFloat, roundInt}
+use carafe.color.{Color, hex, rgba}
+use carafe.text.{fontMono, fontSans, fontSansTabular}
+use carafe.paint.{Painter, drawFillRect, drawQuad, drawTextRunEx}
+use carafe.async.copyText
+use carafe.reactive.Env
+use carafe.dsl.{Build, col, row, text, spacer, emptyBox, switchView, canvas}
+use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
+use carafe.view.{
+    View, withNode, fill, fillW, growW, growH, width, height, padXY, padTRBL, gap,
+    alignMid, justifyBetween, bg, hoverBg, borderTRBL, radius, size, weight, mono, tabularNums,
+    ink, noWrap, maxLines, cursor, onClick, onDrag, onDoubleTap, onWheel, testId
+}
+use carafe.signal.{Signal, signal, get, set, peek, effect, withOwner}
+use carafe_ui.theme.{T, theme, peekTheme}
+use carafe_ui.icon.{icon, iconSize, iconCopy, iconChevronsUpDown, iconChevronsDownUp, iconAlertCircle, iconArrowUpRight}
+use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, clearable, iconButton, iconBtnDim, iconBtnIconSize}
+use carafe_ui.theme.FieldSubtle
+use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex}
+use tamp.structured.{
+    StructuredFormat, formatLabel, SValKind, SKObj, SKArr, SKStr, SKNum, SKBool, SKNull,
+    SNode, SParseError, FlatTreeRow,
+    parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
+}
+
+pub data StructuredViewState {
+    parsedVersion: Cell Int,
+    parsedFormat: Cell StructuredFormat,
+    treeResult: Cell (Result SNode SParseError),
+    expanded: Cell (Map Int Bool),
+    filterQuery: Signal String,
+    flatRows: Cell (Vec FlatTreeRow),
+    flatFilterSnap: Cell String,
+    selectedNodeId: Signal Int,
+    selectedPath: Signal String,
+    selectedValue: Signal String,
+    selectedLine: Signal Int,
+    totalNodeCount: Signal Int,
+    scrollY: Cell Float,
+    lastRect: Cell Rect,
+    paintTick: Signal Int,
+}
+
+pub def structuredStateNew(): StructuredViewState = StructuredViewState {
+    parsedVersion: cell (-1),
+    parsedFormat: cell tamp.structured.FmtNone,
+    treeResult: cell Err(SParseError { line: 1, col: 1, message: "not parsed" }),
+    expanded: cell mapNew(),
+    filterQuery: signal(""),
+    flatRows: cell vecNew(),
+    flatFilterSnap: cell "",
+    selectedNodeId: signal(-1),
+    selectedPath: signal("root"),
+    selectedValue: signal(""),
+    selectedLine: signal(1),
+    totalNodeCount: signal(0),
+    scrollY: cell 0.0,
+    lastRect: cell rect(0.0, 0.0, 480.0, 600.0),
+    paintTick: signal(0),
+}
+
+def bumpTreePaint(st: StructuredViewState): Void = {
+    set(st.paintTick, peek(st.paintTick) + 1)
+}
+
+def rebuildFlatRows(st: StructuredViewState): Void = {
+    let q = peek(st.filterQuery);
+    st.flatFilterSnap <- q;
+    match @(st.treeResult) {
+        Ok(root) -> {
+            let rows = flattenStructuredTree(root, @(st.expanded), q);
+            st.flatRows <- rows;
+            let rowH = 26;
+            let r = @(st.lastRect);
+            let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
+            let totalH = vecLen(rows) * rowH + 16;
+            st.scrollY <- intToFloat(clampScrollOffset(roundInt(@(st.scrollY)), totalH, vpH));
+            bumpTreePaint(st)
+        },
+        Err(_) -> {
+            st.flatRows <- vecNew();
+            bumpTreePaint(st)
+        },
+    }
+}
+
+/// Ensure structured parse & flattened row list are up to date for `(docVersion, fmt)`.
+pub def syncStructuredState(
+    st: StructuredViewState,
+    docVersion: Int,
+    fmt: StructuredFormat,
+    srcFn: () -> String
+): Void = {
+    let q = peek(st.filterQuery);
+    if (@(st.parsedVersion) != docVersion || @(st.parsedFormat) != fmt) {
+        let res = parseStructured(fmt, srcFn());
+        st.parsedVersion <- docVersion;
+        st.parsedFormat <- fmt;
+        st.treeResult <- res;
+        match res {
+            Ok(root) -> {
+                set(st.totalNodeCount, countStructuredNodes(root));
+                set(st.selectedPath, root.path);
+                set(st.selectedLine, root.line)
+            },
+            Err(_) -> {
+                set(st.totalNodeCount, 0)
+            },
+        };
+        rebuildFlatRows(st)
+    } else if (@(st.flatFilterSnap) != q) {
+        rebuildFlatRows(st)
+    }
+}
+
+def toggleNodeExpand(st: StructuredViewState, rowItem: FlatTreeRow): Void = {
+    if (rowItem.hasChildren) {
+        mapInsert(@(st.expanded), rowItem.nodeId, !rowItem.isExpanded);
+        rebuildFlatRows(st)
+    }
+}
+
+def setAllExpanded(st: StructuredViewState, flag: Bool): Void = {
+    match @(st.treeResult) {
+        Ok(root) -> {
+            st.expanded <- setAllStructuredExpanded(root, flag);
+            rebuildFlatRows(st)
+        },
+        Err(_) -> (),
+    }
+}
+
+def valKindColor(kind: SValKind, isDark: Bool): Color = match kind {
+    SKObj(_) -> if (isDark) hex(0x8B93A7) else hex(0x64748B),
+    SKArr(_) -> if (isDark) hex(0x8B93A7) else hex(0x64748B),
+    SKStr(_) -> if (isDark) hex(0x86EFAC) else hex(0x15803D),
+    SKNum(_) -> if (isDark) hex(0xFDBA74) else hex(0xC2410C),
+    SKBool(_) -> if (isDark) hex(0xC4B5FD) else hex(0x7C3AED),
+    SKNull -> if (isDark) hex(0xF87171) else hex(0xDC2626),
+}
+
+def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState): Void = {
+    st.lastRect <- bounds;
+    let th = peekTheme();
+    let isDark = th.colors.isDark;
+    let bgCol = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
+    let selBg = if (isDark) rgba(96, 165, 250, 34) else rgba(37, 99, 235, 22);
+    let keyCol = if (isDark) hex(0x93C5FD) else hex(0x1D4ED8);
+    let idxCol = if (isDark) hex(0x94A3B8) else hex(0x64748B);
+    let colonCol = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
+    let lineTagCol = if (isDark) hex(0x4B5364) else hex(0x94A3B8);
+    let guideCol = if (isDark) rgba(255, 255, 255, 16) else rgba(15, 23, 42, 14);
+    let chevCol = if (isDark) hex(0x6E7688) else hex(0x64748B);
+
+    drawFillRect(p, bounds, bgCol);
+
+    let rows = @(st.flatRows);
+    let total = vecLen(rows);
+    let rowH = 26.0;
+    let rowHInt = 26;
+    let sy = @(st.scrollY);
+    let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
+    let (firstRow, endRow) = visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, total, 2);
+
+    let selId = peek(st.selectedNodeId);
+    let keyFont = fontMono(12.5);
+    let valFont = fontMono(12.5);
+    let tagFont = fontSansTabular(11.0);
+
+    let i = cell firstRow;
+    while (@i < endRow) {
+        match vecGet(rows, @i) {
+            Some(r) -> {
+                let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
+                if (r.nodeId == selId) {
+                    drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                };
+                // Subtle indent guides
+                let d = cell 1;
+                while (@d <= r.depth) {
+                    let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
+                    drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
+                    d <- @d + 1
+                };
+                let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
+                // Expand/collapse indicator
+                if (r.hasChildren) {
+                    let glyph = if (r.isExpanded) "▾" else "▸";
+                    drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                };
+                let keyX = xBase + 16.0;
+                let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
+                let kc = if (isArrIdx) idxCol else keyCol;
+                let keyDisplay = r.key;
+                let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
+                drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, keyDisplay, false);
+
+                let sepX = keyX + keyW + 2.0;
+                drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+
+                let valX = sepX + 12.0;
+                let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
+                let vc = valKindColor(r.kind, isDark);
+                let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
+                drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+
+                // Quiet right-aligned source line tag `L12`
+                let lineTag = "L" + intToStr(r.line);
+                let tagW = intToFloat(strLen(lineTag)) * 6.5;
+                drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
+            },
+            None -> (),
+        };
+        i <- @i + 1
+    };
+
+    // Minimalist scrollbar thumb
+    let totalH = intToFloat(total) * rowH + 16.0;
+    if (totalH > bounds.h && bounds.h > 32.0) {
+        let trackH = bounds.h - 12.0;
+        let ratio = clampFloat(bounds.h / totalH, 0.05, 1.0);
+        let thumbH = maxFloat(26.0, trackH * ratio);
+        let maxS = maxFloat(totalH - bounds.h, 1.0);
+        let frac = clampFloat(sy / maxS, 0.0, 1.0);
+        let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
+        let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
+        drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+    }
+}
+
+/// Build the full Structured View panel (header toolbar + filter + breadcrumb + virtualized tree or error state).
+pub def structuredPanelView(
+    stFn: () -> StructuredViewState,
+    fmtFn: () -> StructuredFormat,
+    docVersionFn: () -> Int,
+    srcFn: () -> String,
+    onJumpLine: (Int) -> Void,
+    onNotify: (String) -> Void
+): View / {Build, Env} = {
+    col([
+        // Top utility strip: live search filter + Expand/Collapse all
+        row([
+            searchField((stFn()).filterQuery, "Filter keys or values...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(28.0)
+                |> fieldFontSize(12.0)
+                |> clearable
+                |> intoView
+                |> growW(1.0),
+            iconButton(iconChevronsUpDown(), () -> setAllExpanded(stFn(), true))
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
+                |> intoView,
+            iconButton(iconChevronsDownUp(), () -> setAllExpanded(stFn(), false))
+                |> iconBtnDim(26.0)
+                |> iconBtnIconSize(13.0)
+                |> intoView,
+        ])
+            |> fillW
+            |> padXY(10.0, 6.0)
+            |> gap(6.0)
+            |> alignMid
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+
+        // Breadcrumb bar: selected path + Copy Path + Copy Value
+        row([
+            text(() -> get((stFn()).selectedPath))
+                |> size(11.5)
+                |> mono
+                |> ink(T.inkMuted)
+                |> noWrap
+                |> maxLines(1)
+                |> growW(1.0),
+            row([
+                icon(iconCopy()) |> iconSize(11.0) |> ink(T.inkMuted),
+                text("Path") |> size(11.0) |> ink(T.inkMuted),
+            ])
+                |> padXY(6.0, 3.0)
+                |> gap(4.0)
+                |> alignMid
+                |> radius(4.0)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> onClick(() -> {
+                    let p = peek((stFn()).selectedPath);
+                    copyText(p);
+                    onNotify("Copied path: " + p)
+                }),
+            row([
+                icon(iconCopy()) |> iconSize(11.0) |> ink(T.inkMuted),
+                text("Val") |> size(11.0) |> ink(T.inkMuted),
+            ])
+                |> padXY(6.0, 3.0)
+                |> gap(4.0)
+                |> alignMid
+                |> radius(4.0)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> onClick(() -> {
+                    let v = peek((stFn()).selectedValue);
+                    copyText(v);
+                    onNotify("Copied value")
+                }),
+        ])
+            |> fillW
+            |> padXY(12.0, 5.0)
+            |> gap(6.0)
+            |> alignMid
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
+
+        // Main body: virtualized tree canvas OR graceful parse-error diagnostic view
+        switchView(
+            () -> {
+                let st = stFn();
+                let _ = get(st.filterQuery);
+                let _ = get(st.paintTick);
+                let _ = docVersionFn();
+                syncStructuredState(st, docVersionFn(), fmtFn(), srcFn);
+                match @(st.treeResult) {
+                    Ok(_) -> 0,
+                    Err(_) -> 1,
+                }
+            },
+            mode -> if (mode == 0) {
+                let cv = canvas((p, bounds) -> {
+                    let st = stFn();
+                    syncStructuredState(st, docVersionFn(), fmtFn(), srcFn);
+                    paintTreeCanvas(p, bounds, st)
+                });
+                withNode(cv, n -> {
+                    let own = nodeEnsureOwner(n);
+                    withOwner(own, () -> {
+                        effect(() -> {
+                            let st = stFn();
+                            let _ = get(st.paintTick);
+                            let _ = get(st.selectedNodeId);
+                            let _ = get(st.filterQuery);
+                            let _ = theme();
+                            markNodePaintDirty(cv.tree, cv.id)
+                        })
+                    })
+                })
+                    |> fill
+                    |> cursor(CursorPointer)
+                    |> testId("tamp-structured-canvas")
+                    |> onDrag(
+                        (lx, ly) -> {
+                            let st = stFn();
+                            let rows = @(st.flatRows);
+                            let n = vecLen(rows);
+                            if (n > 0) {
+                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                                let idx = clampLineIndex(rawIdx, n);
+                                match vecGet(rows, idx) {
+                                    Some(r) -> {
+                                        set(st.selectedNodeId, r.nodeId);
+                                        set(st.selectedPath, r.path);
+                                        set(st.selectedValue, r.rawValue);
+                                        set(st.selectedLine, r.line);
+                                        let chevEnd = 12.0 + intToFloat(r.depth) * 16.0 + 18.0;
+                                        if (r.hasChildren && lx <= chevEnd) {
+                                            toggleNodeExpand(st, r)
+                                        } else {
+                                            onJumpLine(r.line);
+                                            bumpTreePaint(st)
+                                        }
+                                    },
+                                    None -> (),
+                                }
+                            }
+                        },
+                        (_, _, _, _) -> ()
+                    )
+                    |> onDoubleTap((_, ly) -> {
+                        let st = stFn();
+                        let rows = @(st.flatRows);
+                        let n = vecLen(rows);
+                        if (n > 0) {
+                            let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                            let idx = clampLineIndex(rawIdx, n);
+                            match vecGet(rows, idx) {
+                                Some(r) -> toggleNodeExpand(st, r),
+                                None -> (),
+                            }
+                        }
+                    })
+                    |> onWheel((_, _, _, dy) -> {
+                        let st = stFn();
+                        let r = @(st.lastRect);
+                        let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
+                        let totalH = vecLen(@(st.flatRows)) * 26 + 16;
+                        let next = clampScrollOffset(roundInt(@(st.scrollY) + dy), totalH, vpH);
+                        st.scrollY <- intToFloat(next);
+                        bumpTreePaint(st);
+                        true
+                    })
+            } else {
+                // Graceful parse error view (never blocks source editing)
+                col([
+                    row([
+                        icon(iconAlertCircle()) |> iconSize(15.0) |> ink(T.danger),
+                        text(() -> formatLabel(fmtFn()) + " Parse Error")
+                            |> size(13.0)
+                            |> weight(600)
+                            |> ink(T.ink),
+                    ]) |> gap(8.0) |> alignMid,
+                    text(() -> match @((stFn()).treeResult) {
+                        Err(e) -> "Line " + intToStr(e.line) + ", Col " + intToStr(e.col) + " — " + e.message,
+                        Ok(_) -> "",
+                    })
+                        |> size(12.5)
+                        |> mono
+                        |> ink(T.inkMuted),
+                    row([
+                        icon(iconArrowUpRight()) |> iconSize(12.0) |> ink(T.accent),
+                        text("Jump to Error Line")
+                            |> size(12.0)
+                            |> weight(500)
+                            |> ink(T.accent),
+                    ])
+                        |> padXY(10.0, 5.0)
+                        |> gap(5.0)
+                        |> alignMid
+                        |> radius(5.0)
+                        |> hoverBg(T.surfaceHover)
+                        |> cursor(CursorPointer)
+                        |> onClick(() -> match @((stFn()).treeResult) {
+                            Err(e) -> onJumpLine(e.line),
+                            Ok(_) -> (),
+                        }),
+                ])
+                    |> fill
+                    |> padTRBL(24.0, 20.0, 20.0, 20.0)
+                    |> gap(10.0)
+            }
+        ) |> fillW |> growH(1.0),
+    ])
+        |> fill
+        |> bg(T.canvas)
+}

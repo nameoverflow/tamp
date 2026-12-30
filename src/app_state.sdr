@@ -1,0 +1,730 @@
+// `tamp` Workspace & Multi-Tab State (`src/app_state.sdr`)
+// Pure-Sidra application state managing tabs, Piece-Table documents, file I/O,
+// Find/Replace, Goto Line, Structured View mode switching, Command Palette actions,
+// and keyboard/IME dispatch. Zero FFI (fully testable headlessly).
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.list.{listRev, listAppend}
+use std.vec.{Vec, vecNew, vecLen, vecGet}
+use std.path.pathBasename
+use std.str.{intToStr, parseInt, strTrim}
+use sys.fs.{readFile, writeFileAtomic, fileExists}
+use carafe.async.{copyText, pasteText}
+use carafe.signal.{Signal, signal, get, set, peek, setEq}
+use carafe.view.{FocusController, focusController, focusInput}
+use carafe.overlay.{ToastController, toastController, showToastIn, ToastOptions, toastOptions, ToastNeutral, ToastSuccess, ToastDanger}
+use carafe_ui.theme.{theme, setDarkTheme}
+use tamp.buffer_kernel.wrapMatchIndex
+use tamp.buffer.{
+    TextBuffer, bufFromString, bufText, bufLen, bufLineCount, bufVersion, bufIsDirty, bufMarkSaved,
+    bufCursor, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufInsertNewlineAutoIndent,
+    bufBackspace, bufDelete, bufIndentLines, bufUndo, bufRedo,
+    bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
+    bufMoveDocStart, bufMoveDocEnd, bufSelectAll, bufSelectedText, bufSetSelection,
+    bufGotoLine, bufFindAll, bufReplaceRange, bufReplaceAll
+}
+use tamp.structured.{
+    StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, detectStructuredFormat
+}
+use tamp.highlight.{LineHighlightCache, lineHighlightCacheNew, detectLanguage}
+use tamp.editor_view.{
+    EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible, editorRevealLineCentered
+}
+use tamp.structured_view.{StructuredViewState, structuredStateNew}
+
+pub data ViewMode {
+    ModeSource,
+    ModeStructured,
+    ModeSplit,
+} : Eq
+
+pub def viewModeLabel(m: ViewMode): String = match m {
+    ModeSource -> "Source",
+    ModeStructured -> "Structured",
+    ModeSplit -> "Split",
+}
+
+pub data TabDoc {
+    id: Int,
+    title: Signal String,
+    filePath: Signal String,
+    lang: Signal String,
+    structuredFmt: Signal StructuredFormat,
+    viewMode: Signal ViewMode,
+    buf: TextBuffer,
+    vp: EditorViewport,
+    hlCache: LineHighlightCache,
+    structured: StructuredViewState,
+    dirty: Signal Bool,
+    docVersion: Signal Int,
+    cursorLine: Signal Int,
+    cursorCol: Signal Int,
+    byteSize: Signal Int,
+    lineCount: Signal Int,
+}
+
+pub data AppState {
+    tabs: Signal (List TabDoc),
+    activeTabId: Signal Int,
+    nextTabId: Cell Int,
+    findOpen: Signal Bool,
+    findQuery: Signal String,
+    replaceQuery: Signal String,
+    findCaseSensitive: Signal Bool,
+    findMatches: Cell (Vec (Int, Int)),
+    findMatchCount: Signal Int,
+    findActiveIdx: Signal Int,
+    gotoOpen: Signal Bool,
+    gotoQuery: Signal String,
+    paletteOpen: Signal Bool,
+    pathDialogMode: Signal Int, // 0 = closed, 1 = Open Path, 2 = Save As
+    pathDialogInput: Signal String,
+    splitRatio: Signal Float,
+    toastCtrl: ToastController,
+    imeGen: Cell Int,
+    editorActive: Cell Bool,
+    findFocus: FocusController,
+    gotoFocus: FocusController,
+    pathFocus: FocusController,
+}
+
+/// Format byte size cleanly (`42 B`, `12.4 KB`, `3.2 MB`).
+pub def formatByteSize(bytes: Int): String = {
+    if (bytes < 1024) intToStr(bytes) + " B"
+    else if (bytes < 1048576) {
+        let kb10 = (bytes * 10) / 1024;
+        intToStr(kb10 / 10) + "." + intToStr(kb10 % 10) + " KB"
+    } else {
+        let mb10 = (bytes * 10) / 1048576;
+        intToStr(mb10 / 10) + "." + intToStr(mb10 % 10) + " MB"
+    }
+}
+
+def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc = {
+    let lang = detectLanguage(path);
+    let fmt = detectStructuredFormat(path);
+    let buf = bufFromString(content);
+    let lc = bufLineCount(buf);
+    TabDoc {
+        id: id,
+        title: signal(title),
+        filePath: signal(path),
+        lang: signal(lang),
+        structuredFmt: signal(fmt),
+        viewMode: signal(ModeSource),
+        buf: buf,
+        vp: editorViewportNew(),
+        hlCache: lineHighlightCacheNew(),
+        structured: structuredStateNew(),
+        dirty: signal(false),
+        docVersion: signal(0),
+        cursorLine: signal(1),
+        cursorCol: signal(1),
+        byteSize: signal(bufLen(buf)),
+        lineCount: signal(lc),
+    }
+}
+
+/// Create a fresh `AppState` with an initial clean scratch tab.
+pub def appStateNew(): AppState = {
+    let firstTab = makeTabDoc(1, "Untitled", "", "");
+    AppState {
+        tabs: signal(Cons(firstTab, Nil)),
+        activeTabId: signal(1),
+        nextTabId: cell 2,
+        findOpen: signal(false),
+        findQuery: signal(""),
+        replaceQuery: signal(""),
+        findCaseSensitive: signal(false),
+        findMatches: cell vecNew(),
+        findMatchCount: signal(0),
+        findActiveIdx: signal(-1),
+        gotoOpen: signal(false),
+        gotoQuery: signal(""),
+        paletteOpen: signal(false),
+        pathDialogMode: signal(0),
+        pathDialogInput: signal(""),
+        splitRatio: signal(0.54),
+        toastCtrl: toastController(),
+        imeGen: cell 1,
+        editorActive: cell true,
+        findFocus: focusController(),
+        gotoFocus: focusController(),
+        pathFocus: focusController(),
+    }
+}
+
+pub def appNotify(app: AppState, msg: String): Void = {
+    let _ = showToastIn(app.toastCtrl, msg, ToastOptions { ..toastOptions(), tone: ToastNeutral });
+    ()
+}
+
+pub def appNotifySuccess(app: AppState, msg: String): Void = {
+    let _ = showToastIn(app.toastCtrl, msg, ToastOptions { ..toastOptions(), tone: ToastSuccess });
+    ()
+}
+
+pub def appNotifyError(app: AppState, msg: String): Void = {
+    let _ = showToastIn(app.toastCtrl, msg, ToastOptions { ..toastOptions(), tone: ToastDanger });
+    ()
+}
+
+pub def appActiveTab(app: AppState): Option TabDoc = {
+    let aid = peek(app.activeTabId);
+    let ts = peek(app.tabs);
+    let found: Cell (Option TabDoc) = cell None;
+    for t in ts {
+        if (t.id == aid) { found <- Some(t) }
+    };
+    match @found {
+        Some(t) -> Some(t),
+        None -> match ts {
+            Cons(h, _) -> Some(h),
+            Nil -> None,
+        },
+    }
+}
+
+pub def appActiveTabReactive(app: AppState): Option TabDoc = {
+    let aid = get(app.activeTabId);
+    let ts = get(app.tabs);
+    let found: Cell (Option TabDoc) = cell None;
+    for t in ts {
+        if (t.id == aid) { found <- Some(t) }
+    };
+    match @found {
+        Some(t) -> Some(t),
+        None -> match ts {
+            Cons(h, _) -> Some(h),
+            Nil -> None,
+        },
+    }
+}
+
+pub def appSyncTabMetrics(app: AppState, tab: TabDoc): Void = {
+    let (ln0, col0) = bufOffsetToLineCol(tab.buf, bufCursor(tab.buf));
+    let _ = setEq(tab.dirty, bufIsDirty(tab.buf));
+    let _ = setEq(tab.docVersion, bufVersion(tab.buf));
+    let _ = setEq(tab.cursorLine, ln0 + 1);
+    let _ = setEq(tab.cursorCol, col0 + 1);
+    let _ = setEq(tab.byteSize, bufLen(tab.buf));
+    let _ = setEq(tab.lineCount, bufLineCount(tab.buf));
+    app.imeGen <- @(app.imeGen) + 1;
+    editorBumpPaint(tab.vp);
+    if (peek(app.findOpen)) {
+        appRunFind(app)
+    }
+}
+
+pub def appNewScratchTab(app: AppState): TabDoc = {
+    let id = @(app.nextTabId);
+    app.nextTabId <- id + 1;
+    let tab = makeTabDoc(id, "Untitled-" + intToStr(id), "", "");
+    set(app.tabs, listAppend(peek(app.tabs), Cons(tab, Nil)));
+    set(app.activeTabId, id);
+    app.editorActive <- true;
+    tab
+}
+
+/// Open a file from disk (or create a new tab bound to `path` if it does not yet exist).
+/// Replaces the initial untouched empty scratch tab automatically for crisp CLI startup.
+pub def appOpenPath(app: AppState, rawPath: String): Bool = {
+    let p = strTrim(rawPath);
+    if (strLen(p) == 0) false
+    else {
+        // Focus existing tab if already open
+        let existingId = cell (-1);
+        for t in peek(app.tabs) {
+            if (peek(t.filePath) == p) { existingId <- t.id }
+        };
+        if (@existingId >= 0) {
+            set(app.activeTabId, @existingId);
+            app.editorActive <- true;
+            true
+        } else {
+            let contentRes = if (fileExists(p)) readFile(p) else Ok("");
+            match contentRes {
+                Err(errMsg) -> {
+                    appNotifyError(app, "Open failed: " + errMsg);
+                    false
+                },
+                Ok(content) -> {
+                    let base = pathBasename(p);
+                    let title = if (strLen(base) > 0) base else p;
+                    let id = @(app.nextTabId);
+                    app.nextTabId <- id + 1;
+                    let newTab = makeTabDoc(id, title, p, content);
+                    // Replace solitary untouched blank scratch tab cleanly
+                    let curTabs = peek(app.tabs);
+                    let nextTabs = match curTabs {
+                        Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
+                            Cons(newTab, Nil),
+                        _ -> listAppend(curTabs, Cons(newTab, Nil)),
+                    };
+                    set(app.tabs, nextTabs);
+                    set(app.activeTabId, id);
+                    app.editorActive <- true;
+                    appSyncTabMetrics(app, newTab);
+                    true
+                },
+            }
+        }
+    }
+}
+
+/// Open an in-memory buffer with explicit filename & content (used by native file picker & tests).
+pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
+    let id = @(app.nextTabId);
+    app.nextTabId <- id + 1;
+    let newTab = makeTabDoc(id, name, name, content);
+    let curTabs = peek(app.tabs);
+    let nextTabs = match curTabs {
+        Cons(only, Nil) if (strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
+            Cons(newTab, Nil),
+        _ -> listAppend(curTabs, Cons(newTab, Nil)),
+    };
+    set(app.tabs, nextTabs);
+    set(app.activeTabId, id);
+    app.editorActive <- true;
+    appSyncTabMetrics(app, newTab);
+    newTab
+}
+
+pub def appCloseTab(app: AppState, tabId: Int): Void = {
+    let cur = peek(app.tabs);
+    let rev = cell Nil;
+    for t in cur {
+        if (t.id != tabId) { rev <- Cons(t, @rev) }
+    };
+    let rem = listRev(@rev);
+    match rem {
+        Nil -> {
+            let id = @(app.nextTabId);
+            app.nextTabId <- id + 1;
+            let fresh = makeTabDoc(id, "Untitled", "", "");
+            set(app.tabs, Cons(fresh, Nil));
+            set(app.activeTabId, id)
+        },
+        Cons(first, _) -> {
+            set(app.tabs, rem);
+            if (peek(app.activeTabId) == tabId) {
+                set(app.activeTabId, first.id)
+            }
+        },
+    };
+    app.editorActive <- true
+}
+
+pub def appSaveActiveAs(app: AppState, rawPath: String): Bool = {
+    let p = strTrim(rawPath);
+    if (strLen(p) == 0) false
+    else match appActiveTab(app) {
+        None -> false,
+        Some(tab) -> {
+            let content = bufText(tab.buf);
+            match writeFileAtomic(p, content) {
+                Err(msg) -> {
+                    appNotifyError(app, "Save failed: " + msg);
+                    false
+                },
+                Ok(_) -> {
+                    bufMarkSaved(tab.buf);
+                    let base = pathBasename(p);
+                    set(tab.filePath, p);
+                    set(tab.title, if (strLen(base) > 0) base else p);
+                    set(tab.lang, detectLanguage(p));
+                    let detFmt = detectStructuredFormat(p);
+                    if (detFmt != FmtNone) { set(tab.structuredFmt, detFmt) };
+                    let _ = setEq(tab.dirty, false);
+                    appNotifySuccess(app, "Saved " + peek(tab.title));
+                    true
+                },
+            }
+        },
+    }
+}
+
+pub def appSaveActive(app: AppState): Bool = match appActiveTab(app) {
+    None -> false,
+    Some(tab) -> {
+        let p = peek(tab.filePath);
+        if (strLen(p) == 0) {
+            set(app.pathDialogInput, peek(tab.title) + ".txt");
+            set(app.pathDialogMode, 2);
+            app.editorActive <- false;
+            focusInput(app.pathFocus);
+            false
+        } else {
+            appSaveActiveAs(app, p)
+        }
+    },
+}
+
+pub def appSetViewMode(app: AppState, mode: ViewMode): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        if (mode != ModeSource && peek(tab.structuredFmt) == FmtNone) {
+            // Default to JSON when user manually enters structured view on an untitled/plain tab
+            set(tab.structuredFmt, FmtJson)
+        };
+        set(tab.viewMode, mode);
+        editorBumpPaint(tab.vp)
+    },
+}
+
+pub def appSetStructuredFormat(app: AppState, fmt: StructuredFormat): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        set(tab.structuredFmt, fmt);
+        match fmt {
+            FmtJson -> set(tab.lang, "json"),
+            FmtYaml -> set(tab.lang, "yaml"),
+            FmtToml -> set(tab.lang, "toml"),
+            FmtNone -> (),
+        };
+        if (fmt != FmtNone && peek(tab.viewMode) == ModeSource) {
+            set(tab.viewMode, ModeSplit)
+        };
+        editorBumpPaint(tab.vp)
+    },
+}
+
+pub def appToggleTheme(app: AppState): Void = {
+    let nextDark = !(theme().isDark);
+    setDarkTheme(nextDark);
+    match appActiveTab(app) {
+        Some(tab) -> editorBumpPaint(tab.vp),
+        None -> (),
+    }
+}
+
+pub def appJumpToLine(app: AppState, line1: Int, flashHighlight: Bool): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        let idx = bufGotoLine(tab.buf, line1);
+        if (flashHighlight) { tab.vp.highlightLine <- idx } else { tab.vp.highlightLine <- -1 };
+        editorRevealLineCentered(tab.buf, tab.vp, idx);
+        appSyncTabMetrics(app, tab)
+    },
+}
+
+pub def appRunFind(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        let q = peek(app.findQuery);
+        let matches = bufFindAll(tab.buf, q, peek(app.findCaseSensitive));
+        let cnt = vecLen(matches);
+        app.findMatches <- matches;
+        let _ = setEq(app.findMatchCount, cnt);
+        let curIdx = peek(app.findActiveIdx);
+        let nextIdx = if (cnt == 0) -1 else if (curIdx < 0 || curIdx >= cnt) 0 else curIdx;
+        let _ = setEq(app.findActiveIdx, nextIdx);
+        editorBumpPaint(tab.vp)
+    },
+}
+
+pub def appFindNext(app: AppState, delta: Int): Void = {
+    appRunFind(app);
+    let matches = @(app.findMatches);
+    let cnt = vecLen(matches);
+    let next = wrapMatchIndex(peek(app.findActiveIdx), delta, cnt);
+    let _ = setEq(app.findActiveIdx, next);
+    if (next >= 0) {
+        match (appActiveTab(app), vecGet(matches, next)) {
+            (Some(tab), Some((s, e))) -> {
+                bufSetSelection(tab.buf, s, e);
+                let (ln0, _) = bufOffsetToLineCol(tab.buf, s);
+                editorRevealLineCentered(tab.buf, tab.vp, ln0);
+                appSyncTabMetrics(app, tab)
+            },
+            _ -> (),
+        }
+    }
+}
+
+pub def appReplaceCurrent(app: AppState): Bool = match appActiveTab(app) {
+    None -> false,
+    Some(tab) -> {
+        let matches = @(app.findMatches);
+        let idx = peek(app.findActiveIdx);
+        if (idx < 0 || idx >= vecLen(matches)) {
+            appFindNext(app, 1);
+            false
+        } else {
+            match vecGet(matches, idx) {
+                Some((s, e)) -> {
+                    bufReplaceRange(tab.buf, s, e, peek(app.replaceQuery));
+                    appSyncTabMetrics(app, tab);
+                    appFindNext(app, 0);
+                    true
+                },
+                None -> false,
+            }
+        }
+    },
+}
+
+pub def appReplaceAll(app: AppState): Int = match appActiveTab(app) {
+    None -> 0,
+    Some(tab) -> {
+        let q = peek(app.findQuery);
+        if (strLen(q) == 0) 0
+        else {
+            let n = bufReplaceAll(tab.buf, q, peek(app.replaceQuery), peek(app.findCaseSensitive));
+            appSyncTabMetrics(app, tab);
+            appNotify(app, "Replaced " + intToStr(n) + (if (n == 1) " occurrence" else " occurrences"));
+            n
+        }
+    },
+}
+
+pub def appOpenFind(app: AppState): Void = {
+    set(app.gotoOpen, false);
+    set(app.findOpen, true);
+    app.editorActive <- false;
+    match appActiveTab(app) {
+        Some(tab) -> {
+            let sel = bufSelectedText(tab.buf);
+            if (strLen(sel) > 0 && strLen(sel) < 120) { set(app.findQuery, sel) }
+        },
+        None -> (),
+    };
+    appRunFind(app);
+    focusInput(app.findFocus)
+}
+
+pub def appOpenGoto(app: AppState): Void = {
+    set(app.findOpen, false);
+    set(app.gotoOpen, true);
+    set(app.gotoQuery, "");
+    app.editorActive <- false;
+    focusInput(app.gotoFocus)
+}
+
+pub def appCloseBars(app: AppState): Bool = {
+    let anyOpen = peek(app.findOpen) || peek(app.gotoOpen) || peek(app.paletteOpen) || peek(app.pathDialogMode) != 0;
+    if (anyOpen) {
+        set(app.findOpen, false);
+        set(app.gotoOpen, false);
+        set(app.paletteOpen, false);
+        set(app.pathDialogMode, 0);
+        app.findMatches <- vecNew();
+        let _ = setEq(app.findMatchCount, 0);
+        let _ = setEq(app.findActiveIdx, -1);
+        app.editorActive <- true;
+        match appActiveTab(app) {
+            Some(tab) -> editorBumpPaint(tab.vp),
+            None -> (),
+        };
+        true
+    } else false
+}
+
+pub def appSubmitGoto(app: AppState): Void = {
+    match parseInt(strTrim(peek(app.gotoQuery))) {
+        Ok(line1) if (line1 >= 1) -> {
+            set(app.gotoOpen, false);
+            app.editorActive <- true;
+            appJumpToLine(app, line1, true)
+        },
+        _ -> appNotifyError(app, "Enter a valid line number"),
+    }
+}
+
+/// Handle global app-wide shortcuts (`Cmd/Ctrl + P/F/G/O/S/N/W/1/2/3/Shift+T`).
+/// Returns `true` if consumed.
+pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, cmd: Bool): Bool = {
+    if (!cmd) false
+    else if (key == "p" || key == "P" || key == "k" || key == "K") {
+        let next = !peek(app.paletteOpen);
+        set(app.paletteOpen, next);
+        app.editorActive <- !next;
+        true
+    } else if (key == "f" || key == "F") {
+        appOpenFind(app);
+        true
+    } else if (key == "g" || key == "G") {
+        appOpenGoto(app);
+        true
+    } else if (key == "s" || key == "S") {
+        if (shift) {
+            set(app.pathDialogInput, match appActiveTab(app) { Some(t) -> peek(t.filePath), None -> "" });
+            set(app.pathDialogMode, 2);
+            app.editorActive <- false;
+            focusInput(app.pathFocus)
+        } else {
+            let _ = appSaveActive(app);
+            ()
+        };
+        true
+    } else if (key == "o" || key == "O") {
+        set(app.pathDialogInput, "");
+        set(app.pathDialogMode, 1);
+        app.editorActive <- false;
+        focusInput(app.pathFocus);
+        true
+    } else if (key == "n" || key == "N") {
+        let _ = appNewScratchTab(app);
+        true
+    } else if (key == "w" || key == "W") {
+        appCloseTab(app, peek(app.activeTabId));
+        true
+    } else if (key == "1") {
+        appSetViewMode(app, ModeSource);
+        true
+    } else if (key == "2") {
+        appSetViewMode(app, ModeStructured);
+        true
+    } else if (key == "3") {
+        appSetViewMode(app, ModeSplit);
+        true
+    } else if (shift && (key == "t" || key == "T")) {
+        appToggleTheme(app);
+        true
+    } else false
+}
+
+/// Handle editing keys directly on the active GPU editor buffer.
+pub def appHandleEditorKey(app: AppState, key: String, shift: Bool, cmd: Bool): Bool = {
+    if (appHandleGlobalShortcut(app, key, shift, cmd)) true
+    else if (key == "Escape") {
+        appCloseBars(app)
+    } else match appActiveTab(app) {
+        None -> false,
+        Some(tab) -> {
+            let buf = tab.buf;
+            tab.vp.highlightLine <- -1;
+            let handled = if (cmd && (key == "a" || key == "A")) {
+                bufSelectAll(buf);
+                true
+            } else if (cmd && (key == "c" || key == "C")) {
+                let sel = bufSelectedText(buf);
+                if (strLen(sel) > 0) { copyText(sel) };
+                true
+            } else if (cmd && (key == "x" || key == "X")) {
+                let sel = bufSelectedText(buf);
+                if (strLen(sel) > 0) {
+                    copyText(sel);
+                    bufInsertText(buf, "")
+                };
+                true
+            } else if (cmd && (key == "v" || key == "V")) {
+                pasteText(pasted -> {
+                    if (strLen(pasted) > 0) {
+                        bufInsertText(buf, pasted);
+                        editorEnsureCaretVisible(buf, tab.vp);
+                        appSyncTabMetrics(app, tab)
+                    }
+                });
+                true
+            } else if (cmd && (key == "z" || key == "Z")) {
+                let _ = if (shift) bufRedo(buf) else bufUndo(buf);
+                true
+            } else if (cmd && (key == "y" || key == "Y")) {
+                let _ = bufRedo(buf);
+                true
+            } else if (cmd && key == "ArrowUp") {
+                bufMoveDocStart(buf, shift);
+                true
+            } else if (cmd && key == "ArrowDown") {
+                bufMoveDocEnd(buf, shift);
+                true
+            } else if (cmd && key == "ArrowLeft") {
+                bufMoveHome(buf, shift);
+                true
+            } else if (cmd && key == "ArrowRight") {
+                bufMoveEnd(buf, shift);
+                true
+            } else if (key == "Backspace") {
+                bufBackspace(buf);
+                true
+            } else if (key == "Delete") {
+                bufDelete(buf);
+                true
+            } else if (key == "Enter") {
+                bufInsertNewlineAutoIndent(buf);
+                true
+            } else if (key == "Tab") {
+                bufIndentLines(buf, shift);
+                true
+            } else if (key == "ArrowLeft") {
+                bufMoveLeft(buf, shift);
+                true
+            } else if (key == "ArrowRight") {
+                bufMoveRight(buf, shift);
+                true
+            } else if (key == "ArrowUp") {
+                bufMoveVertical(buf, -1, shift);
+                true
+            } else if (key == "ArrowDown") {
+                bufMoveVertical(buf, 1, shift);
+                true
+            } else if (key == "Home") {
+                bufMoveHome(buf, shift);
+                true
+            } else if (key == "End") {
+                bufMoveEnd(buf, shift);
+                true
+            } else if (key == "PageUp" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 172)) {
+                bufMoveVertical(buf, -24, shift);
+                true
+            } else if (key == "PageDown" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 173)) {
+                bufMoveVertical(buf, 24, shift);
+                true
+            } else if (key == "F3") {
+                appFindNext(app, if (shift) -1 else 1);
+                true
+            } else false;
+
+            if (handled) {
+                editorEnsureCaretVisible(buf, tab.vp);
+                appSyncTabMetrics(app, tab)
+            };
+            handled
+        },
+    }
+}
+
+pub def appHandleEditorText(app: AppState, txt: String): Void = {
+    if (strLen(txt) > 0) {
+        match appActiveTab(app) {
+            Some(tab) -> {
+                tab.vp.highlightLine <- -1;
+                bufSetPreedit(tab.buf, "");
+                bufInsertText(tab.buf, txt);
+                editorEnsureCaretVisible(tab.buf, tab.vp);
+                appSyncTabMetrics(app, tab)
+            },
+            None -> (),
+        }
+    }
+}
+
+pub def appHandleEditorPreedit(app: AppState, pre: String): Void = {
+    match appActiveTab(app) {
+        Some(tab) -> {
+            bufSetPreedit(tab.buf, pre);
+            app.imeGen <- @(app.imeGen) + 1;
+            editorBumpPaint(tab.vp)
+        },
+        None -> (),
+    }
+}
+
+pub def appHandleEditorCommit(app: AppState, committed: String): Void = {
+    match appActiveTab(app) {
+        Some(tab) -> {
+            bufSetPreedit(tab.buf, "");
+            if (strLen(committed) > 0) {
+                tab.vp.highlightLine <- -1;
+                bufInsertText(tab.buf, committed);
+                editorEnsureCaretVisible(tab.buf, tab.vp);
+                appSyncTabMetrics(app, tab)
+            } else {
+                editorBumpPaint(tab.vp)
+            }
+        },
+        None -> (),
+    }
+}

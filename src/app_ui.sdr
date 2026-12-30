@@ -1,0 +1,603 @@
+// `tamp` Ultra-Minimalist Flat Desktop UI (`src/app_ui.sdr`)
+// Zero gradients, zero card clutter, zero shadows on flat surfaces, crisp 1px hairlines,
+// optical breathing room, restrained floating surfaces only for Command Palette / Dialogs / Toasts.
+
+use std.option.{Option, Some, None}
+use std.list.listRev
+use std.str.intToStr
+use sys.env.hostOs
+use carafe.geom.{CursorPointer, CursorColResize, clampFloat, maxFloat}
+use carafe.color.transparent
+use carafe.async.pickFiles
+use carafe.reactive.Env
+use carafe.dsl.{Build, col, row, stack, text, spacer, emptyBox, when, switchView, each}
+use carafe.view.{
+    View, fill, fillW, fillH, growW, growH, width, height, minWidth,
+    pad, padXY, padTRBL, gap, alignMid, alignStretch, justifyBetween, clip,
+    bg, hoverBg, borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
+    cursor, onClick, onDrag, onKey, windowDrag, focusInput, testId
+}
+use carafe.viewport.viewportSignal
+use carafe.signal.{get, set, peek}
+use carafe_ui.theme.{T, theme, FieldSubtle}
+use carafe_ui.icon.{
+    icon, iconSize, iconPlus, iconClose, iconSun, iconMoon, iconSearch,
+    iconChevronUp, iconChevronDown, iconFolderOpen, iconSave, iconCommand,
+    iconCode, iconBraces, iconColumns
+}
+use carafe_ui.ui.{
+    IntoView, intoView, textField, fieldStyle, fieldHeight, fieldFontSize, fieldMono,
+    fieldSubmitOnEnter, fieldOnSubmit, fieldFocus, iconButton, iconBtnDim, iconBtnIconSize,
+    button, subtle, sm, btnMetrics
+}
+use carafe_ui.overlay.{
+    dialogOn, dialogBody, dialogPrimary, dialogSecondary, dialogWidth, themedToastHost
+}
+use carafe_ui.command_palette.{
+    CommandItem, commandItem, cmdGroup, cmdShortcut, cmdIcon,
+    commandPalette, palettePlaceholder, paletteWidth
+}
+use tamp.buffer.bufText
+use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, formatLabel}
+use tamp.highlight.languageDisplayName
+use tamp.editor_view.editorCanvasView
+use tamp.structured_view.structuredPanelView
+use tamp.app_state.{
+    ViewMode, ModeSource, ModeStructured, ModeSplit, viewModeLabel,
+    TabDoc, AppState, formatByteSize,
+    appActiveTab, appActiveTabReactive, appNewScratchTab, appOpenPath, appOpenVirtual,
+    appCloseTab, appSaveActive, appSaveActiveAs, appSetViewMode, appSetStructuredFormat,
+    appToggleTheme, appJumpToLine, appRunFind, appFindNext, appReplaceCurrent, appReplaceAll,
+    appOpenFind, appOpenGoto, appCloseBars, appSubmitGoto, appNotify, appNotifyError,
+    appHandleEditorKey
+}
+
+/// Top tab bar (`36px` tall, flat hairline border, macOS traffic-light clearance,
+/// unsaved dot, `+` new tab, and contextual `Source | Structured | Split` segmented switch).
+def tabBarView(app: AppState): View / {Build, Env} = {
+    let leftInset = if (hostOs() == "macos") 78.0 else 10.0;
+    let isMac = hostOs() == "macos";
+    let modHint = if (isMac) "⌘P" else "Ctrl+P";
+    row([
+        emptyBox() |> width(leftInset) |> height(1.0),
+        // Horizontal tabs strip
+        switchView(
+            () -> {
+                let ids = cell Nil;
+                for t in get(app.tabs) { ids <- Cons(t.id, @ids) };
+                @ids
+            },
+            _ -> {
+                let views = cell Nil;
+                for tab in peek(app.tabs) {
+                    let isActive = () -> get(app.activeTabId) == tab.id;
+                    let tabView = row([
+                        // Unsaved indicator dot
+                        when(() -> get(tab.dirty), () ->
+                            emptyBox() |> width(5.5) |> height(5.5)
+                                |> radius(3.0)
+                                |> bg(T.accent)
+                        ),
+                        text(() -> get(tab.title))
+                            |> size(12.0)
+                            |> weight(500)
+                            |> ink(() -> if (isActive()) theme().ink else theme().inkMuted)
+                            |> noWrap
+                            |> maxLines(1),
+                        row([
+                            icon(iconClose()) |> iconSize(10.5) |> ink(T.inkSubtle),
+                        ])
+                            |> pad(3.0)
+                            |> radius(4.0)
+                            |> hoverBg(T.surfaceHover)
+                            |> cursor(CursorPointer)
+                            |> onClick(() -> appCloseTab(app, tab.id)),
+                    ])
+                        |> height(35.0)
+                        |> padTRBL(0.0, 8.0, 0.0, 12.0)
+                        |> gap(6.0)
+                        |> alignMid
+                        |> bg(() -> if (isActive()) theme().canvas else transparent())
+                        |> hoverBg(T.surfaceHover)
+                        |> borderTRBL(0.0, 1.0, 0.0, 0.0, T.lineSubtle)
+                        |> cursor(CursorPointer)
+                        |> testId("tamp-tab-" + intToStr(tab.id))
+                        |> onClick(() -> {
+                            set(app.activeTabId, tab.id);
+                            app.editorActive <- true
+                        });
+                    views <- Cons(tabView, @views)
+                };
+                row(listRev(@views)) |> alignMid
+            }
+        ),
+        // Subtle `+` new scratch tab
+        iconButton(iconPlus(), () -> { let _ = appNewScratchTab(app); () })
+            |> iconBtnDim(26.0)
+            |> iconBtnIconSize(13.0)
+            |> intoView,
+
+        spacer(),
+
+        // Contextual Segmented View Mode Switch: Source | Structured | Split
+        switchView(
+            () -> match appActiveTabReactive(app) {
+                Some(tab) -> {
+                    let fmt = get(tab.structuredFmt);
+                    let vm = get(tab.viewMode);
+                    if (fmt != FmtNone || vm != ModeSource) 1 else 0
+                },
+                None -> 0,
+            },
+            showSeg -> if (showSeg == 1) {
+                let segBtn = (m: ViewMode, lbl: String, tid: String) -> {
+                    let active = () -> match appActiveTabReactive(app) {
+                        Some(tab) -> get(tab.viewMode) == m,
+                        None -> false,
+                    };
+                    row([
+                        text(lbl)
+                            |> size(11.5)
+                            |> weight(500)
+                            |> ink(() -> if (active()) theme().ink else theme().inkMuted),
+                    ])
+                        |> padXY(9.0, 4.0)
+                        |> radius(5.0)
+                        |> bg(() -> if (active()) theme().surfaceHover else transparent())
+                        |> hoverBg(T.surfaceHover)
+                        |> cursor(CursorPointer)
+                        |> testId(tid)
+                        |> onClick(() -> appSetViewMode(app, m))
+                };
+                row([
+                    segBtn(ModeSource, "Source", "tamp-mode-source"),
+                    segBtn(ModeStructured, "Structured", "tamp-mode-structured"),
+                    segBtn(ModeSplit, "Split", "tamp-mode-split"),
+                ])
+                    |> padXY(2.0, 2.0)
+                    |> gap(2.0)
+                    |> alignMid
+                    |> radius(6.0)
+                    |> bg(T.surfaceSubtle)
+            } else {
+                emptyBox()
+            }
+        ),
+
+        // Quiet Command Palette trigger pill
+        row([
+            icon(iconCommand()) |> iconSize(11.5) |> ink(T.inkSubtle),
+            text(modHint) |> size(11.0) |> mono |> ink(T.inkSubtle),
+        ])
+            |> padXY(7.0, 4.0)
+            |> gap(4.0)
+            |> alignMid
+            |> radius(5.0)
+            |> hoverBg(T.surfaceHover)
+            |> cursor(CursorPointer)
+            |> testId("tamp-palette-btn")
+            |> onClick(() -> {
+                set(app.paletteOpen, true);
+                app.editorActive <- false
+            }),
+        emptyBox() |> width(8.0) |> height(1.0),
+    ])
+        |> fillW
+        |> height(36.0)
+        |> gap(8.0)
+        |> alignMid
+        |> bg(T.surface)
+        |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+        |> windowDrag()
+}
+
+/// Contextual Inline Find & Replace Bar (appears only on `Cmd/Ctrl+F`).
+def findBarView(app: AppState): View / {Build, Env} = {
+    when(() -> get(app.findOpen), () ->
+        row([
+            textField(app.findQuery, "Find...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(26.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> appFindNext(app, 1))
+                |> fieldFocus(app.findFocus)
+                |> intoView
+                |> width(210.0),
+            text(() -> {
+                let cnt = get(app.findMatchCount);
+                let idx = get(app.findActiveIdx);
+                if (cnt == 0) "0 / 0" else intToStr(idx + 1) + " / " + intToStr(cnt)
+            })
+                |> size(11.5)
+                |> tabularNums
+                |> ink(T.inkMuted)
+                |> minWidth(46.0),
+            iconButton(iconChevronUp(), () -> appFindNext(app, -1))
+                |> iconBtnDim(24.0)
+                |> iconBtnIconSize(12.0)
+                |> intoView,
+            iconButton(iconChevronDown(), () -> appFindNext(app, 1))
+                |> iconBtnDim(24.0)
+                |> iconBtnIconSize(12.0)
+                |> intoView,
+            row([
+                text("Aa")
+                    |> size(11.5)
+                    |> mono
+                    |> weight(600)
+                    |> ink(() -> if (get(app.findCaseSensitive)) theme().accent else theme().inkMuted),
+            ])
+                |> padXY(6.0, 3.0)
+                |> radius(4.0)
+                |> bg(() -> if (get(app.findCaseSensitive)) theme().accentSoft else transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> onClick(() -> {
+                    set(app.findCaseSensitive, !peek(app.findCaseSensitive));
+                    appRunFind(app)
+                }),
+            emptyBox() |> width(6.0) |> height(1.0),
+            textField(app.replaceQuery, "Replace...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(26.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> { let _ = appReplaceCurrent(app); () })
+                |> intoView
+                |> width(180.0),
+            button("Replace", () -> { let _ = appReplaceCurrent(app); () })
+                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+            button("All", () -> { let _ = appReplaceAll(app); () })
+                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+            spacer(),
+            iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
+                |> iconBtnDim(24.0)
+                |> iconBtnIconSize(12.0)
+                |> intoView,
+        ])
+            |> fillW
+            |> height(36.0)
+            |> padXY(12.0, 0.0)
+            |> gap(6.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+    )
+}
+
+/// Contextual Inline Goto Line Bar (appears only on `Cmd/Ctrl+G`).
+def gotoBarView(app: AppState): View / {Build, Env} = {
+    when(() -> get(app.gotoOpen), () ->
+        row([
+            text("Go to line:") |> size(12.0) |> ink(T.inkMuted),
+            textField(app.gotoQuery, "Line number...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(26.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> appSubmitGoto(app))
+                |> fieldFocus(app.gotoFocus)
+                |> intoView
+                |> width(140.0),
+            button("Go", () -> appSubmitGoto(app))
+                |> subtle |> sm |> btnMetrics(25.0, 10.0, 11.5) |> intoView,
+            spacer(),
+            iconButton(iconClose(), () -> { let _ = appCloseBars(app); () })
+                |> iconBtnDim(24.0)
+                |> iconBtnIconSize(12.0)
+                |> intoView,
+        ])
+            |> fillW
+            |> height(36.0)
+            |> padXY(12.0, 0.0)
+            |> gap(8.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+    )
+}
+
+/// Whisper-thin single-line bottom status bar (`24px` tall, 1px top hairline).
+def statusBarView(app: AppState): View / {Build, Env} = {
+    row([
+        // Left: active file path or scratch indicator
+        text(() -> match appActiveTabReactive(app) {
+            Some(tab) -> {
+                let p = get(tab.filePath);
+                let base = if (strLen(p) > 0) p else get(tab.title) + " (scratch)";
+                if (get(tab.dirty)) base + "  •" else base
+            },
+            None -> "tamp",
+        })
+            |> size(11.0)
+            |> ink(T.inkMuted)
+            |> noWrap
+            |> maxLines(1)
+            |> growW(1.0),
+
+        // Right: Ln:Col, file size, language, view mode, theme toggle
+        row([
+            text(() -> match appActiveTabReactive(app) {
+                Some(tab) -> "Ln " + intToStr(get(tab.cursorLine)) + ", Col " + intToStr(get(tab.cursorCol)),
+                None -> "Ln 1, Col 1",
+            })
+                |> size(11.0)
+                |> tabularNums
+                |> ink(T.inkMuted)
+                |> cursor(CursorPointer)
+                |> onClick(() -> appOpenGoto(app)),
+
+            text(() -> match appActiveTabReactive(app) {
+                Some(tab) -> formatByteSize(get(tab.byteSize)),
+                None -> "0 B",
+            })
+                |> size(11.0)
+                |> tabularNums
+                |> ink(T.inkSubtle),
+
+            text(() -> match appActiveTabReactive(app) {
+                Some(tab) -> languageDisplayName(get(tab.lang)),
+                None -> "Plain Text",
+            })
+                |> size(11.0)
+                |> ink(T.inkMuted)
+                |> cursor(CursorPointer)
+                |> onClick(() -> {
+                    set(app.paletteOpen, true);
+                    app.editorActive <- false
+                }),
+
+            text(() -> match appActiveTabReactive(app) {
+                Some(tab) -> viewModeLabel(get(tab.viewMode)),
+                None -> "Source",
+            })
+                |> size(11.0)
+                |> ink(T.inkSubtle)
+                |> cursor(CursorPointer)
+                |> onClick(() -> match appActiveTab(app) {
+                    Some(tab) -> {
+                        let next = match peek(tab.viewMode) {
+                            ModeSource -> ModeSplit,
+                            ModeSplit -> ModeStructured,
+                            ModeStructured -> ModeSource,
+                        };
+                        appSetViewMode(app, next)
+                    },
+                    None -> (),
+                }),
+
+            row([
+                switchView(
+                    () -> if (theme().isDark) 1 else 0,
+                    d -> if (d == 1) icon(iconSun()) |> iconSize(12.0) |> ink(T.inkMuted)
+                         else icon(iconMoon()) |> iconSize(12.0) |> ink(T.inkMuted)
+                ),
+            ])
+                |> padXY(5.0, 2.0)
+                |> radius(4.0)
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-theme-toggle")
+                |> onClick(() -> appToggleTheme(app)),
+        ]) |> gap(14.0) |> alignMid,
+    ])
+        |> fillW
+        |> height(24.0)
+        |> padXY(12.0, 0.0)
+        |> gap(12.0)
+        |> alignMid
+        |> bg(T.surface)
+        |> borderTRBL(1.0, 0.0, 0.0, 0.0, T.lineSubtle)
+}
+
+def buildCommandItems(app: AppState): List CommandItem = {
+    let sc = if (hostOs() == "macos") "⌘" else "Ctrl+";
+    [
+        commandItem("new-tab", "New File", () -> { let _ = appNewScratchTab(app); () })
+            |> cmdGroup("File") |> cmdShortcut(sc + "N") |> cmdIcon(iconPlus()),
+        commandItem("open-file", "Open File...", () -> {
+            set(app.pathDialogInput, "");
+            set(app.pathDialogMode, 1);
+            app.editorActive <- false;
+            focusInput(app.pathFocus)
+        }) |> cmdGroup("File") |> cmdShortcut(sc + "O") |> cmdIcon(iconFolderOpen()),
+        commandItem("save-file", "Save", () -> { let _ = appSaveActive(app); () })
+            |> cmdGroup("File") |> cmdShortcut(sc + "S") |> cmdIcon(iconSave()),
+        commandItem("save-as", "Save As...", () -> {
+            set(app.pathDialogInput, match appActiveTab(app) { Some(t) -> peek(t.filePath), None -> "" });
+            set(app.pathDialogMode, 2);
+            app.editorActive <- false;
+            focusInput(app.pathFocus)
+        }) |> cmdGroup("File") |> cmdShortcut(sc + "⇧S") |> cmdIcon(iconSave()),
+        commandItem("close-tab", "Close Active Tab", () -> appCloseTab(app, peek(app.activeTabId)))
+            |> cmdGroup("File") |> cmdShortcut(sc + "W") |> cmdIcon(iconClose()),
+        commandItem("find", "Find & Replace", () -> appOpenFind(app))
+            |> cmdGroup("Edit") |> cmdShortcut(sc + "F") |> cmdIcon(iconSearch()),
+        commandItem("goto-line", "Go to Line...", () -> appOpenGoto(app))
+            |> cmdGroup("Edit") |> cmdShortcut(sc + "G") |> cmdIcon(iconCode()),
+        commandItem("mode-source", "View: Source Mode", () -> appSetViewMode(app, ModeSource))
+            |> cmdGroup("View") |> cmdShortcut(sc + "1") |> cmdIcon(iconCode()),
+        commandItem("mode-structured", "View: Structured Mode", () -> appSetViewMode(app, ModeStructured))
+            |> cmdGroup("View") |> cmdShortcut(sc + "2") |> cmdIcon(iconBraces()),
+        commandItem("mode-split", "View: Split Mode (Source + Structured)", () -> appSetViewMode(app, ModeSplit))
+            |> cmdGroup("View") |> cmdShortcut(sc + "3") |> cmdIcon(iconColumns()),
+        commandItem("fmt-json", "Structured Format: JSON", () -> appSetStructuredFormat(app, FmtJson))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+        commandItem("fmt-yaml", "Structured Format: YAML", () -> appSetStructuredFormat(app, FmtYaml))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+        commandItem("fmt-toml", "Structured Format: TOML", () -> appSetStructuredFormat(app, FmtToml))
+            |> cmdGroup("Structured") |> cmdIcon(iconBraces()),
+        commandItem("toggle-theme", "Toggle Light / Dark Theme", () -> appToggleTheme(app))
+            |> cmdGroup("Appearance") |> cmdShortcut(sc + "⇧T") |> cmdIcon(iconSun()),
+    ]
+}
+
+/// Open / Save As dialog supporting both direct path input and native OS file picker (`pickFiles`).
+def pathDialogView(app: AppState): View / {Build, Env} = {
+    dialogOn(
+        () -> get(app.pathDialogMode) != 0,
+        () -> {
+            set(app.pathDialogMode, 0);
+            app.editorActive <- true
+        },
+        "File Path"
+    )
+        |> dialogWidth(460.0)
+        |> dialogBody(() -> col([
+            text(() -> if (get(app.pathDialogMode) == 1) "Enter a local file path to open (or browse):" else "Enter destination path to save:")
+                |> size(12.5)
+                |> ink(T.inkMuted),
+            row([
+                textField(app.pathDialogInput, "/path/to/file.json")
+                    |> fieldStyle(FieldSubtle)
+                    |> fieldHeight(32.0)
+                    |> fieldFontSize(12.5)
+                    |> fieldMono
+                    |> fieldSubmitOnEnter
+                    |> fieldOnSubmit(p -> {
+                        let m = peek(app.pathDialogMode);
+                        set(app.pathDialogMode, 0);
+                        app.editorActive <- true;
+                        if (m == 1) { let _ = appOpenPath(app, p); () }
+                        else { let _ = appSaveActiveAs(app, p); () }
+                    })
+                    |> fieldFocus(app.pathFocus)
+                    |> intoView
+                    |> growW(1.0),
+                when(() -> get(app.pathDialogMode) == 1, () ->
+                    button("Browse...", () -> {
+                        let _ = pickFiles("", false, 16777216, pf -> {
+                            if (strLen(pf.error) > 0) {
+                                appNotifyError(app, pf.error)
+                            } else {
+                                set(app.pathDialogMode, 0);
+                                app.editorActive <- true;
+                                if (strLen(pf.name) > 0) {
+                                    // Attempt direct open by name if path is accessible, else open virtual buffer
+                                    if (!appOpenPath(app, pf.name)) {
+                                        let _ = appOpenVirtual(app, pf.name, "");
+                                        appNotify(app, "Opened " + pf.name)
+                                    }
+                                }
+                            }
+                        });
+                        ()
+                    }) |> subtle |> sm |> intoView
+                ),
+            ]) |> fillW |> gap(8.0) |> alignMid,
+        ]) |> fillW |> gap(10.0))
+        |> dialogPrimary("Confirm", () -> {
+            let m = peek(app.pathDialogMode);
+            let p = peek(app.pathDialogInput);
+            set(app.pathDialogMode, 0);
+            app.editorActive <- true;
+            if (m == 1) { let _ = appOpenPath(app, p); () }
+            else { let _ = appSaveActiveAs(app, p); () }
+        })
+        |> dialogSecondary("Cancel", () -> {
+            set(app.pathDialogMode, 0);
+            app.editorActive <- true
+        })
+        |> intoView
+}
+
+/// Root `tamp` application view (pure L1 DSL, zero FFI, works in both native GPU & headless `Tester`).
+pub def tampAppView(app: AppState, measureFn: (String, Float) -> Float): View / {Build, Env} = {
+    let vpSig = viewportSignal();
+    let splitDragStartW = cell 1000.0;
+    let splitDragStartRatio = cell 0.54;
+    let renderEditorFor = (tab: TabDoc) ->
+        editorCanvasView(
+            () -> tab.buf,
+            () -> tab.vp,
+            () -> tab.hlCache,
+            () -> get(tab.lang),
+            () -> @(app.findMatches),
+            () -> get(app.findActiveIdx),
+            () -> @(app.editorActive),
+            measureFn,
+            () -> { app.editorActive <- true }
+        );
+    let renderStructuredFor = (tab: TabDoc) ->
+        structuredPanelView(
+            () -> tab.structured,
+            () -> get(tab.structuredFmt),
+            () -> get(tab.docVersion),
+            () -> bufText(tab.buf),
+            ln -> appJumpToLine(app, ln, true),
+            msg -> appNotify(app, msg)
+        );
+
+    stack([
+        col([
+            tabBarView(app),
+            findBarView(app),
+            gotoBarView(app),
+
+            // Main workspace canvas: Source / Structured / Split
+            switchView(
+                () -> match appActiveTabReactive(app) {
+                    Some(tab) -> {
+                        let mCode = match get(tab.viewMode) {
+                            ModeSource -> 0,
+                            ModeStructured -> 1,
+                            ModeSplit -> 2,
+                        };
+                        tab.id * 4 + mCode
+                    },
+                    None -> 0,
+                },
+                _ -> match appActiveTab(app) {
+                    None -> emptyBox() |> fill,
+                    Some(tab) -> match peek(tab.viewMode) {
+                        ModeSource -> renderEditorFor(tab),
+                        ModeStructured -> renderStructuredFor(tab),
+                        ModeSplit -> row([
+                            row([renderEditorFor(tab)])
+                                |> fillH
+                                |> width(() -> maxFloat(260.0, (get(vpSig)).width * get(app.splitRatio))),
+                            // Crisp 1px hairline draggable split handle (5px hit area)
+                            row([
+                                emptyBox()
+                                    |> width(1.0)
+                                    |> fillH
+                                    |> bg(T.line),
+                            ])
+                                |> width(5.0)
+                                |> fillH
+                                |> padXY(2.0, 0.0)
+                                |> cursor(CursorColResize)
+                                |> onDrag(
+                                    (_, _) -> {
+                                        splitDragStartRatio <- peek(app.splitRatio);
+                                        splitDragStartW <- maxFloat((peek(vpSig)).width, 400.0)
+                                    },
+                                    (_, _, dx, _) -> {
+                                        let next = clampFloat(@splitDragStartRatio + dx / @splitDragStartW, 0.24, 0.78);
+                                        set(app.splitRatio, next)
+                                    }
+                                ),
+                            row([renderStructuredFor(tab)])
+                                |> fillH
+                                |> growW(1.0),
+                        ]) |> fill,
+                    },
+                }
+            ) |> fillW |> growH(1.0) |> clip,
+
+            statusBarView(app),
+        ]) |> fill |> bg(T.canvas),
+
+        // Floating overlays (Command Palette, Path Dialog, Toasts)
+        commandPalette(app.paletteOpen, buildCommandItems(app))
+            |> palettePlaceholder("Type a command...")
+            |> paletteWidth(500.0)
+            |> intoView,
+        pathDialogView(app),
+        themedToastHost(app.toastCtrl, None),
+    ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm))
+}

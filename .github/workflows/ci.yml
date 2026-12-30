@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  macos-native:
+    name: Build, Verify & Smoke (macos-14)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM & Z3 toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew list llvm >/dev/null 2>&1 || brew install llvm
+          brew list z3 >/dev/null 2>&1 || brew install z3
+          command -v xz >/dev/null 2>&1 || brew install xz
+
+      - name: Resolve Sidra compiler commit
+        id: sidra-rev
+        run: |
+          SHA="$(git ls-remote https://github.com/sidra-lang/sidra.sdr.git refs/heads/main | awk '{print $1}')"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Sidra toolchain
+        id: cache-sidra
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-tamp-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sidra-rev.outputs.sha }}
+
+      - name: Build Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
+        run: |
+          SRC="$(mktemp -d)"
+          git init "$SRC"
+          git -C "$SRC" fetch --depth 1 https://github.com/sidra-lang/sidra.sdr.git "${{ steps.sidra-rev.outputs.sha }}"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          make -C "$SRC" runtime stage1 stage2
+          mkdir -p "$HOME/.sidra/bin" "$HOME/.sidra/lib"
+          cp "$SRC/build/sidra2" "$HOME/.sidra/bin/sidra"
+          cp "$SRC/build/libsidra_runtime.a" "$HOME/.sidra/lib/libsidra_runtime.a"
+          rm -rf "$SRC"
+
+      - name: Add Sidra & LLVM to PATH
+        run: |
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          if [ -d /opt/homebrew/opt/llvm/bin ]; then
+            echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Check, Z3 verify, test, Release build & smoke
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          sidra check
+          sidra verify --check-wired --timeout 15000
+          sidra test
+          mkdir -p build
+          sidra build --target native --release -o build/tamp
+          ./build/tamp --smoke
+
+  linux-native:
+    name: Build, Verify & Smoke (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang, Z3, X11, Cairo & Pango
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/azure*.list
+          sudo apt-get update
+          sudo apt-get install -y clang xz-utils z3 libx11-dev libcairo2-dev libpango1.0-dev
+
+      - name: Resolve Sidra compiler commit
+        id: sidra-rev
+        run: |
+          SHA="$(git ls-remote https://github.com/sidra-lang/sidra.sdr.git refs/heads/main | awk '{print $1}')"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Sidra toolchain
+        id: cache-sidra
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-tamp-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sidra-rev.outputs.sha }}
+
+      - name: Build Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
+        run: |
+          SRC="$(mktemp -d)"
+          git init "$SRC"
+          git -C "$SRC" fetch --depth 1 https://github.com/sidra-lang/sidra.sdr.git "${{ steps.sidra-rev.outputs.sha }}"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          make -C "$SRC" runtime stage1 stage2
+          mkdir -p "$HOME/.sidra/bin" "$HOME/.sidra/lib"
+          cp "$SRC/build/sidra2" "$HOME/.sidra/bin/sidra"
+          cp "$SRC/build/libsidra_runtime.a" "$HOME/.sidra/lib/libsidra_runtime.a"
+          rm -rf "$SRC"
+
+      - name: Add Sidra to PATH
+        run: echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+
+      - name: Check, Z3 verify, test, Release build & smoke
+        run: |
+          sidra check
+          sidra verify --check-wired --timeout 15000
+          sidra test
+          mkdir -p build
+          sidra build --target native --release -o build/tamp
+          ./build/tamp --smoke
+
+  windows-native:
+    name: Build, Test & Smoke (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up LLVM/Clang & GNU Make
+        run: |
+          if [ -d "/c/Program Files/LLVM/bin" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          if ! command -v make >/dev/null 2>&1; then
+            choco install -y make --no-progress
+            echo "/c/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+            export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          fi
+
+      - name: Resolve Sidra compiler commit
+        id: sidra-rev
+        run: |
+          SHA="$(git ls-remote https://github.com/sidra-lang/sidra.sdr.git refs/heads/main | awk '{print $1}')"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Sidra toolchain (Windows)
+        id: cache-sidra-win
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-tamp-win-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sidra-rev.outputs.sha }}
+
+      - name: Build Sidra toolchain (on cache miss)
+        if: steps.cache-sidra-win.outputs.cache-hit != 'true'
+        run: |
+          SRC="$(mktemp -d)"
+          git init "$SRC"
+          git -C "$SRC" fetch --depth 1 https://github.com/sidra-lang/sidra.sdr.git "${{ steps.sidra-rev.outputs.sha }}"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          make -C "$SRC" -j4 runtime stage1 stage2
+          mkdir -p "$HOME/.sidra/bin" "$HOME/.sidra/lib"
+          cp "$SRC/build/sidra2.exe" "$HOME/.sidra/bin/sidra.exe"
+          cp "$SRC/build/libsidra_runtime.a" "$HOME/.sidra/lib/libsidra_runtime.a"
+          rm -rf "$SRC"
+
+      - name: Add Sidra to PATH
+        run: echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+
+      - name: Check, test, Release D3D11 build & smoke
+        run: |
+          sidra check
+          sidra test
+          mkdir -p build
+          sidra build --target native --release -o build/tamp.exe
+          ./build/tamp.exe --smoke

@@ -1,0 +1,431 @@
+// `tamp` Comprehensive Test Suite (`tests/spec.sdr`)
+// Covers:
+// 1. Piece-Table edits, splits, coalescing, CRLF & multi-line slicing
+// 2. Transactional Undo/Redo & cursor/selection restoration
+// 3. UTF-8 / CJK / Emoji cursor, column, backspace, delete, word-selection safety
+// 4. Auto-indent, Tab/Shift-Tab indentation, Goto Line, Find & Replace
+// 5. JSON / YAML / TOML structured parsing, exact line mapping, breadcrumbs, filtering, error reporting
+// 6. Large-file (100,000-line / multi-MB) Piece-Table & viewport performance benchmarks
+// 7. End-to-end headless Carafe `Tester` UI smoke test (multi-tab, Source/Structured/Split, theme, overlays)
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.bytes.{bytesNew, bytesPushStr, bytesToString}
+use std.vec.{Vec, vecLen, vecGet}
+use std.map.mapNew
+use std.str.{intToStr, strContains}
+use sys.time.monotonicNanos
+use carafe.signal.{peek, set}
+use carafe.tester.{testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt}
+use carafe_ui.overlay.installCarafeThemeBridge
+use tamp.buffer_kernel.{
+    clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
+    utf8ByteToCol, utf8ColToByte
+}
+use tamp.buffer.{
+    bufFromString, bufText, bufLen, bufLineCount, bufGetLine, bufSlice,
+    bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
+    bufInsertText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
+    bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSelectedText,
+    bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
+    bufSelectAll, bufSelectWordAt, bufGotoLine, bufOffsetToLineCol, bufLineColToOffset,
+    bufFindAll, bufReplaceAll
+}
+use tamp.structured.{
+    StructuredFormat, FmtJson, FmtYaml, FmtToml, SValKind, SKObj, SKArr, SKStr, SKNum, SKBool, SKNull,
+    detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
+}
+use tamp.highlight.{detectLanguage, lineHighlightCacheNew, highlightVisibleLine}
+use tamp.app_state.{
+    ModeSource, ModeStructured, ModeSplit,
+    appStateNew, appActiveTab, appOpenVirtual, appSetViewMode, appHandleEditorText,
+    appHandleEditorKey, appJumpToLine, appOpenFind, appFindNext, appReplaceAll, appToggleTheme
+}
+use tamp.app_ui.tampAppView
+
+def check(cond: Bool, label: String): Void = {
+    if (!cond) {
+        panic("TEST FAILED: " + label)
+    }
+}
+
+def testPieceTableCore(): Void = {
+    let buf = bufFromString("alpha\nbeta\ngamma");
+    check(bufLen(buf) == 16, "initial len");
+    check(bufLineCount(buf) == 3, "initial line count");
+    check(bufGetLine(buf, 0) == "alpha", "line 0");
+    check(bufGetLine(buf, 1) == "beta", "line 1");
+    check(bufGetLine(buf, 2) == "gamma", "line 2");
+
+    // Insert in middle (splits original piece)
+    bufSetSelection(buf, 6, 6);
+    bufInsertText(buf, "super-");
+    check(bufText(buf) == "alpha\nsuper-beta\ngamma", "middle insert");
+    check(bufGetLine(buf, 1) == "super-beta", "line 1 after insert");
+    check(bufIsDirty(buf), "dirty after edit");
+
+    // Sequential typing coalesces into same add piece
+    bufInsertText(buf, "1");
+    bufInsertText(buf, "2");
+    check(bufText(buf) == "alpha\nsuper-12beta\ngamma", "sequential insert");
+
+    // Delete spanning across piece boundaries
+    bufSetSelection(buf, 4, 15);
+    bufBackspace(buf);
+    check(bufText(buf) == "alpheta\ngamma", "cross-piece delete");
+    check(bufLineCount(buf) == 2, "line count after merge");
+
+    // CRLF line reading
+    let crlf = bufFromString("one\r\ntwo\r\nthree");
+    check(bufLineCount(crlf) == 3, "crlf lines");
+    check(bufGetLine(crlf, 0) == "one", "crlf line 0");
+    check(bufGetLine(crlf, 1) == "two", "crlf line 1");
+    check(bufGetLine(crlf, 2) == "three", "crlf line 2")
+}
+
+def testUndoRedo(): Void = {
+    let buf = bufFromString("hello world");
+    check(!bufUndo(buf), "empty undo returns false");
+    check(!bufRedo(buf), "empty redo returns false");
+
+    bufSetSelection(buf, 6, 11);
+    bufInsertText(buf, "sidra");
+    check(bufText(buf) == "hello sidra", "after replace");
+    check(bufCursor(buf) == 11, "cursor after replace");
+
+    bufInsertText(buf, "!");
+    check(bufText(buf) == "hello sidra!", "after bang");
+
+    check(bufUndo(buf), "undo 1");
+    check(bufText(buf) == "hello sidra", "after undo 1");
+    check(bufUndo(buf), "undo 2");
+    check(bufText(buf) == "hello world", "after undo 2");
+    check(bufAnchor(buf) == 6 && bufCursor(buf) == 11, "restored selection on undo");
+
+    check(bufRedo(buf), "redo 1");
+    check(bufText(buf) == "hello sidra", "after redo 1");
+    check(bufRedo(buf), "redo 2");
+    check(bufText(buf) == "hello sidra!", "after redo 2");
+
+    // New edit clears redo stack
+    check(bufUndo(buf), "undo before branch");
+    bufInsertText(buf, "?");
+    check(!bufRedo(buf), "redo cleared after new edit");
+    check(bufText(buf) == "hello sidra?", "branched text");
+
+    bufMarkSaved(buf);
+    check(!bufIsDirty(buf), "clean after markSaved")
+}
+
+def testUtf8AndCjkSafety(): Void = {
+    let line = "你好a世界b";
+    // "你"(3) + "好"(3) + "a"(1) + "世"(3) + "界"(3) + "b"(1) = 14 bytes, 6 chars
+    check(strLen(line) == 14, "utf8 byte len");
+    check(utf8ByteToCol(line, 6) == 2, "byte 6 -> col 2");
+    check(utf8ColToByte(line, 3) == 7, "col 3 -> byte 7");
+
+    let buf = bufFromString(line + "\nsecond");
+    bufSetSelection(buf, 0, 0);
+    bufMoveRight(buf, false);
+    check(bufCursor(buf) == 3, "step right past CJK char 1");
+    bufMoveRight(buf, false);
+    check(bufCursor(buf) == 6, "step right past CJK char 2");
+    bufMoveRight(buf, true); // select 'a'
+    check(bufSelectedText(buf) == "a", "selected ascii after CJK");
+
+    bufMoveRight(buf, false); // collapse to 7
+    bufBackspace(buf); // delete 'a'
+    check(bufGetLine(buf, 0) == "你好世界b", "backspace ascii");
+    bufBackspace(buf); // delete '好' (3 bytes atomically!)
+    check(bufGetLine(buf, 0) == "你世界b", "backspace CJK atomically");
+    bufDelete(buf); // delete '世' forward atomically
+    check(bufGetLine(buf, 0) == "你界b", "delete CJK forward atomically");
+
+    // Vertical movement preserves column cleanly
+    let (l0, c0) = bufOffsetToLineCol(buf, bufCursor(buf));
+    check(l0 == 0 && c0 == 1, "line/col after CJK edits");
+    bufMoveVertical(buf, 1, false);
+    let (l1, c1) = bufOffsetToLineCol(buf, bufCursor(buf));
+    check(l1 == 1 && c1 == 1, "down arrow preserves char col");
+
+    // Word selection
+    let wb = bufFromString("let server_port = 8080;");
+    bufSelectWordAt(wb, 7);
+    check(bufSelectedText(wb) == "server_port", "double-click word select")
+}
+
+def testIndentAndFindReplace(): Void = {
+    let buf = bufFromString("{\n  \"a\": 1");
+    bufSetSelection(buf, bufLen(buf), bufLen(buf));
+    bufInsertNewlineAutoIndent(buf);
+    check(bufText(buf) == "{\n  \"a\": 1\n  ", "auto-indent preserves 2 spaces");
+
+    let blk = bufFromString("fn main() {");
+    bufSetSelection(blk, bufLen(blk), bufLen(blk));
+    bufInsertNewlineAutoIndent(blk);
+    check(bufText(blk) == "fn main() {\n  ", "auto-indent adds 2 spaces after '{'");
+
+    let ind = bufFromString("one\ntwo\nthree");
+    bufSelectAll(ind);
+    bufIndentLines(ind, false);
+    check(bufText(ind) == "  one\n  two\n  three", "multi-line Tab indent");
+    bufIndentLines(ind, true);
+    check(bufText(ind) == "one\ntwo\nthree", "multi-line Shift+Tab outdent");
+
+    let fb = bufFromString("Foo foo FOO bar");
+    let mInsens = bufFindAll(fb, "foo", false);
+    check(vecLen(mInsens) == 3, "case-insensitive find count");
+    let mSens = bufFindAll(fb, "foo", true);
+    check(vecLen(mSens) == 1, "case-sensitive find count");
+
+    let replaced = bufReplaceAll(fb, "foo", "baz", false);
+    check(replaced == 3, "replaceAll count");
+    check(bufText(fb) == "baz baz baz bar", "replaceAll result");
+    check(bufUndo(fb), "replaceAll is single atomic undo");
+    check(bufText(fb) == "Foo foo FOO bar", "undo replaceAll restores original");
+
+    let gl = bufGotoLine(ind, 2);
+    check(gl == 1, "goto line 2 -> 0-based 1");
+    check(wrapMatchIndex(2, 1, 3) == 0, "wrapMatchIndex forward wrap");
+    check(wrapMatchIndex(0, -1, 3) == 2, "wrapMatchIndex backward wrap")
+}
+
+def testStructuredJsonYamlToml(): Void = {
+    check(detectStructuredFormat("config.json") == FmtJson, "detect json");
+    check(detectStructuredFormat("deploy.yaml") == FmtYaml, "detect yaml");
+    check(detectStructuredFormat("ci.yml") == FmtYaml, "detect yml");
+    check(detectStructuredFormat("sidra.toml") == FmtToml, "detect toml");
+
+    // 1. JSON: exact line numbers, breadcrumbs, filtering, error reporting
+    let jsonSrc = "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"ports\": [8080, 8443]\n  },\n  \"debug\": true\n}";
+    match parseStructured(FmtJson, jsonSrc) {
+        Err(e) -> panic("valid JSON failed: " + e.message),
+        Ok(root) -> {
+            let expAll = setAllStructuredExpanded(root, true);
+            let rows = flattenStructuredTree(root, expAll, "");
+            check(vecLen(rows) == 7, "JSON total flattened rows");
+            let foundPort0 = cell false;
+            let i = cell 0;
+            while (@i < vecLen(rows)) {
+                match vecGet(rows, @i) {
+                    Some(r) if (r.path == "root.server.ports[0]") -> {
+                        check(r.line == 4, "JSON ports[0] exact line 4");
+                        check(r.rawValue == "8080", "JSON ports[0] value");
+                        foundPort0 <- true
+                    },
+                    _ -> (),
+                };
+                i <- @i + 1
+            };
+            check(@foundPort0, "found root.server.ports[0]");
+
+            // Live search filter
+            let filtered = flattenStructuredTree(root, mapNew(), "8443");
+            check(vecLen(filtered) >= 3, "JSON filter includes ancestor chain to 8443")
+        },
+    };
+    match parseStructured(FmtJson, "{\n  \"bad\": [1, 2,\n}") {
+        Ok(_) -> panic("malformed JSON should fail"),
+        Err(e) -> {
+            check(e.line >= 2, "JSON parse error reports accurate line")
+        },
+    };
+
+    // 2. YAML: mappings, sequences, inline maps, flow arrays, block scalars, error reporting
+    let yamlSrc = "# App config\nname: tamp\nserver:\n  ports: [80, 443]\n  tls: true\nroutes:\n  - path: /api\n    timeout: 30\n  - path: /health\n    timeout: 5\nnotes: |\n  line one\n  line two\n";
+    match parseStructured(FmtYaml, yamlSrc) {
+        Err(e) -> panic("valid YAML failed at L" + intToStr(e.line) + ": " + e.message),
+        Ok(root) -> {
+            let expAll = setAllStructuredExpanded(root, true);
+            let rows = flattenStructuredTree(root, expAll, "");
+            let foundRoute = cell false;
+            let foundNotes = cell false;
+            let i = cell 0;
+            while (@i < vecLen(rows)) {
+                match vecGet(rows, @i) {
+                    Some(r) if (r.path == "root.routes[1].path") -> {
+                        check(r.rawValue == "/health", "YAML seq-map value");
+                        check(r.line == 9, "YAML exact line 9");
+                        foundRoute <- true
+                    },
+                    Some(r) if (r.path == "root.notes") -> {
+                        check(strContains(r.rawValue, "line one") && strContains(r.rawValue, "line two"), "YAML block scalar");
+                        foundNotes <- true
+                    },
+                    _ -> (),
+                };
+                i <- @i + 1
+            };
+            check(@foundRoute, "found YAML root.routes[1].path");
+            check(@foundNotes, "found YAML block scalar")
+        },
+    };
+    match parseStructured(FmtYaml, "a: 1\n\tb: 2\n") {
+        Ok(_) -> panic("tab-indented YAML should fail"),
+        Err(e) -> check(e.line == 2, "YAML tab error reports line 2"),
+    };
+
+    // 3. TOML: tables, array-of-tables, exact line numbers, error reporting
+    let tomlSrc = "name = \"tamp\"\n\n[server]\nhost = \"localhost\"\nport = 9000\n\n[[routes]]\npath = \"/v1\"\n";
+    match parseStructured(FmtToml, tomlSrc) {
+        Err(e) -> panic("valid TOML failed: " + e.message),
+        Ok(root) -> {
+            let expAll = setAllStructuredExpanded(root, true);
+            let rows = flattenStructuredTree(root, expAll, "");
+            let foundPort = cell false;
+            let i = cell 0;
+            while (@i < vecLen(rows)) {
+                match vecGet(rows, @i) {
+                    Some(r) if (r.path == "root.server.port") -> {
+                        check(r.line == 5, "TOML server.port exact line 5");
+                        check(r.rawValue == "9000", "TOML server.port value");
+                        foundPort <- true
+                    },
+                    _ -> (),
+                };
+                i <- @i + 1
+            };
+            check(@foundPort, "found TOML root.server.port")
+        },
+    };
+    match parseStructured(FmtToml, "name = \"unterminated\n") {
+        Ok(_) -> panic("malformed TOML should fail"),
+        Err(e) -> check(e.line == 1, "TOML error reports line 1"),
+    }
+}
+
+def testLargeFilePerformance(): Void = {
+    // Build a 100,000-line (~4.6 MB) synthetic source file
+    let b = bytesNew();
+    let i = cell 0;
+    while (@i < 100000) {
+        bytesPushStr(b, "  \"item_");
+        bytesPushStr(b, intToStr(@i));
+        bytesPushStr(b, "\": {\"id\": ");
+        bytesPushStr(b, intToStr(@i));
+        bytesPushStr(b, ", \"active\": true},\n");
+        i <- @i + 1
+    };
+    let bigText = bytesToString(b);
+    let bigBytes = strLen(bigText);
+
+    let t0 = monotonicNanos();
+    let buf = bufFromString(bigText);
+    let lc = bufLineCount(buf);
+    let tOpenMs = (monotonicNanos() - t0) / 1000000;
+    check(lc == 100001, "100k line count");
+
+    // Measure reading a 40-line visible viewport window around line 50,000
+    let t1 = monotonicNanos();
+    let (vLo, vHi) = visibleLineRange(50000 * 21, 840, 21, lc, 2);
+    let hlCache = lineHighlightCacheNew();
+    let ln = cell vLo;
+    let visChars = cell 0;
+    while (@ln < vHi) {
+        let s = bufGetLine(buf, @ln);
+        let _ = highlightVisibleLine(hlCache, 0, "json", @ln, s);
+        visChars <- @visChars + strLen(s);
+        ln <- @ln + 1
+    };
+    let tViewportUs = (monotonicNanos() - t1) / 1000;
+    check(@visChars > 1000, "viewport read non-empty");
+
+    // Measure middle edit + undo on 100k-line Piece-Table
+    let t2 = monotonicNanos();
+    let midOff = bufLineColToOffset(buf, 50000, 4);
+    bufSetSelection(buf, midOff, midOff);
+    bufInsertText(buf, "edited_");
+    let _ = bufUndo(buf);
+    let tEditMs = (monotonicNanos() - t2) / 1000000;
+
+    // Build a 2,000-entry structured JSON document (~140 KB) & measure parse + flatten
+    let jb = bytesNew();
+    bytesPushStr(jb, "{\n  \"records\": [\n");
+    let j = cell 0;
+    while (@j < 2000) {
+        bytesPushStr(jb, "    {\"id\": ");
+        bytesPushStr(jb, intToStr(@j));
+        bytesPushStr(jb, ", \"name\": \"node_");
+        bytesPushStr(jb, intToStr(@j));
+        bytesPushStr(jb, "\", \"ok\": true}");
+        if (@j + 1 < 2000) { bytesPushStr(jb, ",\n") } else { bytesPushStr(jb, "\n") };
+        j <- @j + 1
+    };
+    bytesPushStr(jb, "  ]\n}");
+    let bigJson = bytesToString(jb);
+    let t3 = monotonicNanos();
+    match parseStructured(FmtJson, bigJson) {
+        Err(e) -> panic("big JSON parse failed: " + e.message),
+        Ok(root) -> {
+            let rows = flattenStructuredTree(root, mapNew(), "");
+            let totalNodes = countStructuredNodes(root);
+            let tJsonMs = (monotonicNanos() - t3) / 1000000;
+            check(totalNodes > 8000, "big JSON node count");
+            check(vecLen(rows) > 1000, "big JSON flattened rows");
+            printLn(
+                "[perf] 100k-line (" + intToStr(bigBytes / 1024) + " KB) open+index=" + intToStr(tOpenMs)
+                + "ms, 40-line viewport+highlight=" + intToStr(tViewportUs)
+                + "us, mid-edit+undo=" + intToStr(tEditMs)
+                + "ms | 2k-record JSON (" + intToStr(strLen(bigJson) / 1024) + " KB) parse+flatten=" + intToStr(tJsonMs) + "ms"
+            )
+        },
+    }
+}
+
+def testHeadlessUiSmoke(): Void = {
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let _ = appOpenVirtual(app, "sample.json", "{\n  \"app\": \"tamp\",\n  \"ports\": [8080, 9090]\n}");
+    let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\n");
+
+    let measureStub = (s: String, sz: Float) -> intToFloat(strLen(s)) * sz * 0.6;
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub));
+    let fb0 = testerFrame(t);
+    check(fb0.opCount > 0, "initial UI frame emitted GPU ops");
+
+    // Switch to Split view (JSON/YAML structured + source side-by-side)
+    check(testerClickTag(t, "tamp-mode-split"), "click Split mode");
+    let _ = testerStep(t);
+    match appActiveTab(app) {
+        Some(tab) -> check(peek(tab.viewMode) == ModeSplit, "active tab switched to ModeSplit"),
+        None -> panic("missing active tab"),
+    };
+
+    // Switch to Structured-only view
+    check(testerClickTag(t, "tamp-mode-structured"), "click Structured mode");
+    let _ = testerStep(t);
+    match appActiveTab(app) {
+        Some(tab) -> check(peek(tab.viewMode) == ModeStructured, "active tab switched to ModeStructured"),
+        None -> panic("missing active tab"),
+    };
+
+    // Switch back to Source, type text, trigger Find & Replace, toggle Theme
+    check(testerClickTag(t, "tamp-mode-source"), "click Source mode");
+    let _ = testerStep(t);
+    appHandleEditorText(app, "# comment\n");
+    let _ = appHandleEditorKey(app, "z", false, true); // Undo
+    appOpenFind(app);
+    set(app.findQuery, "prod");
+    appFindNext(app, 1);
+    set(app.replaceQuery, "staging");
+    let nRep = appReplaceAll(app);
+    check(nRep == 1, "UI replaceAll updated YAML buffer");
+    appJumpToLine(app, 2, true);
+    check(testerClickTag(t, "tamp-theme-toggle"), "toggle theme");
+    let _ = testerStep(t);
+    check(detectLanguage("main.sdr") == "sidra", "detect sidra language");
+    check(clampOffset(-5, 10) == 0 && clampScrollOffset(500, 300, 600) == 0, "verified kernel sanity");
+    let _ = testerScrollAt(t, 300.0, 300.0, 0.0, 60.0);
+    let _ = testerStep(t)
+}
+
+pub def main(): Void = {
+    testPieceTableCore();
+    testUndoRedo();
+    testUtf8AndCjkSafety();
+    testIndentAndFindReplace();
+    testStructuredJsonYamlToml();
+    testLargeFilePerformance();
+    testHeadlessUiSmoke();
+    printLn("tamp tests: ALL PASS")
+}

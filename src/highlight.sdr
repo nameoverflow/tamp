@@ -1,0 +1,143 @@
+// `tamp` Viewport Syntax Highlighting (`src/highlight.sdr`)
+// Reuses `carafe_ui.syntax` (16+ languages) plus a crisp Markdown line tokenizer,
+// backed by a bounded per-line cache so 120Hz viewport rendering never re-tokenizes
+// offscreen or unchanged lines.
+
+use std.option.{Option, Some, None}
+use std.bytes.{bytesNew, bytesPushByte, bytesToString}
+use std.str.{strEndsWith, strStartsWith, strTrim}
+use std.map.{Map, mapNew, mapGet, mapInsert, mapClear, mapLen}
+use carafe.color.{Color, hex}
+use carafe_ui.theme.Theme
+use carafe_ui.syntax.{
+    HlTok, HtPlain, HtComment, HtKeyword, HtType, HtFn, HtString, HtNumber, HtOp, HtProp, HtDiffAdd, HtDiffDel,
+    SyntaxPalette, syntaxPaletteForTheme, highlightTokens
+}
+
+def lowerExt(s: String): String = {
+    let n = strLen(s);
+    let b = bytesNew();
+    let i = cell 0;
+    while (@i < n) {
+        let ch = strByteAt(s, @i) & 255;
+        bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
+        i <- @i + 1
+    };
+    bytesToString(b)
+}
+
+/// Detect canonical language tag from filename/path extension.
+pub def detectLanguage(path: String): String = {
+    let low = lowerExt(path);
+    if (strEndsWith(low, ".json") || strEndsWith(low, ".jsonc") || strEndsWith(low, ".jsonl")) "json"
+    else if (strEndsWith(low, ".yaml") || strEndsWith(low, ".yml")) "yaml"
+    else if (strEndsWith(low, ".toml")) "toml"
+    else if (strEndsWith(low, ".sdr")) "sidra"
+    else if (strEndsWith(low, ".md") || strEndsWith(low, ".markdown")) "markdown"
+    else if (strEndsWith(low, ".rs")) "rust"
+    else if (strEndsWith(low, ".c") || strEndsWith(low, ".h") || strEndsWith(low, ".cpp") || strEndsWith(low, ".cc") || strEndsWith(low, ".hpp") || strEndsWith(low, ".m")) "c"
+    else if (strEndsWith(low, ".py") || strEndsWith(low, ".pyi")) "python"
+    else if (strEndsWith(low, ".ts") || strEndsWith(low, ".tsx")) "ts"
+    else if (strEndsWith(low, ".js") || strEndsWith(low, ".jsx") || strEndsWith(low, ".mjs") || strEndsWith(low, ".cjs")) "js"
+    else if (strEndsWith(low, ".go")) "go"
+    else if (strEndsWith(low, ".swift")) "swift"
+    else if (strEndsWith(low, ".sh") || strEndsWith(low, ".zsh") || strEndsWith(low, ".bash") || strEndsWith(low, "makefile")) "sh"
+    else if (strEndsWith(low, ".sql")) "sql"
+    else if (strEndsWith(low, ".html") || strEndsWith(low, ".htm") || strEndsWith(low, ".xml") || strEndsWith(low, ".svg")) "html"
+    else if (strEndsWith(low, ".css") || strEndsWith(low, ".scss")) "css"
+    else if (strEndsWith(low, ".diff") || strEndsWith(low, ".patch")) "diff"
+    else "plain"
+}
+
+/// Human-readable short language display name for the status bar.
+pub def languageDisplayName(lang: String): String =
+    if (lang == "json") "JSON"
+    else if (lang == "yaml") "YAML"
+    else if (lang == "toml") "TOML"
+    else if (lang == "sidra") "Sidra"
+    else if (lang == "markdown") "Markdown"
+    else if (lang == "rust") "Rust"
+    else if (lang == "c") "C / C++"
+    else if (lang == "python") "Python"
+    else if (lang == "ts") "TypeScript"
+    else if (lang == "js") "JavaScript"
+    else if (lang == "go") "Go"
+    else if (lang == "swift") "Swift"
+    else if (lang == "sh") "Shell"
+    else if (lang == "sql") "SQL"
+    else if (lang == "html") "HTML"
+    else if (lang == "css") "CSS"
+    else if (lang == "diff") "Diff"
+    else "Plain Text"
+
+/// Bounded per-line token cache tied to a `(version, lang)` snapshot.
+pub data LineHighlightCache {
+    version: Cell Int,
+    lang: Cell String,
+    entries: Map Int (List (HlTok, String)),
+}
+
+pub def lineHighlightCacheNew(): LineHighlightCache = LineHighlightCache {
+    version: cell (-1),
+    lang: cell "",
+    entries: mapNew(),
+}
+
+/// Lightweight Markdown single-line tokenizer (headings, quotes, code fences, list bullets).
+def tokenizeMarkdownLine(line: String): List (HlTok, String) = {
+    let trimmed = strTrim(line);
+    if (strStartsWith(trimmed, "#")) Cons((HtKeyword, line), Nil)
+    else if (strStartsWith(trimmed, "```")) Cons((HtComment, line), Nil)
+    else if (strStartsWith(trimmed, ">")) Cons((HtString, line), Nil)
+    else if (strStartsWith(trimmed, "- ") || strStartsWith(trimmed, "* ")) Cons((HtProp, line), Nil)
+    else Cons((HtPlain, line), Nil)
+}
+
+/// Tokenize a single visible line using the bounded cache (invalidated cleanly on version/lang change).
+pub def highlightVisibleLine(
+    cache: LineHighlightCache,
+    docVersion: Int,
+    lang: String,
+    lineIdx: Int,
+    lineText: String
+): List (HlTok, String) = {
+    if (strLen(lineText) == 0) Nil
+    else if (lang == "plain" || strLen(lineText) > 2048) Cons((HtPlain, lineText), Nil)
+    else {
+        if (@(cache.version) != docVersion || @(cache.lang) != lang) {
+            cache.version <- docVersion;
+            cache.lang <- lang;
+            mapClear(cache.entries)
+        };
+        match mapGet(cache.entries, lineIdx) {
+            Some(toks) -> toks,
+            None -> {
+                let toks = if (lang == "markdown") tokenizeMarkdownLine(lineText)
+                           else highlightTokens(lang, lineText);
+                // Keep cache bounded to 512 visible/nearby lines
+                if (mapLen(cache.entries) > 512) {
+                    mapClear(cache.entries)
+                };
+                mapInsert(cache.entries, lineIdx, toks);
+                toks
+            },
+        }
+    }
+}
+
+/// Map a syntax token to a refined, minimalist color derived from `Theme` + `SyntaxPalette`.
+pub def tokenColor(tok: HlTok, pal: SyntaxPalette, isDark: Bool): Color = match tok {
+    HtPlain -> pal.plain,
+    HtComment -> pal.comment,
+    HtKeyword -> pal.keyword,
+    HtType -> pal.typ,
+    HtFn -> if (isDark) hex(0x7DD3FC) else hex(0x0369A1),
+    HtString -> pal.str,
+    HtNumber -> pal.num,
+    HtOp -> pal.op,
+    HtProp -> pal.attr,
+    HtDiffAdd -> pal.diffAdd,
+    HtDiffDel -> pal.diffDel,
+}
+
+pub def editorSyntaxPalette(th: Theme): SyntaxPalette = syntaxPaletteForTheme(th)

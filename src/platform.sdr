@@ -1,0 +1,35 @@
+// `tamp` Thin Platform CLI Argv Bridge (`src/platform.sdr`)
+// Imported ONLY by `src/main.sdr` so all core/UI modules and `tests/spec.sdr` remain 100% pure Sidra.
+
+use std.list.listRev
+use std.str.strStartsWith
+
+extern "tamp_host_arg_count" def tampHostArgCount(): Int32
+extern "tamp_host_arg_at" def tampHostArgAt(idx: Int32): String
+
+/// Return file path arguments passed on the command line (`tamp [file1 file2 ...]`),
+/// filtering out Carafe host flags (`--smoke`, `--shot <path>`, `--width <w>`, `--height <h>`, `--click <x> <y>`).
+pub def cliFileArgs(): List String = {
+    let n = i32ToInt(tampHostArgCount());
+    let i = cell 1;
+    let rev = cell Nil;
+    while (@i < n) {
+        let arg = tampHostArgAt(intToI32(@i));
+        if (arg == "--smoke") {
+            i <- @i + 1
+        } else if (arg == "--shot" || arg == "--width" || arg == "--height") {
+            i <- @i + 2
+        } else if (arg == "--click") {
+            i <- @i + 3
+        } else if (strStartsWith(arg, "-psn_")) {
+            // Ignore macOS LaunchServices `-psn_*` process serial number argument
+            i <- @i + 1
+        } else if (strLen(arg) > 0) {
+            rev <- Cons(arg, @rev);
+            i <- @i + 1
+        } else {
+            i <- @i + 1
+        }
+    };
+    listRev(@rev)
+}

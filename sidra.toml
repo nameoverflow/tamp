@@ -1,0 +1,91 @@
+name = "tamp"
+version = "0.1.0"
+entry = "src/main.sdr"
+src_dir = "src"
+tests = ["tests/spec.sdr"]
+
+[lints]
+effect-l3 = "deny"
+effect-accidental-l3 = "deny"
+
+[deps]
+carafe = { git = "github.com/sidra-lang/carafe", rev = "49c7f297cb79dad7c22518869505b41d661b125f" }
+carafe_ui = { git = "github.com/sidra-lang/carafe-ui", rev = "e6588f33ed3ec4cde8d3c5aad1725ba8c6174d72" }
+json = { git = "github.com/sidra-lang/json.sdr", version = "0.2.2" }
+toml = { git = "github.com/sidra-lang/toml.sdr", version = "0.2.2" }
+
+[target.native]
+owns_main = true
+boot_symbol = "__sidra_carafe_boot"
+exports = [
+  "carafe_init",
+  "carafe_step_frame",
+  "carafe_pointer_move",
+  "carafe_pointer_drag",
+  "carafe_pointer_down",
+  "carafe_pointer_up",
+  "carafe_touch_start",
+  "carafe_touch_move",
+  "carafe_touch_end",
+  "carafe_touch_cancel",
+  "carafe_scroll_wheel",
+  "carafe_scroll_wheel_phase",
+  "carafe_scroll_wheel_end",
+  "carafe_scroll_set_y",
+  "carafe_wheel_target",
+  "carafe_scroll_info",
+  "carafe_anim_step_ms",
+  "carafe_reset_anim_clock",
+  "carafe_key_down",
+  "carafe_text_input",
+  "carafe_ime_preedit",
+  "carafe_ime_commit",
+  "carafe_ime_info",
+  "carafe_ime_text",
+  "carafe_ime_set_selection",
+  "carafe_ime_caret_rect",
+  "carafe_ime_pos_at_point",
+  "carafe_ime_move_vertical",
+  "carafe_blur",
+  "carafe_set_system_dark",
+  "carafe_set_window_chrome",
+  "carafe_window_hit_test",
+  "carafe_on_lifecycle",
+  "carafe_on_http_response",
+  "carafe_on_sse_event",
+  "carafe_on_sse_chunk",
+  "carafe_on_sse_error",
+  "carafe_on_timer",
+  "carafe_on_clipboard",
+  "carafe_on_image_loaded",
+  "carafe_on_file_picked",
+  "carafe_on_file_handle",
+  "carafe_hmr_save",
+  "carafe_hmr_restore",
+  "carafe_hmr_dispose",
+]
+
+[[target.native.when]]
+os = "macos"
+c_sources = ["host/tamp_cli.c"]
+c_flags = ["-O2", "-mmacosx-version-min=14.0"]
+
+[[target.native.when]]
+os = "windows"
+c_sources = ["host/tamp_cli.c"]
+c_flags = ["-O2"]
+
+[[target.native.when]]
+os = "linux"
+c_sources = ["host/tamp_cli.c", "host/linux/tamp_linux.c"]
+c_flags = [
+  "-O2",
+  "-I/usr/include/cairo",
+  "-I/usr/include/pango-1.0",
+  "-I/usr/include/glib-2.0",
+  "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+  "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include",
+  "-I/usr/include/harfbuzz",
+  "-I/usr/include/freetype2",
+]
+link_flags = ["-lX11", "-lcairo", "-lpango-1.0", "-lpangocairo-1.0", "-lgobject-2.0", "-lglib-2.0", "-lm", "-lpthread"]

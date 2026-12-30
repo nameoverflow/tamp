@@ -1,0 +1,352 @@
+// `tamp` Native Cross-Platform Entry Point (`src/main.sdr`)
+// Connects pure-Sidra `tamp` app & GPU editor to Carafe's native Metal / D3D11 / X11-Cairo hosts.
+
+use std.option.{Option, Some, None}
+use carafe.{
+    Runtime,
+    runtimeCreateDsl, runtimeStepFrame, runtimeSetReducedMotion, runtimeAnimStepMs, runtimeResetAnimClock,
+    runtimeSaveHmr, runtimeRestoreHmr, runtimeDispose,
+    runtimePointerMove, runtimePointerDrag, runtimePointerDown, runtimePointerUp,
+    runtimeTouchStart, runtimeTouchMove, runtimeTouchEnd, runtimeTouchCancel,
+    runtimeWheelTarget, runtimeScrollInfo, runtimeScrollWheel, runtimeScrollWheelEnd, runtimeScrollWheelPhase, runtimeScrollSetY,
+    runtimeKeyDown, runtimeTextInput, runtimeImePreedit, runtimeImeCommit,
+    runtimeImeInfo, runtimeImeText, runtimeImeSetSelection,
+    runtimeImeCaretRect, runtimeImePosAtPoint, runtimeImeMoveVertical, runtimeBlur,
+    runtimeSetSystemDark, runtimeSetWindowChrome, runtimeWindowHitTest, runtimeOnLifecycle,
+    runtimeOnHttpResponse, runtimeOnSseEvent, runtimeOnSseChunk, runtimeOnSseError, runtimeOnTimer,
+    runtimeOnClipboard, runtimeOnImageLoaded, runtimeOnFilePicked, runtimeOnFileHandle
+}
+use carafe.host.{envHost, systemDarkMode, carafeHostMeasureText}
+use carafe_ui.theme.setDarkTheme
+use carafe_ui.overlay.installCarafeThemeBridge
+use tamp.platform.cliFileArgs
+use tamp.editor_view.editorCaretScreenRect
+use tamp.app_state.{
+    AppState, appStateNew, appActiveTab, appOpenPath,
+    appHandleGlobalShortcut, appHandleEditorKey, appHandleEditorText,
+    appHandleEditorPreedit, appHandleEditorCommit, appCloseBars
+}
+use tamp.app_ui.tampAppView
+
+def appRt: Cell (Option Runtime) = cell None
+def appSt: Cell (Option AppState) = cell None
+
+def hostMeasureMono(txt: String, sizePx: Float): Float =
+    f32ToFloat(carafeHostMeasureText(txt, 1i32, floatToF32(sizePx), 400i32))
+
+def isCarafeInputFocused(rt: Runtime): Bool = runtimeImeInfo(rt, 0) == 1
+
+pub def carafe_init(w: Float, h: Float): Void = {
+    installCarafeThemeBridge();
+    setDarkTheme(systemDarkMode());
+    let app = appStateNew();
+    for path in cliFileArgs() {
+        let _ = appOpenPath(app, path);
+        ()
+    };
+    appSt <- Some(app);
+    let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono));
+    appRt <- Some(rt);
+    let _ = runtimeStepFrame(rt, w, h);
+    ()
+}
+
+pub def carafe_step_frame(w: Float, h: Float): Bool = match @appRt {
+    Some(rt) -> runtimeStepFrame(rt, w, h),
+    None -> false,
+}
+
+pub def carafe_pointer_move(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimePointerMove(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_pointer_drag(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimePointerDrag(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_pointer_down(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimePointerDown(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_pointer_up(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimePointerUp(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_touch_start(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimeTouchStart(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_touch_move(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimeTouchMove(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_touch_end(x: Float, y: Float): Void = match @appRt {
+    Some(rt) -> runtimeTouchEnd(rt, x, y),
+    None -> (),
+}
+
+pub def carafe_touch_cancel(): Void = match @appRt {
+    Some(rt) -> runtimeTouchCancel(rt),
+    None -> (),
+}
+
+pub def carafe_wheel_target(x: Float, y: Float): Bool = match @appRt {
+    Some(rt) -> runtimeWheelTarget(rt, x, y),
+    None -> false,
+}
+
+pub def carafe_scroll_info(field: Int32): Float = match @appRt {
+    Some(rt) -> runtimeScrollInfo(rt, i32ToInt(field)),
+    None -> 0.0,
+}
+
+pub def carafe_scroll_wheel(x: Float, y: Float, dx: Float, dy: Float): Void = match @appRt {
+    Some(rt) -> runtimeScrollWheel(rt, x, y, dx, dy),
+    None -> (),
+}
+
+pub def carafe_scroll_wheel_phase(x: Float, y: Float, dx: Float, dy: Float, phase: Int32, momentum: Int32): Void = match @appRt {
+    Some(rt) -> runtimeScrollWheelPhase(rt, x, y, dx, dy, i32ToInt(phase), i32ToInt(momentum)),
+    None -> (),
+}
+
+pub def carafe_scroll_wheel_end(): Void = match @appRt {
+    Some(rt) -> runtimeScrollWheelEnd(rt),
+    None -> (),
+}
+
+pub def carafe_scroll_set_y(nodeId: Int32, y: Float): Void = match @appRt {
+    Some(rt) -> runtimeScrollSetY(rt, i32ToInt(nodeId), y),
+    None -> (),
+}
+
+pub def carafe_anim_step_ms(): Float = match @appRt {
+    Some(rt) -> runtimeAnimStepMs(rt),
+    None -> 0.0,
+}
+
+pub def carafe_reset_anim_clock(): Void = match @appRt {
+    Some(rt) -> runtimeResetAnimClock(rt),
+    None -> (),
+}
+
+pub def carafe_key_down(key: String, shift: Bool, cmd: Bool): Void = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) {
+            if (cmd && appHandleGlobalShortcut(app, key, shift, cmd)) {
+                ()
+            } else if (key == "Escape" && appCloseBars(app)) {
+                runtimeBlur(rt)
+            } else {
+                runtimeKeyDown(rt, key, shift, cmd)
+            }
+        } else {
+            if (!(appHandleEditorKey(app, key, shift, cmd))) {
+                runtimeKeyDown(rt, key, shift, cmd)
+            }
+        }
+    },
+    (Some(rt), None) -> runtimeKeyDown(rt, key, shift, cmd),
+    _ -> (),
+}
+
+pub def carafe_text_input(txt: String): Void = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) runtimeTextInput(rt, txt)
+        else appHandleEditorText(app, txt)
+    },
+    (Some(rt), None) -> runtimeTextInput(rt, txt),
+    _ -> (),
+}
+
+pub def carafe_ime_preedit(pre: String): Void = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) runtimeImePreedit(rt, pre)
+        else appHandleEditorPreedit(app, pre)
+    },
+    (Some(rt), None) -> runtimeImePreedit(rt, pre),
+    _ -> (),
+}
+
+pub def carafe_ime_commit(txt: String): Void = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) runtimeImeCommit(rt, txt)
+        else appHandleEditorCommit(app, txt)
+    },
+    (Some(rt), None) -> runtimeImeCommit(rt, txt),
+    _ -> (),
+}
+
+pub def carafe_ime_info(field: Int32): Int32 = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) intToI32(runtimeImeInfo(rt, i32ToInt(field)))
+        else if (@(app.editorActive)) {
+            let f = i32ToInt(field);
+            if (f == 0) 1i32
+            else if (f == 8) intToI32(@(app.imeGen))
+            else 0i32
+        } else 0i32
+    },
+    (Some(rt), None) -> intToI32(runtimeImeInfo(rt, i32ToInt(field))),
+    _ -> 0i32,
+}
+
+pub def carafe_ime_text(): String = match @appRt {
+    Some(rt) -> if (isCarafeInputFocused(rt)) runtimeImeText(rt) else "",
+    None -> "",
+}
+
+pub def carafe_ime_set_selection(anchorU16: Int32, cursorU16: Int32): Void = match @appRt {
+    Some(rt) -> if (isCarafeInputFocused(rt)) runtimeImeSetSelection(rt, i32ToInt(anchorU16), i32ToInt(cursorU16)),
+    None -> (),
+}
+
+pub def carafe_ime_caret_rect(u16Pos: Int32, field: Int32): Float = match (@appRt, @appSt) {
+    (Some(rt), Some(app)) -> {
+        if (isCarafeInputFocused(rt)) runtimeImeCaretRect(rt, i32ToInt(u16Pos), i32ToInt(field))
+        else match appActiveTab(app) {
+            Some(tab) -> {
+                let (sx, sy, sh) = editorCaretScreenRect(tab.buf, tab.vp, hostMeasureMono);
+                let f = i32ToInt(field);
+                if (f == 0) sx else if (f == 1) sy else sh
+            },
+            None -> -1.0,
+        }
+    },
+    (Some(rt), None) -> runtimeImeCaretRect(rt, i32ToInt(u16Pos), i32ToInt(field)),
+    _ -> -1.0,
+}
+
+pub def carafe_ime_pos_at_point(x: Float, y: Float): Int32 = match @appRt {
+    Some(rt) -> intToI32(runtimeImePosAtPoint(rt, x, y)),
+    None -> -1i32,
+}
+
+pub def carafe_ime_move_vertical(u16Pos: Int32, lines: Int32): Int32 = match @appRt {
+    Some(rt) -> intToI32(runtimeImeMoveVertical(rt, i32ToInt(u16Pos), i32ToInt(lines))),
+    None -> -1i32,
+}
+
+pub def carafe_blur(): Void = match @appRt {
+    Some(rt) -> runtimeBlur(rt),
+    None -> (),
+}
+
+pub def carafe_set_system_dark(dark: Bool): Void = match @appRt {
+    Some(rt) -> {
+        runtimeSetSystemDark(rt, dark);
+        setDarkTheme(dark)
+    },
+    None -> (),
+}
+
+pub def carafe_set_window_chrome(
+    kind: Int32,
+    fullscreen: Int32,
+    maximized: Int32,
+    insetTop: Float,
+    insetLeft: Float,
+    insetRight: Float
+): Void = match @appRt {
+    Some(rt) -> runtimeSetWindowChrome(
+        rt, i32ToInt(kind), fullscreen != 0i32, maximized != 0i32, insetTop, insetLeft, insetRight
+    ),
+    None -> (),
+}
+
+pub def carafe_window_hit_test(x: Float, y: Float): Int32 = match @appRt {
+    Some(rt) -> intToI32(runtimeWindowHitTest(rt, x, y)),
+    None -> 0i32,
+}
+
+pub def carafe_on_lifecycle(fg: Int32): Void = match @appRt {
+    Some(rt) -> runtimeOnLifecycle(rt, fg != 0i32),
+    None -> (),
+}
+
+pub def carafe_on_http_response(reqId: Int32, status: Int32, body: String): Void = match @appRt {
+    Some(rt) -> runtimeOnHttpResponse(rt, i32ToInt(reqId), i32ToInt(status), body),
+    None -> (),
+}
+
+pub def carafe_on_sse_event(subId: Int32, evType: String, payload: String): Void = match @appRt {
+    Some(rt) -> runtimeOnSseEvent(rt, i32ToInt(subId), evType, payload),
+    None -> (),
+}
+
+pub def carafe_on_sse_chunk(subId: Int32, chunk: String): Void = match @appRt {
+    Some(rt) -> runtimeOnSseChunk(rt, i32ToInt(subId), chunk),
+    None -> (),
+}
+
+pub def carafe_on_sse_error(subId: Int32, err: String): Void = match @appRt {
+    Some(rt) -> runtimeOnSseError(rt, i32ToInt(subId), err),
+    None -> (),
+}
+
+pub def carafe_on_timer(timerId: Int32): Void = match @appRt {
+    Some(rt) -> runtimeOnTimer(rt, i32ToInt(timerId)),
+    None -> (),
+}
+
+pub def carafe_on_clipboard(txt: String): Void = match @appRt {
+    Some(rt) -> runtimeOnClipboard(rt, txt),
+    None -> (),
+}
+
+pub def carafe_on_image_loaded(url: String, w: Float, h: Float): Void = match @appRt {
+    Some(rt) -> runtimeOnImageLoaded(rt, url, w, h),
+    None -> (),
+}
+
+pub def carafe_on_file_picked(
+    reqId: Int32,
+    name: String,
+    mime: String,
+    sz: Int32,
+    b64: String,
+    err: String
+): Void = match @appRt {
+    Some(rt) -> runtimeOnFilePicked(rt, i32ToInt(reqId), name, mime, i32ToInt(sz), b64, err),
+    None -> (),
+}
+
+pub def carafe_on_file_handle(
+    kind: String,
+    targetId: Int32,
+    handleId: Int32,
+    name: String,
+    mime: String,
+    sz: Int32,
+    err: String
+): Bool = match @appRt {
+    Some(rt) -> runtimeOnFileHandle(rt, kind, i32ToInt(targetId), i32ToInt(handleId), name, mime, i32ToInt(sz), err),
+    None -> false,
+}
+
+pub def carafe_hmr_save(): String = match @appRt {
+    Some(rt) -> runtimeSaveHmr(rt),
+    None -> "{}",
+}
+
+pub def carafe_hmr_restore(snapshot: String): Bool = runtimeRestoreHmr(snapshot)
+
+pub def carafe_hmr_dispose(): Void = match @appRt {
+    Some(rt) -> {
+        runtimeDispose(rt);
+        appRt <- None
+    },
+    None -> (),
+}
+
+pub def main(): Void = {
+    carafe_init(1160.0, 760.0);
+    carafe_key_down("", false, false);
+    carafe_text_input("")
+}
