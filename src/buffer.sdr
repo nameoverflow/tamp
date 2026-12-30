@@ -10,9 +10,9 @@
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
 use std.bytes.{
-    Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet,
-    bytesPushByte, bytesPushStr, bytesPushImmSlice, bytesToString, bytesSliceToString,
-    bytesFreeze, immBytesLen, immBytesGet, immBytesSliceToString
+  Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet,
+  bytesPushByte, bytesPushStr, bytesPushImmSlice, bytesToString, bytesSliceToString,
+  bytesFreeze, immBytesLen, immBytesGet, immBytesSliceToString
 }
 use std.bits.{popCount, trailingZeros}
 use std.simd.{U8x16, splat, (==~), simdLoadImmBytes4x16, simdU8x16Bitmask}
@@ -21,77 +21,77 @@ use std.list.listRev
 use std.str.isIdentContByte
 use sys.fs.{readFile, fileSize, mmapBytes}
 use tamp_io.{
-    MmapFile, mmapFileOpen, mmapFileLen, mmapFileByteAt, mmapFileSliceToString,
-    mmapFileCopyIntoBytes, mmapFileScanChunksSimd, mmapFileReadChunkStat,
-    mmapFileCountNlU16, mmapFileFindNthNl, mmapFileUtf16ToByte,
-    simdStrCountNlU16, simdStrFindNthNl, simdStrUtf16ToByte,
-    simdBytesCountNlU16, simdBytesFindNthNl, simdBytesUtf16ToByte,
-    streamSaveOpen, streamSaveWriteMmap, streamSaveWriteBytes, streamSaveWriteStr,
-    streamSaveCommit, streamSaveAbort
+  MmapFile, mmapFileOpen, mmapFileLen, mmapFileByteAt, mmapFileSliceToString,
+  mmapFileCopyIntoBytes, mmapFileScanChunksSimd, mmapFileReadChunkStat,
+  mmapFileCountNlU16, mmapFileFindNthNl, mmapFileUtf16ToByte,
+  simdStrCountNlU16, simdStrFindNthNl, simdStrUtf16ToByte,
+  simdBytesCountNlU16, simdBytesFindNthNl, simdBytesUtf16ToByte,
+  streamSaveOpen, streamSaveWriteMmap, streamSaveWriteBytes, streamSaveWriteStr,
+  streamSaveCommit, streamSaveAbort
 }
 use tamp.buffer_kernel.{
-    clampOffset, normalizeRange, clampLineIndex,
-    utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset,
-    utf8ByteToCol, utf8ColToByte, pieceSplitOffsets,
-    selectionsShouldMerge, mergeSelectionSpan, selectionPrecedes
+  clampOffset, normalizeRange, clampLineIndex,
+  utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset,
+  utf8ByteToCol, utf8ColToByte, pieceSplitOffsets,
+  selectionsShouldMerge, mergeSelectionSpan, selectionPrecedes
 }
 use tamp.sumtree_kernel.{
-    sumSplitRemainder, utf16CountFromBytes, advanceMultiCursorOffset
+  sumSplitRemainder, utf16CountFromBytes, advanceMultiCursorOffset
 }
 use tamp.sumtree.{
-    TextSummary, PieceSource, SrcOrig, SrcAdd, SrcTail, Piece, SumNode, SumEmpty,
-    nodeSummary, nodeHeight, sumTreePieceCount, sumTreeFromPiecesVec,
-    sumTreeSinglePiece, sumTreeConcat, sumTreeSplitAtByte, sumTreeTryCoalesceInsert,
-    sumTreeFindPieceAtByte, sumTreeFindPieceAtNewline, sumTreeFindPieceAtUtf16,
-    sumTreeForEachInRange, sumTreeForEachPiece
+  TextSummary, PieceSource, SrcOrig, SrcAdd, SrcTail, Piece, SumNode, SumEmpty,
+  nodeSummary, nodeHeight, sumTreePieceCount, sumTreeFromPiecesVec,
+  sumTreeSinglePiece, sumTreeConcat, sumTreeSplitAtByte, sumTreeTryCoalesceInsert,
+  sumTreeFindPieceAtByte, sumTreeFindPieceAtNewline, sumTreeFindPieceAtUtf16,
+  sumTreeForEachInRange, sumTreeForEachPiece
 }
 
 pub data OrigBacking {
-    OrigStr(String),
-    OrigMmap(MmapFile),
+  OrigStr(String),
+  OrigMmap(MmapFile),
 }
 
 pub data Selection {
-    anchor: Int,
-    cursor: Int,
+  anchor: Int,
+  cursor: Int,
 } : Eq
 
 pub data EditDelta {
-    version: Int,
-    startByte: Int,
-    oldEndByte: Int,
-    newEndByte: Int,
-    startLine: Int,
-    oldEndLine: Int,
-    newEndLine: Int,
+  version: Int,
+  startByte: Int,
+  oldEndByte: Int,
+  newEndByte: Int,
+  startLine: Int,
+  oldEndLine: Int,
+  newEndLine: Int,
 } : Eq
 
 pub data UndoEntry {
-    beforeRoot: SumNode,
-    afterRoot: SumNode,
-    beforeSels: Vec Selection,
-    afterSels: Vec Selection,
-    editDelta: EditDelta,
+  beforeRoot: SumNode,
+  afterRoot: SumNode,
+  beforeSels: Vec Selection,
+  afterSels: Vec Selection,
+  editDelta: EditDelta,
 }
 
 pub data TextBuffer {
-    orig: OrigBacking,
-    origImm: Option ImmBytes,
-    addBuf: Bytes,
-    tailSegs: Vec ImmBytes,
-    root: Cell SumNode,
-    version: Cell Int,
-    savedVersion: Cell Int,
-    undoStack: Cell (List UndoEntry),
-    redoStack: Cell (List UndoEntry),
-    anchor: Cell Int,
-    cursor: Cell Int,
-    selections: Cell (Vec Selection),
-    lastAddedIdx: Cell Int,
-    preferredCol: Cell Int,
-    preedit: Cell String,
-    editLog: Cell (List EditDelta),
-    editLogLen: Cell Int,
+  orig: OrigBacking,
+  origImm: Option ImmBytes,
+  addBuf: Bytes,
+  tailSegs: Vec ImmBytes,
+  root: Cell SumNode,
+  version: Cell Int,
+  savedVersion: Cell Int,
+  undoStack: Cell (List UndoEntry),
+  redoStack: Cell (List UndoEntry),
+  anchor: Cell Int,
+  cursor: Cell Int,
+  selections: Cell (Vec Selection),
+  lastAddedIdx: Cell Int,
+  preferredCol: Cell Int,
+  preedit: Cell String,
+  editLog: Cell (List EditDelta),
+  editLogLen: Cell Int,
 }
 
 // ============================================================================
@@ -100,117 +100,117 @@ pub data TextBuffer {
 
 /// 100% pure-Sidra 64-byte SIMD newline & UTF-16 code-unit counter over `ImmBytes`.
 pub def immBytesCountNlU16Simd(ib: ImmBytes, off: Int, count: Int): (Int, Int) = {
-    let total = immBytesLen(ib);
-    if (count <= 0 || off < 0 || off >= total) (0, 0)
-    else {
-        let avail = total - off;
-        let len = if (count < avail) count else avail;
-        let end = off + len;
-        let vNl: U8x16 = splat(10);
-        let vMaskC0: U8x16 = splat(192);
-        let vCont: U8x16 = splat(128);
-        let vMaskF0: U8x16 = splat(240);
-        let vLead4: U8x16 = splat(240);
-        let (i1, nl1, cont1, lead41) = for (i = off, nl = 0, cont = 0, lead4 = 0) {
-            if (i + 64 <= end) {
-                let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
-                let mNl = simdU8x16Bitmask(v0 ==~ vNl)
-                        | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
-                        | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
-                        | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
-                let nextNl = if (mNl != 0) nl + popCount(mNl) else nl;
-                let mCont = simdU8x16Bitmask((v0 & vMaskC0) ==~ vCont)
-                          | (simdU8x16Bitmask((v1 & vMaskC0) ==~ vCont) << 16)
-                          | (simdU8x16Bitmask((v2 & vMaskC0) ==~ vCont) << 32)
-                          | (simdU8x16Bitmask((v3 & vMaskC0) ==~ vCont) << 48);
-                let nextCont = if (mCont != 0) cont + popCount(mCont) else cont;
-                let mL4 = simdU8x16Bitmask((v0 & vMaskF0) ==~ vLead4)
-                        | (simdU8x16Bitmask((v1 & vMaskF0) ==~ vLead4) << 16)
-                        | (simdU8x16Bitmask((v2 & vMaskF0) ==~ vLead4) << 32)
-                        | (simdU8x16Bitmask((v3 & vMaskF0) ==~ vLead4) << 48);
-                let nextL4 = if (mL4 != 0) lead4 + popCount(mL4) else lead4;
-                continue(i + 64, nextNl, nextCont, nextL4)
-            } else (i, nl, cont, lead4)
-        };
-        let (nl2, cont2, lead42) = for (i = i1, nl = nl1, cont = cont1, lead4 = lead41) {
-            if (i < end) {
-                let b = immBytesGet(ib, i) & 255;
-                let nextNl = if (b == 10) nl + 1 else nl;
-                let nextCont = if ((b & 192) == 128) cont + 1 else cont;
-                let nextL4 = if ((b & 192) != 128 && (b & 240) == 240) lead4 + 1 else lead4;
-                continue(i + 1, nextNl, nextCont, nextL4)
-            } else (nl, cont, lead4)
-        };
-        (nl2, utf16CountFromBytes(len, cont2, lead42))
-    }
+  let total = immBytesLen(ib);
+  if (count <= 0 || off < 0 || off >= total) (0, 0)
+  else {
+    let avail = total - off;
+    let len = if (count < avail) count else avail;
+    let end = off + len;
+    let vNl: U8x16 = splat(10);
+    let vMaskC0: U8x16 = splat(192);
+    let vCont: U8x16 = splat(128);
+    let vMaskF0: U8x16 = splat(240);
+    let vLead4: U8x16 = splat(240);
+    let (i1, nl1, cont1, lead41) = for (i = off, nl = 0, cont = 0, lead4 = 0) {
+      if (i + 64 <= end) {
+        let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+        let mNl = simdU8x16Bitmask(v0 ==~ vNl)
+          | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+          | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+          | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+        let nextNl = if (mNl != 0) nl + popCount(mNl) else nl;
+        let mCont = simdU8x16Bitmask((v0 & vMaskC0) ==~ vCont)
+          | (simdU8x16Bitmask((v1 & vMaskC0) ==~ vCont) << 16)
+          | (simdU8x16Bitmask((v2 & vMaskC0) ==~ vCont) << 32)
+          | (simdU8x16Bitmask((v3 & vMaskC0) ==~ vCont) << 48);
+        let nextCont = if (mCont != 0) cont + popCount(mCont) else cont;
+        let mL4 = simdU8x16Bitmask((v0 & vMaskF0) ==~ vLead4)
+          | (simdU8x16Bitmask((v1 & vMaskF0) ==~ vLead4) << 16)
+          | (simdU8x16Bitmask((v2 & vMaskF0) ==~ vLead4) << 32)
+          | (simdU8x16Bitmask((v3 & vMaskF0) ==~ vLead4) << 48);
+        let nextL4 = if (mL4 != 0) lead4 + popCount(mL4) else lead4;
+        continue(i + 64, nextNl, nextCont, nextL4)
+      } else (i, nl, cont, lead4)
+    };
+    let (nl2, cont2, lead42) = for (i = i1, nl = nl1, cont = cont1, lead4 = lead41) {
+      if (i < end) {
+        let b = immBytesGet(ib, i) & 255;
+        let nextNl = if (b == 10) nl + 1 else nl;
+        let nextCont = if ((b & 192) == 128) cont + 1 else cont;
+        let nextL4 = if ((b & 192) != 128 && (b & 240) == 240) lead4 + 1 else lead4;
+        continue(i + 1, nextNl, nextCont, nextL4)
+      } else (nl, cont, lead4)
+    };
+    (nl2, utf16CountFromBytes(len, cont2, lead42))
+  }
 }
 
 /// 100% pure-Sidra 64-byte SIMD `nth` newline finder (0-based `nth`) inside `ImmBytes[off .. off + count)`.
 /// Returns relative byte offset of that `\n`, or `count` if fewer than `nth + 1` newlines exist.
 pub def immBytesFindNthNlSimd(ib: ImmBytes, off: Int, count: Int, nth: Int): Int = {
-    let total = immBytesLen(ib);
-    if (count <= 0 || off < 0 || off >= total || nth < 0) 0
-    else {
-        let avail = total - off;
-        let len = if (count < avail) count else avail;
-        let end = off + len;
-        let vNl: U8x16 = splat(10);
-        let (i1, seen1, res1) = for (i = off, seen = 0, res = len) {
-            if (i + 64 <= end && res == len) {
-                let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
-                let m = simdU8x16Bitmask(v0 ==~ vNl)
-                      | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
-                      | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
-                      | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
-                if (m != 0) {
-                    let pc = popCount(m);
-                    if (seen + pc > nth) {
-                        let found = for (bits = m, k = seen) {
-                            if (bits != 0) {
-                                let tz = trailingZeros(bits);
-                                if (k == nth) (i - off) + tz
-                                else continue(bits & (bits - 1), k + 1)
-                            } else len
-                        };
-                        continue(i + 64, seen + pc, found)
-                    } else {
-                        continue(i + 64, seen + pc, res)
-                    }
-                } else {
-                    continue(i + 64, seen, res)
-                }
-            } else (i, seen, res)
-        };
-        for (i = i1, seen = seen1, res = res1) {
-            if (i < end && res == len) {
-                if ((immBytesGet(ib, i) & 255) == 10) {
-                    if (seen == nth) i - off
-                    else continue(i + 1, seen + 1, res)
-                } else {
-                    continue(i + 1, seen, res)
-                }
-            } else res
+  let total = immBytesLen(ib);
+  if (count <= 0 || off < 0 || off >= total || nth < 0) 0
+  else {
+    let avail = total - off;
+    let len = if (count < avail) count else avail;
+    let end = off + len;
+    let vNl: U8x16 = splat(10);
+    let (i1, seen1, res1) = for (i = off, seen = 0, res = len) {
+      if (i + 64 <= end && res == len) {
+        let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+        let m = simdU8x16Bitmask(v0 ==~ vNl)
+          | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+          | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+          | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+        if (m != 0) {
+          let pc = popCount(m);
+          if (seen + pc > nth) {
+            let found = for (bits = m, k = seen) {
+              if (bits != 0) {
+                let tz = trailingZeros(bits);
+                if (k == nth) (i - off) + tz
+                else continue(bits & (bits - 1), k + 1)
+              } else len
+            };
+            continue(i + 64, seen + pc, found)
+          } else {
+            continue(i + 64, seen + pc, res)
+          }
+        } else {
+          continue(i + 64, seen, res)
         }
+      } else (i, seen, res)
+    };
+    for (i = i1, seen = seen1, res = res1) {
+      if (i < end && res == len) {
+        if ((immBytesGet(ib, i) & 255) == 10) {
+          if (seen == nth) i - off
+          else continue(i + 1, seen + 1, res)
+        } else {
+          continue(i + 1, seen, res)
+        }
+      } else res
     }
+  }
 }
 
 def immBytesUtf16ToByte(ib: ImmBytes, off: Int, count: Int, targetU16: Int): Int = {
-    let total = immBytesLen(ib);
-    if (count <= 0 || off < 0 || off >= total || targetU16 <= 0) 0
-    else {
-        let avail = total - off;
-        let len = if (count < avail) count else avail;
-        for (i = 0, u16 = 0) {
-            if (i < len && u16 < targetU16) {
-                let b = immBytesGet(ib, off + i) & 255;
-                if (b < 128) continue(i + 1, u16 + 1)
-                else if (b < 192) continue(i + 1, u16)
-                else if (b < 224) continue(i + (if (i + 2 <= len) 2 else len - i), u16 + 1)
-                else if (b < 240) continue(i + (if (i + 3 <= len) 3 else len - i), u16 + 1)
-                else continue(i + (if (i + 4 <= len) 4 else len - i), u16 + 2)
-            } else i
-        }
+  let total = immBytesLen(ib);
+  if (count <= 0 || off < 0 || off >= total || targetU16 <= 0) 0
+  else {
+    let avail = total - off;
+    let len = if (count < avail) count else avail;
+    for (i = 0, u16 = 0) {
+      if (i < len && u16 < targetU16) {
+        let b = immBytesGet(ib, off + i) & 255;
+        if (b < 128) continue(i + 1, u16 + 1)
+        else if (b < 192) continue(i + 1, u16)
+        else if (b < 224) continue(i + (if (i + 2 <= len) 2 else len - i), u16 + 1)
+        else if (b < 240) continue(i + (if (i + 3 <= len) 3 else len - i), u16 + 1)
+        else continue(i + (if (i + 4 <= len) 4 else len - i), u16 + 2)
+      } else i
     }
+  }
 }
 
 // ============================================================================
@@ -218,189 +218,189 @@ def immBytesUtf16ToByte(ib: ImmBytes, off: Int, count: Int, targetU16: Int): Int
 // ============================================================================
 
 def backingByteAt(buf: TextBuffer, src: PieceSource, absOff: Int): Int = match src {
-    SrcOrig -> match buf.orig {
-        OrigStr(s) -> if (absOff >= 0 && absOff < strLen(s)) strByteAt(s, absOff) & 255 else 0,
-        OrigMmap(mf) -> mmapFileByteAt(mf, absOff),
-    },
-    SrcAdd -> if (absOff >= 0 && absOff < bytesLen(buf.addBuf)) bytesGet(buf.addBuf, absOff) & 255 else 0,
-    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-        Some(ib) -> if (absOff >= 0 && absOff < immBytesLen(ib)) immBytesGet(ib, absOff) & 255 else 0,
-        None -> 0,
-    },
+  SrcOrig -> match buf.orig {
+    OrigStr(s) -> if (absOff >= 0 && absOff < strLen(s)) strByteAt(s, absOff) & 255 else 0,
+    OrigMmap(mf) -> mmapFileByteAt(mf, absOff),
+  },
+  SrcAdd -> if (absOff >= 0 && absOff < bytesLen(buf.addBuf)) bytesGet(buf.addBuf, absOff) & 255 else 0,
+  SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+    Some(ib) -> if (absOff >= 0 && absOff < immBytesLen(ib)) immBytesGet(ib, absOff) & 255 else 0,
+    None -> 0,
+  },
 }
 
 def backingCountNlU16(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int): (Int, Int) = {
-    if (count <= 0) (0, 0)
-    else if (count <= 32) {
-        // Inline tiny-slice fast path (avoids FFI call overhead for tiny splits during 100k multi-edit)
-        let (nl, cont, lead4) = for (i = 0, nl0 = 0, cont0 = 0, lead40 = 0) {
-            if (i < count) {
-                let b = backingByteAt(buf, src, absOff + i);
-                let nnl = if (b == 10) nl0 + 1 else nl0;
-                let (nc, nl4) = if ((b & 192) == 128) (cont0 + 1, lead40)
-                    else if ((b & 240) == 240) (cont0, lead40 + 1)
-                    else (cont0, lead40);
-                continue(i + 1, nnl, nc, nl4)
-            } else (nl0, cont0, lead40)
-        };
-        (nl, utf16CountFromBytes(count, cont, lead4))
-    } else match src {
-        SrcOrig -> match buf.orig {
-            OrigStr(s) -> simdStrCountNlU16(s, absOff, count),
-            OrigMmap(mf) -> mmapFileCountNlU16(mf, absOff, count),
-        },
-        SrcAdd -> simdBytesCountNlU16(buf.addBuf, absOff, count),
-        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-            Some(ib) -> immBytesCountNlU16Simd(ib, absOff, count),
-            None -> (0, 0),
-        },
-    }
+  if (count <= 0) (0, 0)
+  else if (count <= 32) {
+    // Inline tiny-slice fast path (avoids FFI call overhead for tiny splits during 100k multi-edit)
+    let (nl, cont, lead4) = for (i = 0, nl0 = 0, cont0 = 0, lead40 = 0) {
+      if (i < count) {
+        let b = backingByteAt(buf, src, absOff + i);
+        let nnl = if (b == 10) nl0 + 1 else nl0;
+        let (nc, nl4) = if ((b & 192) == 128) (cont0 + 1, lead40)
+          else if ((b & 240) == 240) (cont0, lead40 + 1)
+          else (cont0, lead40);
+        continue(i + 1, nnl, nc, nl4)
+      } else (nl0, cont0, lead40)
+    };
+    (nl, utf16CountFromBytes(count, cont, lead4))
+  } else match src {
+    SrcOrig -> match buf.orig {
+      OrigStr(s) -> simdStrCountNlU16(s, absOff, count),
+      OrigMmap(mf) -> mmapFileCountNlU16(mf, absOff, count),
+    },
+    SrcAdd -> simdBytesCountNlU16(buf.addBuf, absOff, count),
+    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+      Some(ib) -> immBytesCountNlU16Simd(ib, absOff, count),
+      None -> (0, 0),
+    },
+  }
 }
 
 def backingCountNlOnly(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int): Int = {
-    if (count <= 0) 0
-    else if (count <= 48) {
-        for (i = 0, nl = 0) {
-            if (i < count) {
-                let nnl = if (backingByteAt(buf, src, absOff + i) == 10) nl + 1 else nl;
-                continue(i + 1, nnl)
-            } else nl
-        }
-    } else {
-        let (nl, _) = backingCountNlU16(buf, src, absOff, count);
-        nl
+  if (count <= 0) 0
+  else if (count <= 48) {
+    for (i = 0, nl = 0) {
+      if (i < count) {
+        let nnl = if (backingByteAt(buf, src, absOff + i) == 10) nl + 1 else nl;
+        continue(i + 1, nnl)
+      } else nl
     }
+  } else {
+    let (nl, _) = backingCountNlU16(buf, src, absOff, count);
+    nl
+  }
 }
 
 def backingFindNthNl(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int, nth: Int): Int =
-    match src {
-        SrcOrig -> match buf.orig {
-            OrigStr(s) -> simdStrFindNthNl(s, absOff, count, nth),
-            OrigMmap(mf) -> mmapFileFindNthNl(mf, absOff, count, nth),
-        },
-        SrcAdd -> simdBytesFindNthNl(buf.addBuf, absOff, count, nth),
-        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-            Some(ib) -> immBytesFindNthNlSimd(ib, absOff, count, nth),
-            None -> 0,
-        },
-    }
+  match src {
+    SrcOrig -> match buf.orig {
+      OrigStr(s) -> simdStrFindNthNl(s, absOff, count, nth),
+      OrigMmap(mf) -> mmapFileFindNthNl(mf, absOff, count, nth),
+    },
+    SrcAdd -> simdBytesFindNthNl(buf.addBuf, absOff, count, nth),
+    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+      Some(ib) -> immBytesFindNthNlSimd(ib, absOff, count, nth),
+      None -> 0,
+    },
+  }
 
 def backingUtf16ToByte(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int, targetU16: Int): Int =
-    match src {
-        SrcOrig -> match buf.orig {
-            OrigStr(s) -> simdStrUtf16ToByte(s, absOff, count, targetU16),
-            OrigMmap(mf) -> mmapFileUtf16ToByte(mf, absOff, count, targetU16),
-        },
-        SrcAdd -> simdBytesUtf16ToByte(buf.addBuf, absOff, count, targetU16),
-        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-            Some(ib) -> immBytesUtf16ToByte(ib, absOff, count, targetU16),
-            None -> 0,
-        },
-    }
+  match src {
+    SrcOrig -> match buf.orig {
+      OrigStr(s) -> simdStrUtf16ToByte(s, absOff, count, targetU16),
+      OrigMmap(mf) -> mmapFileUtf16ToByte(mf, absOff, count, targetU16),
+    },
+    SrcAdd -> simdBytesUtf16ToByte(buf.addBuf, absOff, count, targetU16),
+    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+      Some(ib) -> immBytesUtf16ToByte(ib, absOff, count, targetU16),
+      None -> 0,
+    },
+  }
 
 def backingPushSlice(buf: TextBuffer, dst: Bytes, src: PieceSource, absOff: Int, count: Int): Void = {
-    if (count > 0) {
-        match src {
-            SrcOrig -> match buf.orig {
-                OrigStr(s) -> bytesPushStr(dst, strSlice(s, absOff, absOff + count)),
-                OrigMmap(mf) -> mmapFileCopyIntoBytes(mf, absOff, count, dst),
-            },
-            SrcAdd -> bytesPushStr(dst, bytesSliceToString(buf.addBuf, absOff, count)),
-            SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-                Some(ib) -> bytesPushImmSlice(dst, ib, absOff, count),
-                None -> (),
-            },
-        }
+  if (count > 0) {
+    match src {
+      SrcOrig -> match buf.orig {
+        OrigStr(s) -> bytesPushStr(dst, strSlice(s, absOff, absOff + count)),
+        OrigMmap(mf) -> mmapFileCopyIntoBytes(mf, absOff, count, dst),
+      },
+      SrcAdd -> bytesPushStr(dst, bytesSliceToString(buf.addBuf, absOff, count)),
+      SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+        Some(ib) -> bytesPushImmSlice(dst, ib, absOff, count),
+        None -> (),
+      },
     }
+  }
 }
 
 def backingSliceToString(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int): String = {
-    if (count <= 0) ""
-    else match src {
-        SrcOrig -> match buf.orig {
-            OrigStr(s) -> strSlice(s, absOff, absOff + count),
-            OrigMmap(mf) -> mmapFileSliceToString(mf, absOff, count),
-        },
-        SrcAdd -> bytesSliceToString(buf.addBuf, absOff, count),
-        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-            Some(ib) -> immBytesSliceToString(ib, absOff, count),
-            None -> "",
-        },
-    }
+  if (count <= 0) ""
+  else match src {
+    SrcOrig -> match buf.orig {
+      OrigStr(s) -> strSlice(s, absOff, absOff + count),
+      OrigMmap(mf) -> mmapFileSliceToString(mf, absOff, count),
+    },
+    SrcAdd -> bytesSliceToString(buf.addBuf, absOff, count),
+    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+      Some(ib) -> immBytesSliceToString(ib, absOff, count),
+      None -> "",
+    },
+  }
 }
 
 /// Split a `Piece` at relative byte offset `relOff` using verified `pieceSplitOffsets` & `sumSplitRemainder`.
 def splitPieceAt(buf: TextBuffer, p: Piece, relOff: Int): (Piece, Piece) = {
-    let (leftLen, rightLen) = pieceSplitOffsets(p.length, relOff);
-    let isAscii = p.utf16Len == p.length;
-    let (lNl, lU16) = if (leftLen == 0) (0, 0)
-                      else if (p.newlines == 0 && isAscii) (0, leftLen)
-                      else if (isAscii) (backingCountNlOnly(buf, p.src, p.start, leftLen), leftLen)
-                      else backingCountNlU16(buf, p.src, p.start, leftLen);
-    let clampedLNl = if (lNl > p.newlines) p.newlines else if (lNl > leftLen) leftLen else lNl;
-    let clampedLNl2 = if (p.newlines - clampedLNl > rightLen) p.newlines - rightLen else clampedLNl;
-    let clampedLU16 = if (lU16 > p.utf16Len) p.utf16Len else if (lU16 < 0) 0 else lU16;
-    let (rLen, rNl, rU16) = sumSplitRemainder(p.length, p.newlines, p.utf16Len, leftLen, clampedLNl2, clampedLU16);
-    let lp = Piece {
-        src: p.src,
-        start: p.start,
-        length: leftLen,
-        newlines: clampedLNl2,
-        utf16Len: clampedLU16,
-    };
-    let rp = Piece {
-        src: p.src,
-        start: p.start + leftLen,
-        length: rLen,
-        newlines: rNl,
-        utf16Len: rU16,
-    };
-    (lp, rp)
+  let (leftLen, rightLen) = pieceSplitOffsets(p.length, relOff);
+  let isAscii = p.utf16Len == p.length;
+  let (lNl, lU16) = if (leftLen == 0) (0, 0)
+    else if (p.newlines == 0 && isAscii) (0, leftLen)
+    else if (isAscii) (backingCountNlOnly(buf, p.src, p.start, leftLen), leftLen)
+    else backingCountNlU16(buf, p.src, p.start, leftLen);
+  let clampedLNl = if (lNl > p.newlines) p.newlines else if (lNl > leftLen) leftLen else lNl;
+  let clampedLNl2 = if (p.newlines - clampedLNl > rightLen) p.newlines - rightLen else clampedLNl;
+  let clampedLU16 = if (lU16 > p.utf16Len) p.utf16Len else if (lU16 < 0) 0 else lU16;
+  let (rLen, rNl, rU16) = sumSplitRemainder(p.length, p.newlines, p.utf16Len, leftLen, clampedLNl2, clampedLU16);
+  let lp = Piece {
+    src: p.src,
+    start: p.start,
+    length: leftLen,
+    newlines: clampedLNl2,
+    utf16Len: clampedLU16,
+  };
+  let rp = Piece {
+    src: p.src,
+    start: p.start + leftLen,
+    length: rLen,
+    newlines: rNl,
+    utf16Len: rU16,
+  };
+  (lp, rp)
 }
 
 /// Build a sub-piece `[relLo, relHi)` from parent piece `p` with O(1) ASCII/zero-newline fast paths.
 def sliceSubPiece(buf: TextBuffer, p: Piece, relLo: Int, relHi: Int): Piece = {
-    let segLen = relHi - relLo;
-    if (segLen <= 0) Piece { src: p.src, start: p.start + relLo, length: 0, newlines: 0, utf16Len: 0 }
-    else if (relLo == 0 && relHi == p.length) p
-    else {
-        let absStart = p.start + relLo;
-        let isAscii = p.utf16Len == p.length;
-        let (nl, u16) = if (p.newlines == 0 && isAscii) (0, segLen)
-                        else if (isAscii) (backingCountNlOnly(buf, p.src, absStart, segLen), segLen)
-                        else backingCountNlU16(buf, p.src, absStart, segLen);
-        Piece {
-            src: p.src,
-            start: absStart,
-            length: segLen,
-            newlines: nl,
-            utf16Len: u16,
-        }
+  let segLen = relHi - relLo;
+  if (segLen <= 0) Piece { src: p.src, start: p.start + relLo, length: 0, newlines: 0, utf16Len: 0 }
+  else if (relLo == 0 && relHi == p.length) p
+  else {
+    let absStart = p.start + relLo;
+    let isAscii = p.utf16Len == p.length;
+    let (nl, u16) = if (p.newlines == 0 && isAscii) (0, segLen)
+      else if (isAscii) (backingCountNlOnly(buf, p.src, absStart, segLen), segLen)
+      else backingCountNlU16(buf, p.src, absStart, segLen);
+    Piece {
+      src: p.src,
+      start: absStart,
+      length: segLen,
+      newlines: nl,
+      utf16Len: u16,
     }
+  }
 }
 
 def makeBufferFromBacking(orig: OrigBacking, origImm: Option ImmBytes, root: SumNode): TextBuffer = {
-    let initSels: Vec Selection = vecNew();
-    vecPush(initSels, Selection { anchor: 0, cursor: 0 });
-    TextBuffer {
-        orig: orig,
-        origImm: origImm,
-        addBuf: bytesNew(),
-        tailSegs: vecNew(),
-        root: cell root,
-        version: cell 0,
-        savedVersion: cell 0,
-        undoStack: cell Nil,
-        redoStack: cell Nil,
-        anchor: cell 0,
-        cursor: cell 0,
-        selections: cell initSels,
-        lastAddedIdx: cell 0,
-        preferredCol: cell (-1),
-        preedit: cell "",
-        editLog: cell Nil,
-        editLogLen: cell 0,
-    }
+  let initSels: Vec Selection = vecNew();
+  vecPush(initSels, Selection { anchor: 0, cursor: 0 });
+  TextBuffer {
+    orig: orig,
+    origImm: origImm,
+    addBuf: bytesNew(),
+    tailSegs: vecNew(),
+    root: cell root,
+    version: cell 0,
+    savedVersion: cell 0,
+    undoStack: cell Nil,
+    redoStack: cell Nil,
+    anchor: cell 0,
+    cursor: cell 0,
+    selections: cell initSels,
+    lastAddedIdx: cell 0,
+    preferredCol: cell (-1),
+    preedit: cell "",
+    editLog: cell Nil,
+    editLogLen: cell 0,
+  }
 }
 
 // ============================================================================
@@ -409,132 +409,132 @@ def makeBufferFromBacking(orig: OrigBacking, origImm: Option ImmBytes, root: Sum
 
 /// Create a `TextBuffer` from an in-memory `String`, chunked into 64KB SIMD-indexed SumTree leaves.
 pub def bufFromString(initial: String): TextBuffer = {
-    let n = strLen(initial);
-    let ps: Vec Piece = vecNew();
-    for (off = 0) {
-        if (off < n) {
-            let rem = n - off;
-            let clen = if (rem > 65536) 65536 else rem;
-            let (nl, u16) = simdStrCountNlU16(initial, off, clen);
-            vecPush(ps, Piece {
-                src: SrcOrig,
-                start: off,
-                length: clen,
-                newlines: nl,
-                utf16Len: u16,
-            });
-            continue(off + clen)
-        } else ()
-    };
-    let root = sumTreeFromPiecesVec(ps);
-    makeBufferFromBacking(OrigStr(initial), None, root)
+  let n = strLen(initial);
+  let ps: Vec Piece = vecNew();
+  for (off = 0) {
+    if (off < n) {
+      let rem = n - off;
+      let clen = if (rem > 65536) 65536 else rem;
+      let (nl, u16) = simdStrCountNlU16(initial, off, clen);
+      vecPush(ps, Piece {
+        src: SrcOrig,
+        start: off,
+        length: clen,
+        newlines: nl,
+        utf16Len: u16,
+      });
+      continue(off + clen)
+    } else ()
+  };
+  let root = sumTreeFromPiecesVec(ps);
+  makeBufferFromBacking(OrigStr(initial), None, root)
 }
 
 /// Open a file directly via zero-copy read-only `mmap` + bulk NEON/AVX2/SSE2 SIMD 64KB chunk scan.
 pub def bufOpenMmap(path: String): Result TextBuffer String = {
-    match mmapFileOpen(path) {
-        Err(msg) -> Err(msg),
-        Ok(mf) -> {
-            let immOpt = match mmapBytes(path) {
-                Ok(ib) -> Some(ib),
-                Err(_) -> None,
-            };
-            let total = mmapFileLen(mf);
-            if (total == 0) {
-                Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, SumEmpty))
-            } else {
-                let chunkSize = 65536;
-                let (cnt, nlBuf, u16Buf) = mmapFileScanChunksSimd(mf, chunkSize);
-                let ps: Vec Piece = vecNew();
-                for (ci = 0, off = 0) {
-                    if (ci < cnt) {
-                        let rem = total - off;
-                        let clen = if (rem > chunkSize) chunkSize else rem;
-                        let nl = mmapFileReadChunkStat(nlBuf, ci);
-                        let u16 = mmapFileReadChunkStat(u16Buf, ci);
-                        vecPush(ps, Piece {
-                            src: SrcOrig,
-                            start: off,
-                            length: clen,
-                            newlines: nl,
-                            utf16Len: u16,
-                        });
-                        continue(ci + 1, off + clen)
-                    } else ()
-                };
-                let root = sumTreeFromPiecesVec(ps);
-                Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, root))
-            }
-        },
-    }
+  match mmapFileOpen(path) {
+    Err(msg) -> Err(msg),
+    Ok(mf) -> {
+      let immOpt = match mmapBytes(path) {
+        Ok(ib) -> Some(ib),
+        Err(_) -> None,
+      };
+      let total = mmapFileLen(mf);
+      if (total == 0) {
+        Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, SumEmpty))
+      } else {
+        let chunkSize = 65536;
+        let (cnt, nlBuf, u16Buf) = mmapFileScanChunksSimd(mf, chunkSize);
+        let ps: Vec Piece = vecNew();
+        for (ci = 0, off = 0) {
+          if (ci < cnt) {
+            let rem = total - off;
+            let clen = if (rem > chunkSize) chunkSize else rem;
+            let nl = mmapFileReadChunkStat(nlBuf, ci);
+            let u16 = mmapFileReadChunkStat(u16Buf, ci);
+            vecPush(ps, Piece {
+              src: SrcOrig,
+              start: off,
+              length: clen,
+              newlines: nl,
+              utf16Len: u16,
+            });
+            continue(ci + 1, off + clen)
+          } else ()
+        };
+        let root = sumTreeFromPiecesVec(ps);
+        Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, root))
+      }
+    },
+  }
 }
 
 /// Open a file automatically choosing zero-copy `mmap` (>4MB) or in-memory `String` (<=4MB).
 pub def bufOpenFile(path: String): Result TextBuffer String = {
-    let mmapThreshold = 4194304; // 4 MB
-    match fileSize(path) {
-        Some(sz) if (sz > mmapThreshold) -> bufOpenMmap(path),
-        _ -> match readFile(path) {
-            Err(msg) -> Err(msg),
-            Ok(content) -> Ok(bufFromString(content)),
-        },
-    }
+  let mmapThreshold = 4194304; // 4 MB
+  match fileSize(path) {
+    Some(sz) if (sz > mmapThreshold) -> bufOpenMmap(path),
+    _ -> match readFile(path) {
+      Err(msg) -> Err(msg),
+      Ok(content) -> Ok(bufFromString(content)),
+    },
+  }
 }
 
 /// Streaming zero-bloat atomic save: walks the SumTree leaf-by-leaf, writes directly in 64KB chunks
 /// to a same-directory temp file, calls `fsync`, and atomically `rename`s into `path`.
 /// Peak extra RAM delta is strictly < 128 KB even when saving a 1 GB file.
 pub def bufSaveStreamingAtomic(buf: TextBuffer, path: String): Result Void String = {
-    match streamSaveOpen(path) {
-        Err(msg) -> Err(msg),
-        Ok(writer) -> {
-            let errMsg = cell "";
-            let tailScratch = bytesWithCap(65536);
-            let ok = sumTreeForEachPiece(@(buf.root), (p, _) -> {
-                let res = match p.src {
-                    SrcOrig -> match buf.orig {
-                        OrigStr(s) -> streamSaveWriteStr(writer, s, p.start, p.length),
-                        OrigMmap(mf) -> streamSaveWriteMmap(writer, mf, p.start, p.length),
-                    },
-                    SrcAdd -> streamSaveWriteBytes(writer, buf.addBuf, p.start, p.length),
-                    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
-                        None -> Ok(()),
-                        Some(ib) -> {
-                            let end = p.start + p.length;
-                            for (off = p.start) {
-                                if (off < end) {
-                                    let rem = end - off;
-                                    let take = if (rem > 65536) 65536 else rem;
-                                    bytesClear(tailScratch);
-                                    bytesPushImmSlice(tailScratch, ib, off, take);
-                                    match streamSaveWriteBytes(writer, tailScratch, 0, take) {
-                                        Ok(_) -> continue(off + take),
-                                        Err(e) -> Err(e),
-                                    }
-                                } else Ok(())
-                            }
-                        },
-                    },
-                };
-                match res {
-                    Ok(_) -> true,
-                    Err(e) -> { errMsg <- e; false },
-                }
-            });
-            if (!ok) {
-                streamSaveAbort(writer);
-                Err(@errMsg)
-            } else {
-                match streamSaveCommit(writer) {
+  match streamSaveOpen(path) {
+    Err(msg) -> Err(msg),
+    Ok(writer) -> {
+      let errMsg = cell "";
+      let tailScratch = bytesWithCap(65536);
+      let ok = sumTreeForEachPiece(@(buf.root), (p, _) -> {
+        let res = match p.src {
+          SrcOrig -> match buf.orig {
+            OrigStr(s) -> streamSaveWriteStr(writer, s, p.start, p.length),
+            OrigMmap(mf) -> streamSaveWriteMmap(writer, mf, p.start, p.length),
+          },
+          SrcAdd -> streamSaveWriteBytes(writer, buf.addBuf, p.start, p.length),
+          SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+            None -> Ok(()),
+            Some(ib) -> {
+              let end = p.start + p.length;
+              for (off = p.start) {
+                if (off < end) {
+                  let rem = end - off;
+                  let take = if (rem > 65536) 65536 else rem;
+                  bytesClear(tailScratch);
+                  bytesPushImmSlice(tailScratch, ib, off, take);
+                  match streamSaveWriteBytes(writer, tailScratch, 0, take) {
+                    Ok(_) -> continue(off + take),
                     Err(e) -> Err(e),
-                    Ok(_) -> {
-                        buf.savedVersion <- @(buf.version);
-                        Ok(())
-                    },
-                }
-            }
-        },
-    }
+                  }
+                } else Ok(())
+              }
+            },
+          },
+        };
+        match res {
+          Ok(_) -> true,
+          Err(e) -> { errMsg <- e; false },
+        }
+      });
+      if (!ok) {
+        streamSaveAbort(writer);
+        Err(@errMsg)
+      } else {
+        match streamSaveCommit(writer) {
+          Err(e) -> Err(e),
+          Ok(_) -> {
+            buf.savedVersion <- @(buf.version);
+            Ok(())
+          },
+        }
+      }
+    },
+  }
 }
 
 // ============================================================================
@@ -566,207 +566,207 @@ pub def bufOrigImmBytes(buf: TextBuffer): Option ImmBytes = buf.origImm
 /// to the SumTree tail in O(log N + chunks) using 100% pure-Sidra SIMD 64KB chunk scanning.
 /// Preserves cursor/selections untouched and keeps the buffer clean if it had no user edits.
 pub def bufAppendTailImm(buf: TextBuffer, seg: ImmBytes): Int = {
-    let segLen = immBytesLen(seg);
-    if (segLen <= 0) 0
-    else {
-        let wasClean = !bufIsDirty(buf);
-        let oldLen = bufLen(buf);
-        let oldLines = bufLineCount(buf);
-        let segIdx = vecLen(buf.tailSegs);
-        vecPush(buf.tailSegs, seg);
-        let ps: Vec Piece = vecNew();
-        for (off = 0) {
-            if (off < segLen) {
-                let rem = segLen - off;
-                let clen = if (rem > 65536) 65536 else rem;
-                let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
-                vecPush(ps, Piece {
-                    src: SrcTail(segIdx),
-                    start: off,
-                    length: clen,
-                    newlines: nl,
-                    utf16Len: u16,
-                });
-                continue(off + clen)
-            }
-        };
-        let tailTree = sumTreeFromPiecesVec(ps);
-        buf.root <- sumTreeConcat(@(buf.root), tailTree);
-        let nextVer = @(buf.version) + 1;
-        buf.version <- nextVer;
-        if (wasClean) { buf.savedVersion <- nextVer };
-        let newLines = bufLineCount(buf);
-        recordEditDelta(buf, EditDelta {
-            version: nextVer,
-            startByte: oldLen,
-            oldEndByte: oldLen,
-            newEndByte: oldLen + segLen,
-            startLine: if (oldLines > 0) oldLines - 1 else 0,
-            oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
-            newEndLine: if (newLines > 0) newLines - 1 else 0,
+  let segLen = immBytesLen(seg);
+  if (segLen <= 0) 0
+  else {
+    let wasClean = !bufIsDirty(buf);
+    let oldLen = bufLen(buf);
+    let oldLines = bufLineCount(buf);
+    let segIdx = vecLen(buf.tailSegs);
+    vecPush(buf.tailSegs, seg);
+    let ps: Vec Piece = vecNew();
+    for (off = 0) {
+      if (off < segLen) {
+        let rem = segLen - off;
+        let clen = if (rem > 65536) 65536 else rem;
+        let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
+        vecPush(ps, Piece {
+          src: SrcTail(segIdx),
+          start: off,
+          length: clen,
+          newlines: nl,
+          utf16Len: u16,
         });
-        segLen
-    }
+        continue(off + clen)
+      }
+    };
+    let tailTree = sumTreeFromPiecesVec(ps);
+    buf.root <- sumTreeConcat(@(buf.root), tailTree);
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
+    if (wasClean) { buf.savedVersion <- nextVer };
+    let newLines = bufLineCount(buf);
+    recordEditDelta(buf, EditDelta {
+      version: nextVer,
+      startByte: oldLen,
+      oldEndByte: oldLen,
+      newEndByte: oldLen + segLen,
+      startLine: if (oldLines > 0) oldLines - 1 else 0,
+      oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+      newEndLine: if (newLines > 0) newLines - 1 else 0,
+    });
+    segLen
+  }
 }
 
 /// Append a small `Bytes` trickle chunk (e.g. from `tail -f` `pread`) to the SumTree tail.
 /// Uses `SrcAdd` when `< 64KB` so adjacent trickle appends coalesce automatically inside SumTree leaves!
 pub def bufAppendTailBytes(buf: TextBuffer, chunk: Bytes): Int = {
-    let n = bytesLen(chunk);
-    if (n <= 0) 0
-    else if (n >= 65536) {
-        bufAppendTailImm(buf, bytesFreeze(chunk))
-    } else {
-        let wasClean = !bufIsDirty(buf);
-        let oldLen = bufLen(buf);
-        let oldLines = bufLineCount(buf);
-        let addStart = bytesLen(buf.addBuf);
-        let s = bytesToString(chunk);
-        bytesPushStr(buf.addBuf, s);
-        let (nl, u16) = simdBytesCountNlU16(buf.addBuf, addStart, n);
-        let piece = Piece {
-            src: SrcAdd,
-            start: addStart,
-            length: n,
-            newlines: nl,
-            utf16Len: u16,
-        };
-        buf.root <- sumTreeConcat(@(buf.root), sumTreeSinglePiece(piece));
-        let nextVer = @(buf.version) + 1;
-        buf.version <- nextVer;
-        if (wasClean) { buf.savedVersion <- nextVer };
-        let newLines = bufLineCount(buf);
-        recordEditDelta(buf, EditDelta {
-            version: nextVer,
-            startByte: oldLen,
-            oldEndByte: oldLen,
-            newEndByte: oldLen + n,
-            startLine: if (oldLines > 0) oldLines - 1 else 0,
-            oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
-            newEndLine: if (newLines > 0) newLines - 1 else 0,
-        });
-        n
-    }
+  let n = bytesLen(chunk);
+  if (n <= 0) 0
+  else if (n >= 65536) {
+    bufAppendTailImm(buf, bytesFreeze(chunk))
+  } else {
+    let wasClean = !bufIsDirty(buf);
+    let oldLen = bufLen(buf);
+    let oldLines = bufLineCount(buf);
+    let addStart = bytesLen(buf.addBuf);
+    let s = bytesToString(chunk);
+    bytesPushStr(buf.addBuf, s);
+    let (nl, u16) = simdBytesCountNlU16(buf.addBuf, addStart, n);
+    let piece = Piece {
+      src: SrcAdd,
+      start: addStart,
+      length: n,
+      newlines: nl,
+      utf16Len: u16,
+    };
+    buf.root <- sumTreeConcat(@(buf.root), sumTreeSinglePiece(piece));
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
+    if (wasClean) { buf.savedVersion <- nextVer };
+    let newLines = bufLineCount(buf);
+    recordEditDelta(buf, EditDelta {
+      version: nextVer,
+      startByte: oldLen,
+      oldEndByte: oldLen,
+      newEndByte: oldLen + n,
+      startLine: if (oldLines > 0) oldLines - 1 else 0,
+      oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+      newEndLine: if (newLines > 0) newLines - 1 else 0,
+    });
+    n
+  }
 }
 
 /// Reset buffer contents from a fresh zero-copy `ImmBytes` snapshot (used on `tail -f` truncation/rotation).
 pub def bufResetFromTailImm(buf: TextBuffer, seg: ImmBytes): Void = {
-    let segLen = immBytesLen(seg);
-    let wasClean = !bufIsDirty(buf);
-    let oldLen = bufLen(buf);
-    let oldLines = bufLineCount(buf);
-    if (segLen <= 0) {
-        buf.root <- SumEmpty
-    } else {
-        let segIdx = vecLen(buf.tailSegs);
-        vecPush(buf.tailSegs, seg);
-        let ps: Vec Piece = vecNew();
-        for (off = 0) {
-            if (off < segLen) {
-                let rem = segLen - off;
-                let clen = if (rem > 65536) 65536 else rem;
-                let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
-                vecPush(ps, Piece {
-                    src: SrcTail(segIdx),
-                    start: off,
-                    length: clen,
-                    newlines: nl,
-                    utf16Len: u16,
-                });
-                continue(off + clen)
-            }
-        };
-        buf.root <- sumTreeFromPiecesVec(ps)
+  let segLen = immBytesLen(seg);
+  let wasClean = !bufIsDirty(buf);
+  let oldLen = bufLen(buf);
+  let oldLines = bufLineCount(buf);
+  if (segLen <= 0) {
+    buf.root <- SumEmpty
+  } else {
+    let segIdx = vecLen(buf.tailSegs);
+    vecPush(buf.tailSegs, seg);
+    let ps: Vec Piece = vecNew();
+    for (off = 0) {
+      if (off < segLen) {
+        let rem = segLen - off;
+        let clen = if (rem > 65536) 65536 else rem;
+        let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
+        vecPush(ps, Piece {
+          src: SrcTail(segIdx),
+          start: off,
+          length: clen,
+          newlines: nl,
+          utf16Len: u16,
+        });
+        continue(off + clen)
+      }
     };
-    let nextVer = @(buf.version) + 1;
-    buf.version <- nextVer;
-    if (wasClean) { buf.savedVersion <- nextVer };
-    buf.undoStack <- Nil;
-    buf.redoStack <- Nil;
-    let clampedCur = clampOffset(@(buf.cursor), segLen);
-    bufSetSelection(buf, clampedCur, clampedCur);
-    let newLines = bufLineCount(buf);
-    recordEditDelta(buf, EditDelta {
-        version: nextVer,
-        startByte: 0,
-        oldEndByte: oldLen,
-        newEndByte: segLen,
-        startLine: 0,
-        oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
-        newEndLine: if (newLines > 0) newLines - 1 else 0,
-    })
+    buf.root <- sumTreeFromPiecesVec(ps)
+  };
+  let nextVer = @(buf.version) + 1;
+  buf.version <- nextVer;
+  if (wasClean) { buf.savedVersion <- nextVer };
+  buf.undoStack <- Nil;
+  buf.redoStack <- Nil;
+  let clampedCur = clampOffset(@(buf.cursor), segLen);
+  bufSetSelection(buf, clampedCur, clampedCur);
+  let newLines = bufLineCount(buf);
+  recordEditDelta(buf, EditDelta {
+    version: nextVer,
+    startByte: 0,
+    oldEndByte: oldLen,
+    newEndByte: segLen,
+    startLine: 0,
+    oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+    newEndLine: if (newLines > 0) newLines - 1 else 0,
+  })
 }
 
 pub def bufSelections(buf: TextBuffer): List Selection = {
-    let v = @(buf.selections);
-    let n = vecLen(v);
-    let rev = for (i = 0, acc: List Selection = Nil) {
-        if (i < n) {
-            let nextAcc = match vecGet(v, i) {
-                Some(s) -> Cons(s, acc),
-                None -> acc,
-            };
-            continue(i + 1, nextAcc)
-        } else acc
-    };
-    listRev(rev)
+  let v = @(buf.selections);
+  let n = vecLen(v);
+  let rev = for (i = 0, acc: List Selection = Nil) {
+    if (i < n) {
+      let nextAcc = match vecGet(v, i) {
+        Some(s) -> Cons(s, acc),
+        None -> acc,
+      };
+      continue(i + 1, nextAcc)
+    } else acc
+  };
+  listRev(rev)
 }
 
 pub def bufHasSelection(buf: TextBuffer): Bool = {
-    let v = @(buf.selections);
-    let n = vecLen(v);
-    for (i = 0) {
-        if (i < n) {
-            match vecGet(v, i) {
-                Some(s) if (s.anchor != s.cursor) -> true,
-                _ -> continue(i + 1),
-            }
-        } else false
-    }
+  let v = @(buf.selections);
+  let n = vecLen(v);
+  for (i = 0) {
+    if (i < n) {
+      match vecGet(v, i) {
+        Some(s) if (s.anchor != s.cursor) -> true,
+        _ -> continue(i + 1),
+      }
+    } else false
+  }
 }
 
 pub def bufSelectionRange(buf: TextBuffer): (Int, Int) =
-    normalizeRange(@(buf.anchor), @(buf.cursor), bufLen(buf))
+  normalizeRange(@(buf.anchor), @(buf.cursor), bufLen(buf))
 
 def recordEditDelta(buf: TextBuffer, d: EditDelta): Void = {
-    let nextLen = @(buf.editLogLen) + 1;
-    if (nextLen <= 64) {
-        buf.editLog <- Cons(d, @(buf.editLog));
-        buf.editLogLen <- nextLen
-    } else {
-        // Trim oldest entries beyond 64 to keep editLog strictly O(1) bounded
-        let rev = cell Nil;
-        let kept = cell 0;
-        for item in @(buf.editLog) {
-            if (@kept < 48) {
-                rev <- Cons(item, @rev);
-                kept <- @kept + 1
-            }
-        };
-        buf.editLog <- Cons(d, listRev(@rev));
-        buf.editLogLen <- @kept + 1
-    }
+  let nextLen = @(buf.editLogLen) + 1;
+  if (nextLen <= 64) {
+    buf.editLog <- Cons(d, @(buf.editLog));
+    buf.editLogLen <- nextLen
+  } else {
+    // Trim oldest entries beyond 64 to keep editLog strictly O(1) bounded
+    let rev = cell Nil;
+    let kept = cell 0;
+    for item in @(buf.editLog) {
+      if (@kept < 48) {
+        rev <- Cons(item, @rev);
+        kept <- @kept + 1
+      }
+    };
+    buf.editLog <- Cons(d, listRev(@rev));
+    buf.editLogLen <- @kept + 1
+  }
 }
 
 /// Return chronological edit deltas strictly after `sinceVersion`, or `None` if history overflowed.
 pub def bufEditDeltasSince(buf: TextBuffer, sinceVersion: Int): Option (List EditDelta) = {
-    let curVer = @(buf.version);
-    if (sinceVersion == curVer) Some(Nil)
-    else if (sinceVersion < 0 || sinceVersion > curVer) None
-    else {
-        let collected = cell Nil;
-        let oldest = cell curVer;
-        let reached = cell false;
-        for d in @(buf.editLog) {
-            if (d.version > sinceVersion) {
-                collected <- Cons(d, @collected);
-                if (d.version - 1 < @oldest) { oldest <- d.version - 1 }
-            } else if (d.version == sinceVersion) {
-                reached <- true
-            }
-        };
-        if (@reached || @oldest == sinceVersion) Some(@collected) else None
-    }
+  let curVer = @(buf.version);
+  if (sinceVersion == curVer) Some(Nil)
+  else if (sinceVersion < 0 || sinceVersion > curVer) None
+  else {
+    let collected = cell Nil;
+    let oldest = cell curVer;
+    let reached = cell false;
+    for d in @(buf.editLog) {
+      if (d.version > sinceVersion) {
+        collected <- Cons(d, @collected);
+        if (d.version - 1 < @oldest) { oldest <- d.version - 1 }
+      } else if (d.version == sinceVersion) {
+        reached <- true
+      }
+    };
+    if (@reached || @oldest == sinceVersion) Some(@collected) else None
+  }
 }
 
 // ============================================================================
@@ -776,182 +776,182 @@ pub def bufEditDeltasSince(buf: TextBuffer, sinceVersion: Int): Option (List Edi
 /// Sort, deduplicate, and merge overlapping selections in O(K) when already sorted, or O(K log K)
 /// via iterative bottom-up merge sort + verified `selectionsShouldMerge` / `mergeSelectionSpan`.
 pub def sortAndMergeSelectionsVec(raw: Vec Selection, docLen: Int): Vec Selection = {
-    let n = vecLen(raw);
-    if (n == 0) {
-        let out: Vec Selection = vecNew();
-        vecPush(out, Selection { anchor: 0, cursor: 0 });
-        out
-    } else if (n == 1) {
-        let out: Vec Selection = vecNew();
-        match vecGet(raw, 0) {
-            Some(s) -> vecPush(out, Selection {
-                anchor: clampOffset(s.anchor, docLen),
-                cursor: clampOffset(s.cursor, docLen),
-            }),
-            None -> vecPush(out, Selection { anchor: 0, cursor: 0 }),
-        };
-        out
+  let n = vecLen(raw);
+  if (n == 0) {
+    let out: Vec Selection = vecNew();
+    vecPush(out, Selection { anchor: 0, cursor: 0 });
+    out
+  } else if (n == 1) {
+    let out: Vec Selection = vecNew();
+    match vecGet(raw, 0) {
+      Some(s) -> vecPush(out, Selection {
+        anchor: clampOffset(s.anchor, docLen),
+        cursor: clampOffset(s.cursor, docLen),
+      }),
+      None -> vecPush(out, Selection { anchor: 0, cursor: 0 }),
+    };
+    out
+  } else {
+    // 1. Clamp into MutArray & check O(K) already-sorted-and-disjoint fast path!
+    let dummy = Selection { anchor: 0, cursor: 0 };
+    let arr = arrayNew(n, dummy);
+    let sortedAndDisjoint = for (i = 0, ok = true, prevLo = -1, prevHi = -1) {
+      if (i < n) {
+        let s = match vecGet(raw, i) { Some(v) -> v, None -> dummy };
+        let a = clampOffset(s.anchor, docLen);
+        let c = clampOffset(s.cursor, docLen);
+        let cs = Selection { anchor: a, cursor: c };
+        arraySet(arr, i, cs);
+        let (lo, hi) = if (a <= c) (a, c) else (c, a);
+        let nok = if (i > 0 && ok) {
+          selectionPrecedes(prevLo, prevHi, lo, hi)
+            && !selectionsShouldMerge(prevLo, prevHi, lo, hi)
+        } else ok;
+        continue(i + 1, nok, lo, hi)
+      } else ok
+    };
+
+    if (sortedAndDisjoint) {
+      let out: Vec Selection = vecNew();
+      for (k = 0) {
+        if (k < n) { vecPush(out, arrayGet(arr, k)); continue(k + 1) } else ()
+      };
+      out
     } else {
-        // 1. Clamp into MutArray & check O(K) already-sorted-and-disjoint fast path!
-        let dummy = Selection { anchor: 0, cursor: 0 };
-        let arr = arrayNew(n, dummy);
-        let sortedAndDisjoint = for (i = 0, ok = true, prevLo = -1, prevHi = -1) {
-            if (i < n) {
-                let s = match vecGet(raw, i) { Some(v) -> v, None -> dummy };
-                let a = clampOffset(s.anchor, docLen);
-                let c = clampOffset(s.cursor, docLen);
-                let cs = Selection { anchor: a, cursor: c };
-                arraySet(arr, i, cs);
-                let (lo, hi) = if (a <= c) (a, c) else (c, a);
-                let nok = if (i > 0 && ok) {
-                    selectionPrecedes(prevLo, prevHi, lo, hi)
-                        && !selectionsShouldMerge(prevLo, prevHi, lo, hi)
-                } else ok;
-                continue(i + 1, nok, lo, hi)
-            } else ok
-        };
+      // 2. Iterative bottom-up O(K log K) merge sort by verified `selectionPrecedes`
+      let tmp = arrayNew(n, dummy);
+      let sorted = for (width = 1, sArr = arr, dArr = tmp) {
+        if (width < n) {
+          for (left = 0) {
+            if (left < n) {
+              let mid0 = left + width;
+              let mid = if (mid0 < n) mid0 else n;
+              let right0 = left + width * 2;
+              let right = if (right0 < n) right0 else n;
+              let (liEnd, riEnd, outEnd) = for (li = left, ri = mid, outIdx = left) {
+                if (li < mid && ri < right) {
+                  let sl = arrayGet(sArr, li);
+                  let sr = arrayGet(sArr, ri);
+                  let (llo, lhi) = if (sl.anchor <= sl.cursor) (sl.anchor, sl.cursor) else (sl.cursor, sl.anchor);
+                  let (rlo, rhi) = if (sr.anchor <= sr.cursor) (sr.anchor, sr.cursor) else (sr.cursor, sr.anchor);
+                  if (selectionPrecedes(llo, lhi, rlo, rhi)) {
+                    arraySet(dArr, outIdx, sl);
+                    continue(li + 1, ri, outIdx + 1)
+                  } else {
+                    arraySet(dArr, outIdx, sr);
+                    continue(li, ri + 1, outIdx + 1)
+                  }
+                } else (li, ri, outIdx)
+              };
+              let outAfterL = for (li = liEnd, outIdx = outEnd) {
+                if (li < mid) {
+                  arraySet(dArr, outIdx, arrayGet(sArr, li));
+                  continue(li + 1, outIdx + 1)
+                } else outIdx
+              };
+              for (ri = riEnd, outIdx = outAfterL) {
+                if (ri < right) {
+                  arraySet(dArr, outIdx, arrayGet(sArr, ri));
+                  continue(ri + 1, outIdx + 1)
+                } else ()
+              };
+              continue(left + width * 2)
+            } else ()
+          };
+          continue(width * 2, dArr, sArr)
+        } else sArr
+      };
 
-        if (sortedAndDisjoint) {
-            let out: Vec Selection = vecNew();
-            for (k = 0) {
-                if (k < n) { vecPush(out, arrayGet(arr, k)); continue(k + 1) } else ()
-            };
-            out
-        } else {
-            // 2. Iterative bottom-up O(K log K) merge sort by verified `selectionPrecedes`
-            let tmp = arrayNew(n, dummy);
-            let sorted = for (width = 1, sArr = arr, dArr = tmp) {
-                if (width < n) {
-                    for (left = 0) {
-                        if (left < n) {
-                            let mid0 = left + width;
-                            let mid = if (mid0 < n) mid0 else n;
-                            let right0 = left + width * 2;
-                            let right = if (right0 < n) right0 else n;
-                            let (liEnd, riEnd, outEnd) = for (li = left, ri = mid, outIdx = left) {
-                                if (li < mid && ri < right) {
-                                    let sl = arrayGet(sArr, li);
-                                    let sr = arrayGet(sArr, ri);
-                                    let (llo, lhi) = if (sl.anchor <= sl.cursor) (sl.anchor, sl.cursor) else (sl.cursor, sl.anchor);
-                                    let (rlo, rhi) = if (sr.anchor <= sr.cursor) (sr.anchor, sr.cursor) else (sr.cursor, sr.anchor);
-                                    if (selectionPrecedes(llo, lhi, rlo, rhi)) {
-                                        arraySet(dArr, outIdx, sl);
-                                        continue(li + 1, ri, outIdx + 1)
-                                    } else {
-                                        arraySet(dArr, outIdx, sr);
-                                        continue(li, ri + 1, outIdx + 1)
-                                    }
-                                } else (li, ri, outIdx)
-                            };
-                            let outAfterL = for (li = liEnd, outIdx = outEnd) {
-                                if (li < mid) {
-                                    arraySet(dArr, outIdx, arrayGet(sArr, li));
-                                    continue(li + 1, outIdx + 1)
-                                } else outIdx
-                            };
-                            for (ri = riEnd, outIdx = outAfterL) {
-                                if (ri < right) {
-                                    arraySet(dArr, outIdx, arrayGet(sArr, ri));
-                                    continue(ri + 1, outIdx + 1)
-                                } else ()
-                            };
-                            continue(left + width * 2)
-                        } else ()
-                    };
-                    continue(width * 2, dArr, sArr)
-                } else sArr
-            };
-
-            // 3. Single O(K) merge/dedup pass using verified `selectionsShouldMerge` & `mergeSelectionSpan`
-            let merged: Vec Selection = vecNew();
-            let lastSel = for (mi = 1, curSel = arrayGet(sorted, 0)) {
-                if (mi < n) {
-                    let nxt = arrayGet(sorted, mi);
-                    let (lo1, hi1) = normalizeRange(curSel.anchor, curSel.cursor, docLen);
-                    let (lo2, hi2) = normalizeRange(nxt.anchor, nxt.cursor, docLen);
-                    if (selectionsShouldMerge(lo1, hi1, lo2, hi2)) {
-                        let (mlo, mhi) = mergeSelectionSpan(lo1, hi1, lo2, hi2);
-                        let revDir = curSel.cursor < curSel.anchor && nxt.cursor < nxt.anchor;
-                        let nextCur = if (revDir) Selection { anchor: mhi, cursor: mlo }
-                                      else Selection { anchor: mlo, cursor: mhi };
-                        continue(mi + 1, nextCur)
-                    } else {
-                        vecPush(merged, curSel);
-                        continue(mi + 1, nxt)
-                    }
-                } else curSel
-            };
-            vecPush(merged, lastSel);
-            merged
-        }
+      // 3. Single O(K) merge/dedup pass using verified `selectionsShouldMerge` & `mergeSelectionSpan`
+      let merged: Vec Selection = vecNew();
+      let lastSel = for (mi = 1, curSel = arrayGet(sorted, 0)) {
+        if (mi < n) {
+          let nxt = arrayGet(sorted, mi);
+          let (lo1, hi1) = normalizeRange(curSel.anchor, curSel.cursor, docLen);
+          let (lo2, hi2) = normalizeRange(nxt.anchor, nxt.cursor, docLen);
+          if (selectionsShouldMerge(lo1, hi1, lo2, hi2)) {
+            let (mlo, mhi) = mergeSelectionSpan(lo1, hi1, lo2, hi2);
+            let revDir = curSel.cursor < curSel.anchor && nxt.cursor < nxt.anchor;
+            let nextCur = if (revDir) Selection { anchor: mhi, cursor: mlo }
+              else Selection { anchor: mlo, cursor: mhi };
+            continue(mi + 1, nextCur)
+          } else {
+            vecPush(merged, curSel);
+            continue(mi + 1, nxt)
+          }
+        } else curSel
+      };
+      vecPush(merged, lastSel);
+      merged
     }
+  }
 }
 
 /// List-based compatibility wrapper delegating to O(K log K) `sortAndMergeSelectionsVec`.
 pub def sortAndMergeSelections(raw: List Selection, docLen: Int): List Selection = {
-    let v: Vec Selection = vecNew();
-    for s in raw { vecPush(v, s) };
-    let norm = sortAndMergeSelectionsVec(v, docLen);
-    let n = vecLen(norm);
-    let rev = for (i = 0, acc: List Selection = Nil) {
-        if (i < n) {
-            let nextAcc = match vecGet(norm, i) { Some(s) -> Cons(s, acc), None -> acc };
-            continue(i + 1, nextAcc)
-        } else acc
-    };
-    listRev(rev)
+  let v: Vec Selection = vecNew();
+  for s in raw { vecPush(v, s) };
+  let norm = sortAndMergeSelectionsVec(v, docLen);
+  let n = vecLen(norm);
+  let rev = for (i = 0, acc: List Selection = Nil) {
+    if (i < n) {
+      let nextAcc = match vecGet(norm, i) { Some(s) -> Cons(s, acc), None -> acc };
+      continue(i + 1, nextAcc)
+    } else acc
+  };
+  listRev(rev)
 }
 
 def syncPrimaryFromVec(buf: TextBuffer, sels: Vec Selection, primaryIdxHint: Int): Void = {
-    let norm = sortAndMergeSelectionsVec(sels, bufLen(buf));
-    buf.selections <- norm;
-    let cnt = vecLen(norm);
-    let targetIdx = if (primaryIdxHint < 0) 0 else if (primaryIdxHint >= cnt) cnt - 1 else primaryIdxHint;
-    match vecGet(norm, targetIdx) {
-        Some(s) -> {
-            buf.anchor <- s.anchor;
-            buf.cursor <- s.cursor
-        },
-        None -> {
-            buf.anchor <- 0;
-            buf.cursor <- 0
-        },
-    };
-    buf.lastAddedIdx <- targetIdx
+  let norm = sortAndMergeSelectionsVec(sels, bufLen(buf));
+  buf.selections <- norm;
+  let cnt = vecLen(norm);
+  let targetIdx = if (primaryIdxHint < 0) 0 else if (primaryIdxHint >= cnt) cnt - 1 else primaryIdxHint;
+  match vecGet(norm, targetIdx) {
+    Some(s) -> {
+      buf.anchor <- s.anchor;
+      buf.cursor <- s.cursor
+    },
+    None -> {
+      buf.anchor <- 0;
+      buf.cursor <- 0
+    },
+  };
+  buf.lastAddedIdx <- targetIdx
 }
 
 /// Replace all selections with `sels: Vec Selection` (O(K) when already sorted, O(K log K) otherwise).
 pub def bufSetSelectionsVec(buf: TextBuffer, sels: Vec Selection): Void = {
-    syncPrimaryFromVec(buf, sels, 0);
-    buf.preferredCol <- -1
+  syncPrimaryFromVec(buf, sels, 0);
+  buf.preferredCol <- -1
 }
 
 /// Replace all selections with `sels: List Selection`.
 pub def bufSetSelections(buf: TextBuffer, sels: List Selection): Void = {
-    let v: Vec Selection = vecNew();
-    for s in sels { vecPush(v, s) };
-    syncPrimaryFromVec(buf, v, 0);
-    buf.preferredCol <- -1
+  let v: Vec Selection = vecNew();
+  for s in sels { vecPush(v, s) };
+  syncPrimaryFromVec(buf, v, 0);
+  buf.preferredCol <- -1
 }
 
 /// Set single cursor/selection directly (collapsing multi-cursors).
 pub def bufSetSelection(buf: TextBuffer, rawAnchor: Int, rawCursor: Int): Void = {
-    let total = bufLen(buf);
-    let a = clampOffset(rawAnchor, total);
-    let c = clampOffset(rawCursor, total);
-    buf.anchor <- a;
-    buf.cursor <- c;
-    let v: Vec Selection = vecNew();
-    vecPush(v, Selection { anchor: a, cursor: c });
-    buf.selections <- v;
-    buf.lastAddedIdx <- 0;
-    buf.preferredCol <- -1
+  let total = bufLen(buf);
+  let a = clampOffset(rawAnchor, total);
+  let c = clampOffset(rawCursor, total);
+  buf.anchor <- a;
+  buf.cursor <- c;
+  let v: Vec Selection = vecNew();
+  vecPush(v, Selection { anchor: a, cursor: c });
+  buf.selections <- v;
+  buf.lastAddedIdx <- 0;
+  buf.preferredCol <- -1
 }
 
 /// Collapse multi-cursors back to the primary caret (`Esc`).
 pub def bufCollapseToPrimary(buf: TextBuffer): Void = {
-    let cur = @(buf.cursor);
-    bufSetSelection(buf, cur, cur)
+  let cur = @(buf.cursor);
+  bufSetSelection(buf, cur, cur)
 }
 
 // ============================================================================
@@ -960,33 +960,33 @@ pub def bufCollapseToPrimary(buf: TextBuffer): Void = {
 
 /// Read a single unsigned byte (`0..255`) at `rawOff` in O(log N) with zero allocation.
 pub def bufByteAt(buf: TextBuffer, rawOff: Int): Int = {
-    let total = bufLen(buf);
-    if (rawOff < 0 || rawOff >= total) 0
-    else match sumTreeFindPieceAtByte(@(buf.root), rawOff) {
-        Some((p, pDocByte, _, _)) -> backingByteAt(buf, p.src, p.start + (rawOff - pDocByte)),
-        None -> 0,
-    }
+  let total = bufLen(buf);
+  if (rawOff < 0 || rawOff >= total) 0
+  else match sumTreeFindPieceAtByte(@(buf.root), rawOff) {
+    Some((p, pDocByte, _, _)) -> backingByteAt(buf, p.src, p.start + (rawOff - pDocByte)),
+    None -> 0,
+  }
 }
 
 /// Read byte range `[rawLo, rawHi)` directly from the SumTree in O(log N + sliceLen).
 pub def bufSlice(buf: TextBuffer, rawLo: Int, rawHi: Int): String = {
-    let total = bufLen(buf);
-    let (lo, hi) = normalizeRange(rawLo, rawHi, total);
-    if (lo >= hi) ""
-    else {
-        // Fast path: slice falls inside a single piece -> zero intermediate `Bytes` buffer
-        match sumTreeFindPieceAtByte(@(buf.root), lo) {
-            Some((p, pDocByte, _, _)) if (hi <= pDocByte + p.length) ->
-                backingSliceToString(buf, p.src, p.start + (lo - pDocByte), hi - lo),
-            _ -> {
-                let out = bytesNew();
-                sumTreeForEachInRange(@(buf.root), lo, hi, (p, _, relLo, relHi) -> {
-                    backingPushSlice(buf, out, p.src, p.start + relLo, relHi - relLo)
-                });
-                bytesToString(out)
-            },
-        }
+  let total = bufLen(buf);
+  let (lo, hi) = normalizeRange(rawLo, rawHi, total);
+  if (lo >= hi) ""
+  else {
+    // Fast path: slice falls inside a single piece -> zero intermediate `Bytes` buffer
+    match sumTreeFindPieceAtByte(@(buf.root), lo) {
+      Some((p, pDocByte, _, _)) if (hi <= pDocByte + p.length) ->
+        backingSliceToString(buf, p.src, p.start + (lo - pDocByte), hi - lo),
+      _ -> {
+        let out = bytesNew();
+        sumTreeForEachInRange(@(buf.root), lo, hi, (p, _, relLo, relHi) -> {
+          backingPushSlice(buf, out, p.src, p.start + relLo, relHi - relLo)
+        });
+        bytesToString(out)
+      },
     }
+  }
 }
 
 /// Materialize full document text (only for small-file structured views / tests; never for saving or huge files!).
@@ -994,154 +994,154 @@ pub def bufText(buf: TextBuffer): String = bufSlice(buf, 0, bufLen(buf))
 
 /// Compute exact start byte of 0-based `lineIdx` in strictly O(log N) with ZERO line index array.
 pub def bufLineStartByte(buf: TextBuffer, lineIdx: Int): Int = {
-    let lc = bufLineCount(buf);
-    let idx = clampLineIndex(lineIdx, lc);
-    if (idx == 0) 0
-    else {
-        let targetNl = idx - 1;
-        match sumTreeFindPieceAtNewline(@(buf.root), targetNl) {
-            Some((p, pDocByte, pDocNl)) -> {
-                let relNl = backingFindNthNl(buf, p.src, p.start, p.length, targetNl - pDocNl);
-                if (relNl >= 0) pDocByte + relNl + 1 else pDocByte + p.length
-            },
-            None -> bufLen(buf),
-        }
+  let lc = bufLineCount(buf);
+  let idx = clampLineIndex(lineIdx, lc);
+  if (idx == 0) 0
+  else {
+    let targetNl = idx - 1;
+    match sumTreeFindPieceAtNewline(@(buf.root), targetNl) {
+      Some((p, pDocByte, pDocNl)) -> {
+        let relNl = backingFindNthNl(buf, p.src, p.start, p.length, targetNl - pDocNl);
+        if (relNl >= 0) pDocByte + relNl + 1 else pDocByte + p.length
+      },
+      None -> bufLen(buf),
     }
+  }
 }
 
 /// Return byte range `(startByte, endByte)` of 0-based `lineIdx`, excluding trailing `\r`/`\n` (O(log N), zero alloc).
 pub def bufLineRange(buf: TextBuffer, lineIdx: Int): (Int, Int) = {
-    let lc = bufLineCount(buf);
-    let idx = clampLineIndex(lineIdx, lc);
-    let start = bufLineStartByte(buf, idx);
-    let rawEnd = if (idx + 1 < lc) {
-        let nextS = bufLineStartByte(buf, idx + 1);
-        if (nextS > start) nextS - 1 else start
-    } else bufLen(buf);
-    let end = if (rawEnd > start && bufByteAt(buf, rawEnd - 1) == 13) rawEnd - 1 else rawEnd;
-    (start, end)
+  let lc = bufLineCount(buf);
+  let idx = clampLineIndex(lineIdx, lc);
+  let start = bufLineStartByte(buf, idx);
+  let rawEnd = if (idx + 1 < lc) {
+    let nextS = bufLineStartByte(buf, idx + 1);
+    if (nextS > start) nextS - 1 else start
+  } else bufLen(buf);
+  let end = if (rawEnd > start && bufByteAt(buf, rawEnd - 1) == 13) rawEnd - 1 else rawEnd;
+  (start, end)
 }
 
 /// Return full line span `(startByte, endWithNewlineByte)` in O(log N).
 pub def bufLineFullRange(buf: TextBuffer, lineIdx: Int): (Int, Int) = {
-    let lc = bufLineCount(buf);
-    let idx = clampLineIndex(lineIdx, lc);
-    let start = bufLineStartByte(buf, idx);
-    let end = if (idx + 1 < lc) bufLineStartByte(buf, idx + 1) else bufLen(buf);
-    (start, end)
+  let lc = bufLineCount(buf);
+  let idx = clampLineIndex(lineIdx, lc);
+  let start = bufLineStartByte(buf, idx);
+  let end = if (idx + 1 < lc) bufLineStartByte(buf, idx + 1) else bufLen(buf);
+  (start, end)
 }
 
 /// Read the text content of 0-based `lineIdx` (for normal-length lines; use `bufSliceViewportWindow` for mega-lines).
 pub def bufGetLine(buf: TextBuffer, lineIdx: Int): String = {
-    let (s, e) = bufLineRange(buf, lineIdx);
-    bufSlice(buf, s, e)
+  let (s, e) = bufLineRange(buf, lineIdx);
+  bufSlice(buf, s, e)
 }
 
 /// Convert any byte offset into its 0-based line index in strictly O(log N).
 pub def bufByteToLine(buf: TextBuffer, rawOff: Int): Int = {
-    let total = bufLen(buf);
-    let off = clampOffset(rawOff, total);
-    if (off == 0) 0
-    else if (off >= total) (nodeSummary(@(buf.root))).newlines
-    else match sumTreeFindPieceAtByte(@(buf.root), off) {
-        Some((p, pDocByte, pDocNl, _)) -> {
-            let rel = off - pDocByte;
-            if (rel <= 0 || p.newlines == 0) pDocNl
-            else pDocNl + backingCountNlOnly(buf, p.src, p.start, rel)
-        },
-        None -> (nodeSummary(@(buf.root))).newlines,
-    }
+  let total = bufLen(buf);
+  let off = clampOffset(rawOff, total);
+  if (off == 0) 0
+  else if (off >= total) (nodeSummary(@(buf.root))).newlines
+  else match sumTreeFindPieceAtByte(@(buf.root), off) {
+    Some((p, pDocByte, pDocNl, _)) -> {
+      let rel = off - pDocByte;
+      if (rel <= 0 || p.newlines == 0) pDocNl
+      else pDocNl + backingCountNlOnly(buf, p.src, p.start, rel)
+    },
+    None -> (nodeSummary(@(buf.root))).newlines,
+  }
 }
 
 /// Convert any byte offset into its cumulative UTF-16 code-unit offset in strictly O(log N).
 pub def bufByteToUtf16(buf: TextBuffer, rawOff: Int): Int = {
-    let total = bufLen(buf);
-    let off = clampOffset(rawOff, total);
-    if (off == 0) 0
-    else if (off >= total) bufUtf16Len(buf)
-    else match sumTreeFindPieceAtByte(@(buf.root), off) {
-        Some((p, pDocByte, _, pDocU16)) -> {
-            let rel = off - pDocByte;
-            if (rel <= 0) pDocU16
-            else if (p.utf16Len == p.length) pDocU16 + rel
-            else {
-                let (_, u16) = backingCountNlU16(buf, p.src, p.start, rel);
-                pDocU16 + u16
-            }
-        },
-        None -> bufUtf16Len(buf),
-    }
+  let total = bufLen(buf);
+  let off = clampOffset(rawOff, total);
+  if (off == 0) 0
+  else if (off >= total) bufUtf16Len(buf)
+  else match sumTreeFindPieceAtByte(@(buf.root), off) {
+    Some((p, pDocByte, _, pDocU16)) -> {
+      let rel = off - pDocByte;
+      if (rel <= 0) pDocU16
+      else if (p.utf16Len == p.length) pDocU16 + rel
+      else {
+        let (_, u16) = backingCountNlU16(buf, p.src, p.start, rel);
+        pDocU16 + u16
+      }
+    },
+    None -> bufUtf16Len(buf),
+  }
 }
 
 /// Convert a cumulative UTF-16 code-unit offset into a valid UTF-8 byte offset in strictly O(log N).
 pub def bufUtf16ToByte(buf: TextBuffer, rawTargetU16: Int): Int = {
-    let totU16 = bufUtf16Len(buf);
-    if (rawTargetU16 <= 0) 0
-    else if (rawTargetU16 >= totU16) bufLen(buf)
-    else match sumTreeFindPieceAtUtf16(@(buf.root), rawTargetU16) {
-        Some((p, pDocByte, pDocU16)) -> {
-            let rem = rawTargetU16 - pDocU16;
-            if (rem <= 0) pDocByte
-            else if (p.utf16Len == p.length) pDocByte + rem
-            else pDocByte + backingUtf16ToByte(buf, p.src, p.start, p.length, rem)
-        },
-        None -> bufLen(buf),
-    }
+  let totU16 = bufUtf16Len(buf);
+  if (rawTargetU16 <= 0) 0
+  else if (rawTargetU16 >= totU16) bufLen(buf)
+  else match sumTreeFindPieceAtUtf16(@(buf.root), rawTargetU16) {
+    Some((p, pDocByte, pDocU16)) -> {
+      let rem = rawTargetU16 - pDocU16;
+      if (rem <= 0) pDocByte
+      else if (p.utf16Len == p.length) pDocByte + rem
+      else pDocByte + backingUtf16ToByte(buf, p.src, p.start, p.length, rem)
+    },
+    None -> bufLen(buf),
+  }
 }
 
 /// **Zero Line Materialization** viewport slice API:
 /// Given `lineIdx`, horizontal start column `colStart`, and visible column window `colLen`,
 /// returns `(winStartByte, winEndByte, windowText)` in O(log N + colLen) WITHOUT materializing the line!
 pub def sliceViewportWindow(buf: TextBuffer, lineIdx: Int, colStart: Int, colLen: Int): (Int, Int, String) = {
-    let (ls, le) = bufLineRange(buf, lineIdx);
-    let cStart = if (colStart < 0) 0 else colStart;
-    let cLen = if (colLen < 0) 0 else colLen;
-    if (ls >= le || cLen == 0) (ls, ls, "")
-    else {
-        let lsU16 = bufByteToUtf16(buf, ls);
-        let rawWinStart = bufUtf16ToByte(buf, lsU16 + cStart);
-        let winStart = if (rawWinStart < ls) ls else if (rawWinStart > le) le else rawWinStart;
-        let rawWinEnd = bufUtf16ToByte(buf, lsU16 + cStart + cLen);
-        let winEnd = if (rawWinEnd < winStart) winStart else if (rawWinEnd > le) le else rawWinEnd;
-        let text = if (winEnd > winStart) bufSlice(buf, winStart, winEnd) else "";
-        (winStart, winEnd, text)
-    }
+  let (ls, le) = bufLineRange(buf, lineIdx);
+  let cStart = if (colStart < 0) 0 else colStart;
+  let cLen = if (colLen < 0) 0 else colLen;
+  if (ls >= le || cLen == 0) (ls, ls, "")
+  else {
+    let lsU16 = bufByteToUtf16(buf, ls);
+    let rawWinStart = bufUtf16ToByte(buf, lsU16 + cStart);
+    let winStart = if (rawWinStart < ls) ls else if (rawWinStart > le) le else rawWinStart;
+    let rawWinEnd = bufUtf16ToByte(buf, lsU16 + cStart + cLen);
+    let winEnd = if (rawWinEnd < winStart) winStart else if (rawWinEnd > le) le else rawWinEnd;
+    let text = if (winEnd > winStart) bufSlice(buf, winStart, winEnd) else "";
+    (winStart, winEnd, text)
+  }
 }
 
 /// Convert a document byte offset to `(lineIdx, charCol)` (both 0-based) in O(log N).
 /// Never materializes mega-lines (>4096 bytes).
 pub def bufOffsetToLineCol(buf: TextBuffer, rawOff: Int): (Int, Int) = {
-    let total = bufLen(buf);
-    let off = clampOffset(rawOff, total);
-    let lineIdx = bufByteToLine(buf, off);
-    let (ls, le) = bufLineRange(buf, lineIdx);
-    let lineLen = le - ls;
-    if (lineLen <= 4096) {
-        let lineText = bufSlice(buf, ls, le);
-        let relByte = clampOffset(off - ls, strLen(lineText));
-        let aligned = utf8AlignFloor(lineText, relByte);
-        (lineIdx, utf8ByteToCol(lineText, aligned))
-    } else {
-        let col = bufByteToUtf16(buf, off) - bufByteToUtf16(buf, ls);
-        (lineIdx, if (col < 0) 0 else col)
-    }
+  let total = bufLen(buf);
+  let off = clampOffset(rawOff, total);
+  let lineIdx = bufByteToLine(buf, off);
+  let (ls, le) = bufLineRange(buf, lineIdx);
+  let lineLen = le - ls;
+  if (lineLen <= 4096) {
+    let lineText = bufSlice(buf, ls, le);
+    let relByte = clampOffset(off - ls, strLen(lineText));
+    let aligned = utf8AlignFloor(lineText, relByte);
+    (lineIdx, utf8ByteToCol(lineText, aligned))
+  } else {
+    let col = bufByteToUtf16(buf, off) - bufByteToUtf16(buf, ls);
+    (lineIdx, if (col < 0) 0 else col)
+  }
 }
 
 /// Convert 0-based `(lineIdx, charCol)` into a valid document UTF-8 byte offset in O(log N).
 /// Never materializes mega-lines (>4096 bytes).
 pub def bufLineColToOffset(buf: TextBuffer, lineIdx: Int, col: Int): Int = {
-    let lc = bufLineCount(buf);
-    let clampedLine = clampLineIndex(lineIdx, lc);
-    let (ls, le) = bufLineRange(buf, clampedLine);
-    let c = if (col < 0) 0 else col;
-    if (le - ls <= 4096) {
-        let lineText = bufSlice(buf, ls, le);
-        ls + utf8ColToByte(lineText, c)
-    } else {
-        let lsU16 = bufByteToUtf16(buf, ls);
-        let raw = bufUtf16ToByte(buf, lsU16 + c);
-        if (raw < ls) ls else if (raw > le) le else raw
-    }
+  let lc = bufLineCount(buf);
+  let clampedLine = clampLineIndex(lineIdx, lc);
+  let (ls, le) = bufLineRange(buf, clampedLine);
+  let c = if (col < 0) 0 else col;
+  if (le - ls <= 4096) {
+    let lineText = bufSlice(buf, ls, le);
+    ls + utf8ColToByte(lineText, c)
+  } else {
+    let lsU16 = bufByteToUtf16(buf, ls);
+    let raw = bufUtf16ToByte(buf, lsU16 + c);
+    if (raw < ls) ls else if (raw > le) le else raw
+  }
 }
 
 // ============================================================================
@@ -1149,95 +1149,95 @@ pub def bufLineColToOffset(buf: TextBuffer, lineIdx: Int, col: Int): Int = {
 // ============================================================================
 
 def appendInsertToAddBuf(buf: TextBuffer, inserted: String): Option Piece = {
-    let insLen = strLen(inserted);
-    if (insLen <= 0) None
-    else {
-        let addStart = bytesLen(buf.addBuf);
-        bytesPushStr(buf.addBuf, inserted);
-        let (nl, u16) = simdStrCountNlU16(inserted, 0, insLen);
-        Some(Piece {
-            src: SrcAdd,
-            start: addStart,
-            length: insLen,
-            newlines: nl,
-            utf16Len: u16,
-        })
-    }
+  let insLen = strLen(inserted);
+  if (insLen <= 0) None
+  else {
+    let addStart = bytesLen(buf.addBuf);
+    bytesPushStr(buf.addBuf, inserted);
+    let (nl, u16) = simdStrCountNlU16(inserted, 0, insLen);
+    Some(Piece {
+      src: SrcAdd,
+      start: addStart,
+      length: insLen,
+      newlines: nl,
+      utf16Len: u16,
+    })
+  }
 }
 
 /// Replace `[rawLo, rawHi)` in `root` with `insPieceOpt` in O(log N), returning the new persistent root.
 def applySingleTreeEdit(buf: TextBuffer, root: SumNode, lo: Int, hi: Int, insPieceOpt: Option Piece): SumNode = {
-    if (lo == hi) {
-        match insPieceOpt {
-            None -> root,
-            Some(ip) -> {
-                // O(log N) continuous typing coalescing fast path
-                match sumTreeTryCoalesceInsert(root, lo, ip) {
-                    Some(coalescedRoot) -> coalescedRoot,
-                    None -> {
-                        let (l, r) = sumTreeSplitAtByte(root, lo, (p, rel) -> splitPieceAt(buf, p, rel));
-                        sumTreeConcat(sumTreeConcat(l, sumTreeSinglePiece(ip)), r)
-                    },
-                }
-            },
+  if (lo == hi) {
+    match insPieceOpt {
+      None -> root,
+      Some(ip) -> {
+        // O(log N) continuous typing coalescing fast path
+        match sumTreeTryCoalesceInsert(root, lo, ip) {
+          Some(coalescedRoot) -> coalescedRoot,
+          None -> {
+            let (l, r) = sumTreeSplitAtByte(root, lo, (p, rel) -> splitPieceAt(buf, p, rel));
+            sumTreeConcat(sumTreeConcat(l, sumTreeSinglePiece(ip)), r)
+          },
         }
-    } else {
-        let (left, midRight) = sumTreeSplitAtByte(root, lo, (p, rel) -> splitPieceAt(buf, p, rel));
-        let (_, right) = sumTreeSplitAtByte(midRight, hi - lo, (p, rel) -> splitPieceAt(buf, p, rel));
-        match insPieceOpt {
-            None -> sumTreeConcat(left, right),
-            Some(ip) -> sumTreeConcat(sumTreeConcat(left, sumTreeSinglePiece(ip)), right),
-        }
+      },
     }
+  } else {
+    let (left, midRight) = sumTreeSplitAtByte(root, lo, (p, rel) -> splitPieceAt(buf, p, rel));
+    let (_, right) = sumTreeSplitAtByte(midRight, hi - lo, (p, rel) -> splitPieceAt(buf, p, rel));
+    match insPieceOpt {
+      None -> sumTreeConcat(left, right),
+      Some(ip) -> sumTreeConcat(sumTreeConcat(left, sumTreeSinglePiece(ip)), right),
+    }
+  }
 }
 
 /// Apply a single undoable replacement of `[rawLo, rawHi)` with `inserted`, collapsing to one caret.
 pub def bufReplaceRange(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: String): Void = {
-    let total = bufLen(buf);
-    let (lo, hi) = normalizeRange(rawLo, rawHi, total);
-    let insLen = strLen(inserted);
-    if (lo == hi && insLen == 0) ()
-    else {
-        let beforeRoot = @(buf.root);
-        let beforeSels = @(buf.selections);
-        let startLine = bufByteToLine(buf, lo);
-        let oldEndLine = bufByteToLine(buf, hi);
-        let insPieceOpt = appendInsertToAddBuf(buf, inserted);
-        let afterRoot = applySingleTreeEdit(buf, beforeRoot, lo, hi, insPieceOpt);
-        buf.root <- afterRoot;
-        let nextVer = @(buf.version) + 1;
-        buf.version <- nextVer;
+  let total = bufLen(buf);
+  let (lo, hi) = normalizeRange(rawLo, rawHi, total);
+  let insLen = strLen(inserted);
+  if (lo == hi && insLen == 0) ()
+  else {
+    let beforeRoot = @(buf.root);
+    let beforeSels = @(buf.selections);
+    let startLine = bufByteToLine(buf, lo);
+    let oldEndLine = bufByteToLine(buf, hi);
+    let insPieceOpt = appendInsertToAddBuf(buf, inserted);
+    let afterRoot = applySingleTreeEdit(buf, beforeRoot, lo, hi, insPieceOpt);
+    buf.root <- afterRoot;
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
 
-        let afterPos = lo + insLen;
-        let newEndLine = bufByteToLine(buf, afterPos);
-        let afterSels: Vec Selection = vecNew();
-        vecPush(afterSels, Selection { anchor: afterPos, cursor: afterPos });
-        buf.anchor <- afterPos;
-        buf.cursor <- afterPos;
-        buf.selections <- afterSels;
-        buf.lastAddedIdx <- 0;
-        buf.preferredCol <- -1;
+    let afterPos = lo + insLen;
+    let newEndLine = bufByteToLine(buf, afterPos);
+    let afterSels: Vec Selection = vecNew();
+    vecPush(afterSels, Selection { anchor: afterPos, cursor: afterPos });
+    buf.anchor <- afterPos;
+    buf.cursor <- afterPos;
+    buf.selections <- afterSels;
+    buf.lastAddedIdx <- 0;
+    buf.preferredCol <- -1;
 
-        let delta = EditDelta {
-            version: nextVer,
-            startByte: lo,
-            oldEndByte: hi,
-            newEndByte: afterPos,
-            startLine: startLine,
-            oldEndLine: oldEndLine,
-            newEndLine: newEndLine,
-        };
-        recordEditDelta(buf, delta);
-        let entry = UndoEntry {
-            beforeRoot: beforeRoot,
-            afterRoot: afterRoot,
-            beforeSels: beforeSels,
-            afterSels: afterSels,
-            editDelta: delta,
-        };
-        buf.undoStack <- Cons(entry, @(buf.undoStack));
-        buf.redoStack <- Nil
-    }
+    let delta = EditDelta {
+      version: nextVer,
+      startByte: lo,
+      oldEndByte: hi,
+      newEndByte: afterPos,
+      startLine: startLine,
+      oldEndLine: oldEndLine,
+      newEndLine: newEndLine,
+    };
+    recordEditDelta(buf, delta);
+    let entry = UndoEntry {
+      beforeRoot: beforeRoot,
+      afterRoot: afterRoot,
+      beforeSels: beforeSels,
+      afterSels: afterSels,
+      editDelta: delta,
+    };
+    buf.undoStack <- Cons(entry, @(buf.undoStack));
+    buf.redoStack <- Nil
+  }
 }
 
 // ============================================================================
@@ -1245,77 +1245,77 @@ pub def bufReplaceRange(buf: TextBuffer, rawLo: Int, rawHi: Int, inserted: Strin
 // ============================================================================
 
 data PreparedEdit {
-    lo: Int,
-    hi: Int,
-    insPiece: Piece,
+  lo: Int,
+  hi: Int,
+  insPiece: Piece,
 }
 
 def sortPreparedEdits(ops: Vec PreparedEdit): Vec PreparedEdit = {
-    let n = vecLen(ops);
-    if (n <= 1) ops
+  let n = vecLen(ops);
+  if (n <= 1) ops
+  else {
+    let dummy = PreparedEdit { lo: 0, hi: 0, insPiece: Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 } };
+    let arr = arrayNew(n, dummy);
+    let alreadySorted = for (i = 0, ok = true) {
+      if (i < n) {
+        let e = match vecGet(ops, i) { Some(v) -> v, None -> dummy };
+        arraySet(arr, i, e);
+        let nok = if (i > 0 && ok) {
+          let prev = arrayGet(arr, i - 1);
+          selectionPrecedes(prev.lo, prev.hi, e.lo, e.hi)
+        } else ok;
+        continue(i + 1, nok)
+      } else ok
+    };
+    if (alreadySorted) ops
     else {
-        let dummy = PreparedEdit { lo: 0, hi: 0, insPiece: Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 } };
-        let arr = arrayNew(n, dummy);
-        let alreadySorted = for (i = 0, ok = true) {
-            if (i < n) {
-                let e = match vecGet(ops, i) { Some(v) -> v, None -> dummy };
-                arraySet(arr, i, e);
-                let nok = if (i > 0 && ok) {
-                    let prev = arrayGet(arr, i - 1);
-                    selectionPrecedes(prev.lo, prev.hi, e.lo, e.hi)
-                } else ok;
-                continue(i + 1, nok)
-            } else ok
-        };
-        if (alreadySorted) ops
-        else {
-            let tmp = arrayNew(n, dummy);
-            let sorted = for (width = 1, sArr = arr, dArr = tmp) {
-                if (width < n) {
-                    for (left = 0) {
-                        if (left < n) {
-                            let mid0 = left + width;
-                            let mid = if (mid0 < n) mid0 else n;
-                            let right0 = left + width * 2;
-                            let right = if (right0 < n) right0 else n;
-                            let (liEnd, riEnd, outEnd) = for (li = left, ri = mid, outIdx = left) {
-                                if (li < mid && ri < right) {
-                                    let el = arrayGet(sArr, li);
-                                    let er = arrayGet(sArr, ri);
-                                    if (selectionPrecedes(el.lo, el.hi, er.lo, er.hi)) {
-                                        arraySet(dArr, outIdx, el);
-                                        continue(li + 1, ri, outIdx + 1)
-                                    } else {
-                                        arraySet(dArr, outIdx, er);
-                                        continue(li, ri + 1, outIdx + 1)
-                                    }
-                                } else (li, ri, outIdx)
-                            };
-                            let outAfterL = for (li = liEnd, outIdx = outEnd) {
-                                if (li < mid) {
-                                    arraySet(dArr, outIdx, arrayGet(sArr, li));
-                                    continue(li + 1, outIdx + 1)
-                                } else outIdx
-                            };
-                            for (ri = riEnd, outIdx = outAfterL) {
-                                if (ri < right) {
-                                    arraySet(dArr, outIdx, arrayGet(sArr, ri));
-                                    continue(ri + 1, outIdx + 1)
-                                } else ()
-                            };
-                            continue(left + width * 2)
-                        } else ()
-                    };
-                    continue(width * 2, dArr, sArr)
-                } else sArr
-            };
-            let out: Vec PreparedEdit = vecNew();
-            for (k = 0) {
-                if (k < n) { vecPush(out, arrayGet(sorted, k)); continue(k + 1) } else ()
-            };
-            out
-        }
+      let tmp = arrayNew(n, dummy);
+      let sorted = for (width = 1, sArr = arr, dArr = tmp) {
+        if (width < n) {
+          for (left = 0) {
+            if (left < n) {
+              let mid0 = left + width;
+              let mid = if (mid0 < n) mid0 else n;
+              let right0 = left + width * 2;
+              let right = if (right0 < n) right0 else n;
+              let (liEnd, riEnd, outEnd) = for (li = left, ri = mid, outIdx = left) {
+                if (li < mid && ri < right) {
+                  let el = arrayGet(sArr, li);
+                  let er = arrayGet(sArr, ri);
+                  if (selectionPrecedes(el.lo, el.hi, er.lo, er.hi)) {
+                    arraySet(dArr, outIdx, el);
+                    continue(li + 1, ri, outIdx + 1)
+                  } else {
+                    arraySet(dArr, outIdx, er);
+                    continue(li, ri + 1, outIdx + 1)
+                  }
+                } else (li, ri, outIdx)
+              };
+              let outAfterL = for (li = liEnd, outIdx = outEnd) {
+                if (li < mid) {
+                  arraySet(dArr, outIdx, arrayGet(sArr, li));
+                  continue(li + 1, outIdx + 1)
+                } else outIdx
+              };
+              for (ri = riEnd, outIdx = outAfterL) {
+                if (ri < right) {
+                  arraySet(dArr, outIdx, arrayGet(sArr, ri));
+                  continue(ri + 1, outIdx + 1)
+                } else ()
+              };
+              continue(left + width * 2)
+            } else ()
+          };
+          continue(width * 2, dArr, sArr)
+        } else sArr
+      };
+      let out: Vec PreparedEdit = vecNew();
+      for (k = 0) {
+        if (k < n) { vecPush(out, arrayGet(sorted, k)); continue(k + 1) } else ()
+      };
+      out
     }
+  }
 }
 
 /// Core single-pass O(P + K) vectorized SumTree rebuild for `K` sorted disjoint edits.
@@ -1323,466 +1323,466 @@ def sortPreparedEdits(ops: Vec PreparedEdit): Vec PreparedEdit = {
 /// offsets via verified `advanceMultiCursorOffset`, rebuilds a balanced SumTree via bottom-up
 /// `sumTreeFromPiecesVec`, and pushes ONE O(1) structural-sharing `UndoEntry`.
 def applyPreparedEditsVectorized(buf: TextBuffer, rawEdits: Vec PreparedEdit): Void = {
-    let rawN = vecLen(rawEdits);
-    if (rawN == 0) ()
-    else {
-        let sorted = sortPreparedEdits(rawEdits);
-        let kCount = vecLen(sorted);
-        let beforeRoot = @(buf.root);
-        let beforeSels = @(buf.selections);
+  let rawN = vecLen(rawEdits);
+  if (rawN == 0) ()
+  else {
+    let sorted = sortPreparedEdits(rawEdits);
+    let kCount = vecLen(sorted);
+    let beforeRoot = @(buf.root);
+    let beforeSels = @(buf.selections);
 
-        // Compute overall dirty span + verify any real change exists
-        let firstLo = match vecGet(sorted, 0) { Some(e) -> e.lo, None -> 0 };
-        let lastHi = match vecGet(sorted, kCount - 1) { Some(e) -> e.hi, None -> 0 };
-        let startLine = bufByteToLine(buf, firstLo);
-        let oldEndLine = bufByteToLine(buf, lastHi);
+    // Compute overall dirty span + verify any real change exists
+    let firstLo = match vecGet(sorted, 0) { Some(e) -> e.lo, None -> 0 };
+    let lastHi = match vecGet(sorted, kCount - 1) { Some(e) -> e.hi, None -> 0 };
+    let startLine = bufByteToLine(buf, firstLo);
+    let oldEndLine = bufByteToLine(buf, lastHi);
 
-        // Compute all post-edit cursor positions in a single O(K) pass using verified `advanceMultiCursorOffset`
-        let afterSels: Vec Selection = vecNew();
-        let (cumDelta, anyChanged) = for (ki = 0, cd = 0, ch = false) {
-            if (ki < kCount) {
-                match vecGet(sorted, ki) {
-                    Some(ed) -> {
-                        let nch = ch || ed.lo != ed.hi || ed.insPiece.length > 0;
-                        let (newCaret, nextDelta) = advanceMultiCursorOffset(ed.lo, ed.hi, cd, ed.insPiece.length);
-                        vecPush(afterSels, Selection { anchor: newCaret, cursor: newCaret });
-                        continue(ki + 1, nextDelta, nch)
-                    },
-                    None -> continue(ki + 1, cd, ch),
-                }
-            } else (cd, ch)
-        };
-
-        if (!anyChanged) ()
-        else {
-            // Single-pass O(P + K) streaming two-pointer merge over existing SumTree pieces + sorted edits
-            let outPieces: Vec Piece = vecNew();
-            let curEditIdx = cell 0;
-            let skipUntil = cell 0;
-
-            let _ = sumTreeForEachPiece(beforeRoot, (p, pStart) -> {
-                let pEnd = pStart + p.length;
-                let pos0 = if (@skipUntil > pStart) @skipUntil else pStart;
-
-                if (pos0 >= pEnd) {
-                    // Entire piece falls inside an already-active deletion span
-                    true
-                } else {
-                    let (endPos, nextEditIdx, nextSkip) = for (pos = pos0, ei = @curEditIdx, sk = @skipUntil) {
-                        if (ei < kCount) {
-                            match vecGet(sorted, ei) {
-                                None -> (pos, ei, sk),
-                                Some(ed) -> {
-                                    if (ed.lo >= pEnd) {
-                                        // Next edit starts at or after this piece -> stop advancing inside piece
-                                        (pos, ei, sk)
-                                    } else {
-                                        // Emit untouched sub-piece `[pos, ed.lo)` before this edit
-                                        if (ed.lo > pos) {
-                                            vecPush(outPieces, sliceSubPiece(buf, p, pos - pStart, ed.lo - pStart))
-                                        };
-                                        // Emit inserted piece once
-                                        if (ed.insPiece.length > 0) {
-                                            vecPush(outPieces, ed.insPiece)
-                                        };
-                                        // Advance past `[ed.lo, ed.hi)`
-                                        let nsk = if (ed.hi > sk) ed.hi else sk;
-                                        let npos = if (ed.hi > pos) ed.hi else pos;
-                                        if (npos >= pEnd) (npos, ei + 1, nsk)
-                                        else continue(npos, ei + 1, nsk)
-                                    }
-                                },
-                            }
-                        } else (pos, ei, sk)
-                    };
-                    curEditIdx <- nextEditIdx;
-                    skipUntil <- nextSkip;
-                    // Emit remaining untouched tail `[endPos, pEnd)` of this piece
-                    if (endPos < pEnd) {
-                        vecPush(outPieces, sliceSubPiece(buf, p, endPos - pStart, p.length))
-                    };
-                    true
-                }
-            });
-
-            // Flush any trailing EOF insertions (where `ed.lo == totalLen`)
-            for (ei = @curEditIdx) {
-                if (ei < kCount) {
-                    match vecGet(sorted, ei) {
-                        Some(ed) if (ed.insPiece.length > 0) -> vecPush(outPieces, ed.insPiece),
-                        _ -> (),
-                    };
-                    continue(ei + 1)
-                } else ()
-            };
-
-            let afterRoot = sumTreeFromPiecesVec(outPieces);
-            buf.root <- afterRoot;
-            let nextVer = @(buf.version) + 1;
-            buf.version <- nextVer;
-
-            let newEndByte = lastHi + cumDelta;
-            let newEndLine = bufByteToLine(buf, newEndByte);
-            // Fast O(K) distinctness check: `afterSels` is already sorted; only merge if any two carets collided
-            let aCnt = vecLen(afterSels);
-            let prevPos0 = match vecGet(afterSels, 0) { Some(s) -> s.cursor, None -> -1 };
-            let needMerge = for (ai = 1, prevPos = prevPos0) {
-                if (ai < aCnt) {
-                    match vecGet(afterSels, ai) {
-                        Some(s) -> {
-                            if (s.cursor <= prevPos) true
-                            else continue(ai + 1, s.cursor)
-                        },
-                        None -> continue(ai + 1, prevPos),
-                    }
-                } else false
-            };
-            if (needMerge) {
-                syncPrimaryFromVec(buf, afterSels, aCnt - 1)
-            } else {
-                buf.selections <- afterSels;
-                let lastIdx = if (aCnt > 0) aCnt - 1 else 0;
-                match vecGet(afterSels, lastIdx) {
-                    Some(s) -> { buf.anchor <- s.anchor; buf.cursor <- s.cursor },
-                    None -> { buf.anchor <- 0; buf.cursor <- 0 },
-                };
-                buf.lastAddedIdx <- lastIdx
-            };
-            buf.preferredCol <- -1;
-
-            let delta = EditDelta {
-                version: nextVer,
-                startByte: firstLo,
-                oldEndByte: lastHi,
-                newEndByte: newEndByte,
-                startLine: startLine,
-                oldEndLine: oldEndLine,
-                newEndLine: newEndLine,
-            };
-            recordEditDelta(buf, delta);
-            let entry = UndoEntry {
-                beforeRoot: beforeRoot,
-                afterRoot: afterRoot,
-                beforeSels: beforeSels,
-                afterSels: @(buf.selections),
-                editDelta: delta,
-            };
-            buf.undoStack <- Cons(entry, @(buf.undoStack));
-            buf.redoStack <- Nil
+    // Compute all post-edit cursor positions in a single O(K) pass using verified `advanceMultiCursorOffset`
+    let afterSels: Vec Selection = vecNew();
+    let (cumDelta, anyChanged) = for (ki = 0, cd = 0, ch = false) {
+      if (ki < kCount) {
+        match vecGet(sorted, ki) {
+          Some(ed) -> {
+            let nch = ch || ed.lo != ed.hi || ed.insPiece.length > 0;
+            let (newCaret, nextDelta) = advanceMultiCursorOffset(ed.lo, ed.hi, cd, ed.insPiece.length);
+            vecPush(afterSels, Selection { anchor: newCaret, cursor: newCaret });
+            continue(ki + 1, nextDelta, nch)
+          },
+          None -> continue(ki + 1, cd, ch),
         }
+      } else (cd, ch)
+    };
+
+    if (!anyChanged) ()
+    else {
+      // Single-pass O(P + K) streaming two-pointer merge over existing SumTree pieces + sorted edits
+      let outPieces: Vec Piece = vecNew();
+      let curEditIdx = cell 0;
+      let skipUntil = cell 0;
+
+      let _ = sumTreeForEachPiece(beforeRoot, (p, pStart) -> {
+        let pEnd = pStart + p.length;
+        let pos0 = if (@skipUntil > pStart) @skipUntil else pStart;
+
+        if (pos0 >= pEnd) {
+          // Entire piece falls inside an already-active deletion span
+          true
+        } else {
+          let (endPos, nextEditIdx, nextSkip) = for (pos = pos0, ei = @curEditIdx, sk = @skipUntil) {
+            if (ei < kCount) {
+              match vecGet(sorted, ei) {
+                None -> (pos, ei, sk),
+                Some(ed) -> {
+                  if (ed.lo >= pEnd) {
+                    // Next edit starts at or after this piece -> stop advancing inside piece
+                    (pos, ei, sk)
+                  } else {
+                    // Emit untouched sub-piece `[pos, ed.lo)` before this edit
+                    if (ed.lo > pos) {
+                      vecPush(outPieces, sliceSubPiece(buf, p, pos - pStart, ed.lo - pStart))
+                    };
+                    // Emit inserted piece once
+                    if (ed.insPiece.length > 0) {
+                      vecPush(outPieces, ed.insPiece)
+                    };
+                    // Advance past `[ed.lo, ed.hi)`
+                    let nsk = if (ed.hi > sk) ed.hi else sk;
+                    let npos = if (ed.hi > pos) ed.hi else pos;
+                    if (npos >= pEnd) (npos, ei + 1, nsk)
+                    else continue(npos, ei + 1, nsk)
+                  }
+                },
+              }
+            } else (pos, ei, sk)
+          };
+          curEditIdx <- nextEditIdx;
+          skipUntil <- nextSkip;
+          // Emit remaining untouched tail `[endPos, pEnd)` of this piece
+          if (endPos < pEnd) {
+            vecPush(outPieces, sliceSubPiece(buf, p, endPos - pStart, p.length))
+          };
+          true
+        }
+      });
+
+      // Flush any trailing EOF insertions (where `ed.lo == totalLen`)
+      for (ei = @curEditIdx) {
+        if (ei < kCount) {
+          match vecGet(sorted, ei) {
+            Some(ed) if (ed.insPiece.length > 0) -> vecPush(outPieces, ed.insPiece),
+            _ -> (),
+          };
+          continue(ei + 1)
+        } else ()
+      };
+
+      let afterRoot = sumTreeFromPiecesVec(outPieces);
+      buf.root <- afterRoot;
+      let nextVer = @(buf.version) + 1;
+      buf.version <- nextVer;
+
+      let newEndByte = lastHi + cumDelta;
+      let newEndLine = bufByteToLine(buf, newEndByte);
+      // Fast O(K) distinctness check: `afterSels` is already sorted; only merge if any two carets collided
+      let aCnt = vecLen(afterSels);
+      let prevPos0 = match vecGet(afterSels, 0) { Some(s) -> s.cursor, None -> -1 };
+      let needMerge = for (ai = 1, prevPos = prevPos0) {
+        if (ai < aCnt) {
+          match vecGet(afterSels, ai) {
+            Some(s) -> {
+              if (s.cursor <= prevPos) true
+              else continue(ai + 1, s.cursor)
+            },
+            None -> continue(ai + 1, prevPos),
+          }
+        } else false
+      };
+      if (needMerge) {
+        syncPrimaryFromVec(buf, afterSels, aCnt - 1)
+      } else {
+        buf.selections <- afterSels;
+        let lastIdx = if (aCnt > 0) aCnt - 1 else 0;
+        match vecGet(afterSels, lastIdx) {
+          Some(s) -> { buf.anchor <- s.anchor; buf.cursor <- s.cursor },
+          None -> { buf.anchor <- 0; buf.cursor <- 0 },
+        };
+        buf.lastAddedIdx <- lastIdx
+      };
+      buf.preferredCol <- -1;
+
+      let delta = EditDelta {
+        version: nextVer,
+        startByte: firstLo,
+        oldEndByte: lastHi,
+        newEndByte: newEndByte,
+        startLine: startLine,
+        oldEndLine: oldEndLine,
+        newEndLine: newEndLine,
+      };
+      recordEditDelta(buf, delta);
+      let entry = UndoEntry {
+        beforeRoot: beforeRoot,
+        afterRoot: afterRoot,
+        beforeSels: beforeSels,
+        afterSels: @(buf.selections),
+        editDelta: delta,
+      };
+      buf.undoStack <- Cons(entry, @(buf.undoStack));
+      buf.redoStack <- Nil
     }
+  }
 }
 
 /// Apply a `Vec` of disjoint `(lo, hi, inserted)` edits in ONE O(P + K) vectorized pass + 1 UndoEntry.
 pub def bufApplyAtomicEditsVec(buf: TextBuffer, rawOps: Vec (Int, Int, String)): Void = {
-    let n = vecLen(rawOps);
-    let total = bufLen(buf);
-    let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
-    let prepared: Vec PreparedEdit = vecNew();
-    for (i = 0) {
-        if (i < n) {
-            match vecGet(rawOps, i) {
-                Some((rlo, rhi, ins)) -> {
-                    let (lo, hi) = normalizeRange(rlo, rhi, total);
-                    let ip = match appendInsertToAddBuf(buf, ins) {
-                        Some(p) -> p,
-                        None -> emptyPiece,
-                    };
-                    vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: ip })
-                },
-                None -> (),
-            };
-            continue(i + 1)
-        } else ()
-    };
-    applyPreparedEditsVectorized(buf, prepared)
+  let n = vecLen(rawOps);
+  let total = bufLen(buf);
+  let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
+  let prepared: Vec PreparedEdit = vecNew();
+  for (i = 0) {
+    if (i < n) {
+      match vecGet(rawOps, i) {
+        Some((rlo, rhi, ins)) -> {
+          let (lo, hi) = normalizeRange(rlo, rhi, total);
+          let ip = match appendInsertToAddBuf(buf, ins) {
+            Some(p) -> p,
+            None -> emptyPiece,
+          };
+          vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: ip })
+        },
+        None -> (),
+      };
+      continue(i + 1)
+    } else ()
+  };
+  applyPreparedEditsVectorized(buf, prepared)
 }
 
 /// List-based compatibility wrapper delegating to O(P + K) `bufApplyAtomicEditsVec`.
 pub def bufApplyAtomicEdits(buf: TextBuffer, rawOps: List (Int, Int, String)): Void = {
-    let v: Vec (Int, Int, String) = vecNew();
-    for op in rawOps { vecPush(v, op) };
-    bufApplyAtomicEditsVec(buf, v)
+  let v: Vec (Int, Int, String) = vecNew();
+  for op in rawOps { vecPush(v, op) };
+  bufApplyAtomicEditsVec(buf, v)
 }
 
 /// Insert `txt` simultaneously at ALL active cursors/selections (supports 100,000+ cursors in ONE O(P + K) pass!).
 /// Appends `txt` into `addBuf` only ONCE and shares that single slice across all K inserted pieces.
 pub def bufInsertText(buf: TextBuffer, txt: String): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    if (cnt <= 1) {
-        let (lo, hi) = bufSelectionRange(buf);
-        bufReplaceRange(buf, lo, hi, txt)
-    } else {
-        let total = bufLen(buf);
-        let sharedPiece = match appendInsertToAddBuf(buf, txt) {
-            Some(p) -> p,
-            None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  if (cnt <= 1) {
+    let (lo, hi) = bufSelectionRange(buf);
+    bufReplaceRange(buf, lo, hi, txt)
+  } else {
+    let total = bufLen(buf);
+    let sharedPiece = match appendInsertToAddBuf(buf, txt) {
+      Some(p) -> p,
+      None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
+    };
+    let prepared: Vec PreparedEdit = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: sharedPiece })
+          },
+          None -> (),
         };
-        let prepared: Vec PreparedEdit = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: sharedPiece })
-                    },
-                    None -> (),
-                };
-                continue(i + 1)
-            } else ()
-        };
-        applyPreparedEditsVectorized(buf, prepared)
-    }
+        continue(i + 1)
+      } else ()
+    };
+    applyPreparedEditsVectorized(buf, prepared)
+  }
 }
 
 /// Split string by `\n` into a `Vec String` (for Sublime 1:1 multi-cursor paste).
 def splitByNewlineVec(s: String): Vec String = {
-    let n = strLen(s);
-    let out: Vec String = vecNew();
-    let lastStart = for (i = 0, start = 0) {
-        if (i < n) {
-            if ((strByteAt(s, i) & 255) == 10) {
-                let end = if (i > start && (strByteAt(s, i - 1) & 255) == 13) i - 1 else i;
-                vecPush(out, strSlice(s, start, end));
-                continue(i + 1, i + 1)
-            } else continue(i + 1, start)
-        } else start
-    };
-    vecPush(out, strSlice(s, lastStart, n));
-    out
+  let n = strLen(s);
+  let out: Vec String = vecNew();
+  let lastStart = for (i = 0, start = 0) {
+    if (i < n) {
+      if ((strByteAt(s, i) & 255) == 10) {
+        let end = if (i > start && (strByteAt(s, i - 1) & 255) == 13) i - 1 else i;
+        vecPush(out, strSlice(s, start, end));
+        continue(i + 1, i + 1)
+      } else continue(i + 1, start)
+    } else start
+  };
+  vecPush(out, strSlice(s, lastStart, n));
+  out
 }
 
 /// Sublime-style paste: if multi-cursor count equals clipboard line count, distributes 1 line per cursor;
 /// otherwise pastes the full clipboard text at every cursor in a single O(P + K) atomic transaction.
 pub def bufPasteText(buf: TextBuffer, txt: String): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    if (cnt <= 1) {
-        bufInsertText(buf, txt)
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  if (cnt <= 1) {
+    bufInsertText(buf, txt)
+  } else {
+    let lines = splitByNewlineVec(txt);
+    if (vecLen(lines) == cnt) {
+      let total = bufLen(buf);
+      let ops: Vec (Int, Int, String) = vecNew();
+      for (i = 0) {
+        if (i < cnt) {
+          match (vecGet(sels, i), vecGet(lines, i)) {
+            (Some(s), Some(lineTxt)) -> {
+              let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+              vecPush(ops, (lo, hi, lineTxt))
+            },
+            _ -> (),
+          };
+          continue(i + 1)
+        } else ()
+      };
+      bufApplyAtomicEditsVec(buf, ops)
     } else {
-        let lines = splitByNewlineVec(txt);
-        if (vecLen(lines) == cnt) {
-            let total = bufLen(buf);
-            let ops: Vec (Int, Int, String) = vecNew();
-            for (i = 0) {
-                if (i < cnt) {
-                    match (vecGet(sels, i), vecGet(lines, i)) {
-                        (Some(s), Some(lineTxt)) -> {
-                            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                            vecPush(ops, (lo, hi, lineTxt))
-                        },
-                        _ -> (),
-                    };
-                    continue(i + 1)
-                } else ()
-            };
-            bufApplyAtomicEditsVec(buf, ops)
-        } else {
-            bufInsertText(buf, txt)
-        }
+      bufInsertText(buf, txt)
     }
+  }
 }
 
 def computeAutoIndentForOffset(buf: TextBuffer, lo: Int): String = {
-    let lineIdx = bufByteToLine(buf, lo);
-    let (ls, _) = bufLineRange(buf, lineIdx);
-    let beforeLen = if (lo > ls) lo - ls else 0;
-    // Cap leading-indent scan to 128B & trailing non-blank probe to 128B (zero mega-line materialization!)
-    let leadScan = if (beforeLen > 128) 128 else beforeLen;
-    let leadStr = bufSlice(buf, ls, ls + leadScan);
-    let indentBytes = bytesNew();
-    for (i = 0) {
-        if (i < leadScan) {
-            let b = strByteAt(leadStr, i) & 255;
-            if (b == 32 || b == 9) {
-                bytesPushByte(indentBytes, b);
-                continue(i + 1)
-            } else ()
-        } else ()
-    };
-    let tailStart = if (beforeLen > 128) lo - 128 else ls;
-    let tailStr = bufSlice(buf, tailStart, lo);
-    let extraIndent = for (k = strLen(tailStr) - 1) {
-        if (k >= 0) {
-            let b = strByteAt(tailStr, k) & 255;
-            if (b == 32 || b == 9) continue(k - 1)
-            else b == 123 || b == 91 || b == 58
-        } else false
-    };
-    if (extraIndent) { bytesPushStr(indentBytes, "  ") };
-    "\n" + bytesToString(indentBytes)
+  let lineIdx = bufByteToLine(buf, lo);
+  let (ls, _) = bufLineRange(buf, lineIdx);
+  let beforeLen = if (lo > ls) lo - ls else 0;
+  // Cap leading-indent scan to 128B & trailing non-blank probe to 128B (zero mega-line materialization!)
+  let leadScan = if (beforeLen > 128) 128 else beforeLen;
+  let leadStr = bufSlice(buf, ls, ls + leadScan);
+  let indentBytes = bytesNew();
+  for (i = 0) {
+    if (i < leadScan) {
+      let b = strByteAt(leadStr, i) & 255;
+      if (b == 32 || b == 9) {
+        bytesPushByte(indentBytes, b);
+        continue(i + 1)
+      } else ()
+    } else ()
+  };
+  let tailStart = if (beforeLen > 128) lo - 128 else ls;
+  let tailStr = bufSlice(buf, tailStart, lo);
+  let extraIndent = for (k = strLen(tailStr) - 1) {
+    if (k >= 0) {
+      let b = strByteAt(tailStr, k) & 255;
+      if (b == 32 || b == 9) continue(k - 1)
+      else b == 123 || b == 91 || b == 58
+    } else false
+  };
+  if (extraIndent) { bytesPushStr(indentBytes, "  ") };
+  "\n" + bytesToString(indentBytes)
 }
 
 /// Insert newline with smart auto-indentation at ALL active cursors (single O(P + K) transaction).
 pub def bufInsertNewlineAutoIndent(buf: TextBuffer): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    if (cnt <= 1) {
-        let (lo, _) = bufSelectionRange(buf);
-        bufInsertText(buf, computeAutoIndentForOffset(buf, lo))
-    } else {
-        let ops: Vec (Int, Int, String) = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        vecPush(ops, (lo, hi, computeAutoIndentForOffset(buf, lo)))
-                    },
-                    None -> (),
-                };
-                continue(i + 1)
-            } else ()
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  if (cnt <= 1) {
+    let (lo, _) = bufSelectionRange(buf);
+    bufInsertText(buf, computeAutoIndentForOffset(buf, lo))
+  } else {
+    let ops: Vec (Int, Int, String) = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            vecPush(ops, (lo, hi, computeAutoIndentForOffset(buf, lo)))
+          },
+          None -> (),
         };
-        bufApplyAtomicEditsVec(buf, ops)
-    }
+        continue(i + 1)
+      } else ()
+    };
+    bufApplyAtomicEditsVec(buf, ops)
+  }
 }
 
 /// Step one UTF-8 codepoint backward from `off` without materializing the line (O(log N), <= 8B slice).
 def prevCharOffset(buf: TextBuffer, off: Int): Int = {
-    if (off <= 0) 0
+  if (off <= 0) 0
+  else {
+    let b1 = bufByteAt(buf, off - 1);
+    if (b1 == 10 && off >= 2 && bufByteAt(buf, off - 2) == 13) off - 2
+    else if (b1 < 128) off - 1
     else {
-        let b1 = bufByteAt(buf, off - 1);
-        if (b1 == 10 && off >= 2 && bufByteAt(buf, off - 2) == 13) off - 2
-        else if (b1 < 128) off - 1
-        else {
-            let winLo = if (off > 8) off - 8 else 0;
-            let seg = bufSlice(buf, winLo, off);
-            winLo + utf8StepLeftOffset(seg, strLen(seg))
-        }
+      let winLo = if (off > 8) off - 8 else 0;
+      let seg = bufSlice(buf, winLo, off);
+      winLo + utf8StepLeftOffset(seg, strLen(seg))
     }
+  }
 }
 
 /// Step one UTF-8 codepoint forward from `off` without materializing the line (O(log N), <= 8B slice).
 def nextCharOffset(buf: TextBuffer, off: Int): Int = {
-    let total = bufLen(buf);
-    if (off >= total) total
+  let total = bufLen(buf);
+  if (off >= total) total
+  else {
+    let b0 = bufByteAt(buf, off);
+    if (b0 == 13 && off + 1 < total && bufByteAt(buf, off + 1) == 10) off + 2
+    else if (b0 < 128) off + 1
     else {
-        let b0 = bufByteAt(buf, off);
-        if (b0 == 13 && off + 1 < total && bufByteAt(buf, off + 1) == 10) off + 2
-        else if (b0 < 128) off + 1
-        else {
-            let winHi = if (off + 8 < total) off + 8 else total;
-            let seg = bufSlice(buf, off, winHi);
-            off + utf8StepRightOffset(seg, 0)
-        }
+      let winHi = if (off + 8 < total) off + 8 else total;
+      let seg = bufSlice(buf, off, winHi);
+      off + utf8StepRightOffset(seg, 0)
     }
+  }
 }
 
 /// Delete selection or one UTF-8 codepoint backward at ALL active cursors (O(log N) for 1 cursor, O(P + K) for multi-cursor).
 pub def bufBackspace(buf: TextBuffer): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    if (cnt <= 1) {
-        let (lo, hi) = bufSelectionRange(buf);
-        if (hi > lo) { bufReplaceRange(buf, lo, hi, "") }
-        else if (lo > 0) { bufReplaceRange(buf, prevCharOffset(buf, lo), lo, "") }
-    } else {
-        let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
-        let prepared: Vec PreparedEdit = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        if (hi > lo) {
-                            vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: emptyPiece })
-                        } else if (lo > 0) {
-                            vecPush(prepared, PreparedEdit { lo: prevCharOffset(buf, lo), hi: lo, insPiece: emptyPiece })
-                        }
-                    },
-                    None -> (),
-                };
-                continue(i + 1)
-            } else ()
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  if (cnt <= 1) {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (hi > lo) { bufReplaceRange(buf, lo, hi, "") }
+    else if (lo > 0) { bufReplaceRange(buf, prevCharOffset(buf, lo), lo, "") }
+  } else {
+    let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
+    let prepared: Vec PreparedEdit = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (hi > lo) {
+              vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: emptyPiece })
+            } else if (lo > 0) {
+              vecPush(prepared, PreparedEdit { lo: prevCharOffset(buf, lo), hi: lo, insPiece: emptyPiece })
+            }
+          },
+          None -> (),
         };
-        if (vecLen(prepared) > 0) { applyPreparedEditsVectorized(buf, prepared) }
-    }
+        continue(i + 1)
+      } else ()
+    };
+    if (vecLen(prepared) > 0) { applyPreparedEditsVectorized(buf, prepared) }
+  }
 }
 
 /// Delete selection or one UTF-8 codepoint forward at ALL active cursors (O(log N) for 1 cursor, O(P + K) for multi-cursor).
 pub def bufDelete(buf: TextBuffer): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    if (cnt <= 1) {
-        let (lo, hi) = bufSelectionRange(buf);
-        if (hi > lo) { bufReplaceRange(buf, lo, hi, "") }
-        else if (lo < total) { bufReplaceRange(buf, lo, nextCharOffset(buf, lo), "") }
-    } else {
-        let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
-        let prepared: Vec PreparedEdit = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        if (hi > lo) {
-                            vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: emptyPiece })
-                        } else if (lo < total) {
-                            vecPush(prepared, PreparedEdit { lo: lo, hi: nextCharOffset(buf, lo), insPiece: emptyPiece })
-                        }
-                    },
-                    None -> (),
-                };
-                continue(i + 1)
-            } else ()
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  if (cnt <= 1) {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (hi > lo) { bufReplaceRange(buf, lo, hi, "") }
+    else if (lo < total) { bufReplaceRange(buf, lo, nextCharOffset(buf, lo), "") }
+  } else {
+    let emptyPiece = Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 };
+    let prepared: Vec PreparedEdit = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (hi > lo) {
+              vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: emptyPiece })
+            } else if (lo < total) {
+              vecPush(prepared, PreparedEdit { lo: lo, hi: nextCharOffset(buf, lo), insPiece: emptyPiece })
+            }
+          },
+          None -> (),
         };
-        if (vecLen(prepared) > 0) { applyPreparedEditsVectorized(buf, prepared) }
-    }
+        continue(i + 1)
+      } else ()
+    };
+    if (vecLen(prepared) > 0) { applyPreparedEditsVectorized(buf, prepared) }
+  }
 }
 
 /// Indent (`Tab`) or outdent (`Shift+Tab`) lines in `[startLine..endLine]` (single atomic edit).
 pub def bufIndentLineRange(buf: TextBuffer, startLine: Int, endLine: Int, outdent: Bool): Void = {
-    let lc = bufLineCount(buf);
-    let sLn = clampLineIndex(startLine, lc);
-    let eLn = clampLineIndex(if (endLine < sLn) sLn else endLine, lc);
-    let ops: Vec (Int, Int, String) = vecNew();
-    for (ln = sLn) {
-        if (ln <= eLn) {
-            let (ls, le) = bufLineRange(buf, ln);
-            if (outdent) {
-                let b0 = if (ls < le) bufByteAt(buf, ls) else 0;
-                let b1 = if (ls + 1 < le) bufByteAt(buf, ls + 1) else 0;
-                if (b0 == 32 && b1 == 32) {
-                    vecPush(ops, (ls, ls + 2, ""))
-                } else if (b0 == 9 || b0 == 32) {
-                    vecPush(ops, (ls, ls + 1, ""))
-                }
-            } else {
-                vecPush(ops, (ls, ls, "  "))
-            };
-            continue(ln + 1)
-        } else ()
-    };
-    if (vecLen(ops) > 0) { bufApplyAtomicEditsVec(buf, ops) }
+  let lc = bufLineCount(buf);
+  let sLn = clampLineIndex(startLine, lc);
+  let eLn = clampLineIndex(if (endLine < sLn) sLn else endLine, lc);
+  let ops: Vec (Int, Int, String) = vecNew();
+  for (ln = sLn) {
+    if (ln <= eLn) {
+      let (ls, le) = bufLineRange(buf, ln);
+      if (outdent) {
+        let b0 = if (ls < le) bufByteAt(buf, ls) else 0;
+        let b1 = if (ls + 1 < le) bufByteAt(buf, ls + 1) else 0;
+        if (b0 == 32 && b1 == 32) {
+          vecPush(ops, (ls, ls + 2, ""))
+        } else if (b0 == 9 || b0 == 32) {
+          vecPush(ops, (ls, ls + 1, ""))
+        }
+      } else {
+        vecPush(ops, (ls, ls, "  "))
+      };
+      continue(ln + 1)
+    } else ()
+  };
+  if (vecLen(ops) > 0) { bufApplyAtomicEditsVec(buf, ops) }
 }
 
 /// Indent (`Tab`) or outdent (`Shift+Tab`) the current line or all selected lines.
 pub def bufIndentLines(buf: TextBuffer, outdent: Bool): Void = {
-    if (bufHasMultiCursor(buf) && !outdent) {
-        bufInsertText(buf, "  ")
+  if (bufHasMultiCursor(buf) && !outdent) {
+    bufInsertText(buf, "  ")
+  } else {
+    let (lo, hi) = bufSelectionRange(buf);
+    if (!outdent && lo == hi) {
+      bufInsertText(buf, "  ")
     } else {
-        let (lo, hi) = bufSelectionRange(buf);
-        if (!outdent && lo == hi) {
-            bufInsertText(buf, "  ")
-        } else {
-            let (startLine, _) = bufOffsetToLineCol(buf, lo);
-            let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
-            let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
-            let (blkStart, _) = bufLineRange(buf, startLine);
-            let (_, blkEnd) = bufLineRange(buf, endLine);
-            let oldLen = bufLen(buf);
-            bufIndentLineRange(buf, startLine, endLine, outdent);
-            let repLen = bufLen(buf) - oldLen + (blkEnd - blkStart);
-            if (lo != hi) {
-                bufSetSelection(buf, blkStart, blkStart + repLen)
-            }
-        }
+      let (startLine, _) = bufOffsetToLineCol(buf, lo);
+      let (endLineRaw, endCol) = bufOffsetToLineCol(buf, hi);
+      let endLine = if (endLineRaw > startLine && endCol == 0) endLineRaw - 1 else endLineRaw;
+      let (blkStart, _) = bufLineRange(buf, startLine);
+      let (_, blkEnd) = bufLineRange(buf, endLine);
+      let oldLen = bufLen(buf);
+      bufIndentLineRange(buf, startLine, endLine, outdent);
+      let repLen = bufLen(buf) - oldLen + (blkEnd - blkStart);
+      if (lo != hi) {
+        bufSetSelection(buf, blkStart, blkStart + repLen)
+      }
     }
+  }
 }
 
 // ============================================================================
@@ -1791,74 +1791,74 @@ pub def bufIndentLines(buf: TextBuffer, outdent: Bool): Void = {
 
 /// Restore an already-normalized `Vec Selection` snapshot in strictly O(1) (for O(1) 100k-cursor Undo/Redo).
 def restoreNormalizedSels(buf: TextBuffer, sels: Vec Selection, primaryIdxHint: Int): Void = {
-    let cnt = vecLen(sels);
-    if (cnt == 0) {
-        bufSetSelection(buf, 0, 0)
-    } else {
-        buf.selections <- sels;
-        let targetIdx = if (primaryIdxHint < 0) 0 else if (primaryIdxHint >= cnt) cnt - 1 else primaryIdxHint;
-        match vecGet(sels, targetIdx) {
-            Some(s) -> {
-                buf.anchor <- s.anchor;
-                buf.cursor <- s.cursor
-            },
-            None -> {
-                buf.anchor <- 0;
-                buf.cursor <- 0
-            },
-        };
-        buf.lastAddedIdx <- targetIdx
-    }
+  let cnt = vecLen(sels);
+  if (cnt == 0) {
+    bufSetSelection(buf, 0, 0)
+  } else {
+    buf.selections <- sels;
+    let targetIdx = if (primaryIdxHint < 0) 0 else if (primaryIdxHint >= cnt) cnt - 1 else primaryIdxHint;
+    match vecGet(sels, targetIdx) {
+      Some(s) -> {
+        buf.anchor <- s.anchor;
+        buf.cursor <- s.cursor
+      },
+      None -> {
+        buf.anchor <- 0;
+        buf.cursor <- 0
+      },
+    };
+    buf.lastAddedIdx <- targetIdx
+  }
 }
 
 /// Undo the most recent atomic transaction in strictly O(1) via structural-sharing root swap.
 pub def bufUndo(buf: TextBuffer): Bool = match @(buf.undoStack) {
-    Nil -> false,
-    Cons(entry, rest) -> {
-        buf.root <- entry.beforeRoot;
-        let nextVer = @(buf.version) + 1;
-        buf.version <- nextVer;
-        buf.undoStack <- rest;
-        buf.redoStack <- Cons(entry, @(buf.redoStack));
-        restoreNormalizedSels(buf, entry.beforeSels, 0);
-        buf.preferredCol <- -1;
-        let d = entry.editDelta;
-        recordEditDelta(buf, EditDelta {
-            version: nextVer,
-            startByte: d.startByte,
-            oldEndByte: d.newEndByte,
-            newEndByte: d.oldEndByte,
-            startLine: d.startLine,
-            oldEndLine: d.newEndLine,
-            newEndLine: d.oldEndLine,
-        });
-        true
-    },
+  Nil -> false,
+  Cons(entry, rest) -> {
+    buf.root <- entry.beforeRoot;
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
+    buf.undoStack <- rest;
+    buf.redoStack <- Cons(entry, @(buf.redoStack));
+    restoreNormalizedSels(buf, entry.beforeSels, 0);
+    buf.preferredCol <- -1;
+    let d = entry.editDelta;
+    recordEditDelta(buf, EditDelta {
+      version: nextVer,
+      startByte: d.startByte,
+      oldEndByte: d.newEndByte,
+      newEndByte: d.oldEndByte,
+      startLine: d.startLine,
+      oldEndLine: d.newEndLine,
+      newEndLine: d.oldEndLine,
+    });
+    true
+  },
 }
 
 /// Redo the most recently undone atomic transaction in strictly O(1) via structural-sharing root swap.
 pub def bufRedo(buf: TextBuffer): Bool = match @(buf.redoStack) {
-    Nil -> false,
-    Cons(entry, rest) -> {
-        buf.root <- entry.afterRoot;
-        let nextVer = @(buf.version) + 1;
-        buf.version <- nextVer;
-        buf.redoStack <- rest;
-        buf.undoStack <- Cons(entry, @(buf.undoStack));
-        restoreNormalizedSels(buf, entry.afterSels, vecLen(entry.afterSels) - 1);
-        buf.preferredCol <- -1;
-        let d = entry.editDelta;
-        recordEditDelta(buf, EditDelta {
-            version: nextVer,
-            startByte: d.startByte,
-            oldEndByte: d.oldEndByte,
-            newEndByte: d.newEndByte,
-            startLine: d.startLine,
-            oldEndLine: d.oldEndLine,
-            newEndLine: d.newEndLine,
-        });
-        true
-    },
+  Nil -> false,
+  Cons(entry, rest) -> {
+    buf.root <- entry.afterRoot;
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
+    buf.redoStack <- rest;
+    buf.undoStack <- Cons(entry, @(buf.undoStack));
+    restoreNormalizedSels(buf, entry.afterSels, vecLen(entry.afterSels) - 1);
+    buf.preferredCol <- -1;
+    let d = entry.editDelta;
+    recordEditDelta(buf, EditDelta {
+      version: nextVer,
+      startByte: d.startByte,
+      oldEndByte: d.oldEndByte,
+      newEndByte: d.newEndByte,
+      startLine: d.startLine,
+      oldEndLine: d.oldEndLine,
+      newEndLine: d.newEndLine,
+    });
+    true
+  },
 }
 
 // ============================================================================
@@ -1866,449 +1866,449 @@ pub def bufRedo(buf: TextBuffer): Bool = match @(buf.redoStack) {
 // ============================================================================
 
 def mapAllSelections(buf: TextBuffer, stepFn: (Selection) -> Selection, keepPrefCol: Bool): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let out: Vec Selection = vecNew();
-    for (i = 0) {
-        if (i < cnt) {
-            match vecGet(sels, i) {
-                Some(s) -> vecPush(out, stepFn(s)),
-                None -> (),
-            };
-            continue(i + 1)
-        } else ()
-    };
-    syncPrimaryFromVec(buf, out, @(buf.lastAddedIdx));
-    if (!keepPrefCol) { buf.preferredCol <- -1 }
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let out: Vec Selection = vecNew();
+  for (i = 0) {
+    if (i < cnt) {
+      match vecGet(sels, i) {
+        Some(s) -> vecPush(out, stepFn(s)),
+        None -> (),
+      };
+      continue(i + 1)
+    } else ()
+  };
+  syncPrimaryFromVec(buf, out, @(buf.lastAddedIdx));
+  if (!keepPrefCol) { buf.preferredCol <- -1 }
 }
 
 pub def bufMoveLeft(buf: TextBuffer, shift: Bool): Void = {
-    let total = bufLen(buf);
-    mapAllSelections(buf, s -> {
-        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-        if (!shift && hi > lo) Selection { anchor: lo, cursor: lo }
-        else {
-            let next = prevCharOffset(buf, s.cursor);
-            Selection { anchor: if (shift) s.anchor else next, cursor: next }
-        }
-    }, false)
+  let total = bufLen(buf);
+  mapAllSelections(buf, s -> {
+    let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+    if (!shift && hi > lo) Selection { anchor: lo, cursor: lo }
+    else {
+      let next = prevCharOffset(buf, s.cursor);
+      Selection { anchor: if (shift) s.anchor else next, cursor: next }
+    }
+  }, false)
 }
 
 pub def bufMoveRight(buf: TextBuffer, shift: Bool): Void = {
-    let total = bufLen(buf);
-    mapAllSelections(buf, s -> {
-        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-        if (!shift && hi > lo) Selection { anchor: hi, cursor: hi }
-        else {
-            let next = nextCharOffset(buf, s.cursor);
-            Selection { anchor: if (shift) s.anchor else next, cursor: next }
-        }
-    }, false)
+  let total = bufLen(buf);
+  mapAllSelections(buf, s -> {
+    let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+    if (!shift && hi > lo) Selection { anchor: hi, cursor: hi }
+    else {
+      let next = nextCharOffset(buf, s.cursor);
+      Selection { anchor: if (shift) s.anchor else next, cursor: next }
+    }
+  }, false)
 }
 
 pub def bufMoveVertical(buf: TextBuffer, deltaLines: Int, shift: Bool): Void = {
-    let lc = bufLineCount(buf);
-    if (!bufHasMultiCursor(buf)) {
-        let (lineIdx, col) = bufOffsetToLineCol(buf, @(buf.cursor));
-        let targetCol = if (@(buf.preferredCol) >= 0) @(buf.preferredCol) else {
-            buf.preferredCol <- col;
-            col
-        };
-        let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
-        let newOff = bufLineColToOffset(buf, targetLine, targetCol);
-        let a = if (shift) @(buf.anchor) else newOff;
-        buf.anchor <- a;
-        buf.cursor <- newOff;
-        let v: Vec Selection = vecNew();
-        vecPush(v, Selection { anchor: a, cursor: newOff });
-        buf.selections <- v
-    } else {
-        mapAllSelections(buf, s -> {
-            let (lineIdx, col) = bufOffsetToLineCol(buf, s.cursor);
-            let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
-            let newOff = bufLineColToOffset(buf, targetLine, col);
-            Selection { anchor: if (shift) s.anchor else newOff, cursor: newOff }
-        }, true)
-    }
+  let lc = bufLineCount(buf);
+  if (!bufHasMultiCursor(buf)) {
+    let (lineIdx, col) = bufOffsetToLineCol(buf, @(buf.cursor));
+    let targetCol = if (@(buf.preferredCol) >= 0) @(buf.preferredCol) else {
+      buf.preferredCol <- col;
+      col
+    };
+    let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
+    let newOff = bufLineColToOffset(buf, targetLine, targetCol);
+    let a = if (shift) @(buf.anchor) else newOff;
+    buf.anchor <- a;
+    buf.cursor <- newOff;
+    let v: Vec Selection = vecNew();
+    vecPush(v, Selection { anchor: a, cursor: newOff });
+    buf.selections <- v
+  } else {
+    mapAllSelections(buf, s -> {
+      let (lineIdx, col) = bufOffsetToLineCol(buf, s.cursor);
+      let targetLine = clampLineIndex(lineIdx + deltaLines, lc);
+      let newOff = bufLineColToOffset(buf, targetLine, col);
+      Selection { anchor: if (shift) s.anchor else newOff, cursor: newOff }
+    }, true)
+  }
 }
 
 pub def bufMoveHome(buf: TextBuffer, shift: Bool): Void = {
-    mapAllSelections(buf, s -> {
-        let lineIdx = bufByteToLine(buf, s.cursor);
-        let (ls, _) = bufLineRange(buf, lineIdx);
-        Selection { anchor: if (shift) s.anchor else ls, cursor: ls }
-    }, false)
+  mapAllSelections(buf, s -> {
+    let lineIdx = bufByteToLine(buf, s.cursor);
+    let (ls, _) = bufLineRange(buf, lineIdx);
+    Selection { anchor: if (shift) s.anchor else ls, cursor: ls }
+  }, false)
 }
 
 pub def bufMoveEnd(buf: TextBuffer, shift: Bool): Void = {
-    mapAllSelections(buf, s -> {
-        let lineIdx = bufByteToLine(buf, s.cursor);
-        let (_, le) = bufLineRange(buf, lineIdx);
-        Selection { anchor: if (shift) s.anchor else le, cursor: le }
-    }, false)
+  mapAllSelections(buf, s -> {
+    let lineIdx = bufByteToLine(buf, s.cursor);
+    let (_, le) = bufLineRange(buf, lineIdx);
+    Selection { anchor: if (shift) s.anchor else le, cursor: le }
+  }, false)
 }
 
 pub def bufMoveDocStart(buf: TextBuffer, shift: Bool): Void = {
-    let a = if (shift) @(buf.anchor) else 0;
-    bufSetSelection(buf, a, 0)
+  let a = if (shift) @(buf.anchor) else 0;
+  bufSetSelection(buf, a, 0)
 }
 
 pub def bufMoveDocEnd(buf: TextBuffer, shift: Bool): Void = {
-    let end = bufLen(buf);
-    let a = if (shift) @(buf.anchor) else end;
-    bufSetSelection(buf, a, end)
+  let end = bufLen(buf);
+  let a = if (shift) @(buf.anchor) else end;
+  bufSetSelection(buf, a, end)
 }
 
 pub def bufSelectAll(buf: TextBuffer): Void = {
-    bufSetSelection(buf, 0, bufLen(buf))
+  bufSetSelection(buf, 0, bufLen(buf))
 }
 
 /// Return selected text (joining multiple non-empty selections with `\n` for Sublime Copy).
 pub def bufSelectedText(buf: TextBuffer): String = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    if (cnt <= 1) {
-        let (lo, hi) = bufSelectionRange(buf);
-        bufSlice(buf, lo, hi)
-    } else {
-        let out = bytesNew();
-        for (i = 0, first = true) {
-            if (i < cnt) {
-                let nextFirst = match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        if (hi > lo) {
-                            if (!first) { bytesPushByte(out, 10) };
-                            bytesPushStr(out, bufSlice(buf, lo, hi));
-                            false
-                        } else first
-                    },
-                    None -> first,
-                };
-                continue(i + 1, nextFirst)
-            } else ()
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  if (cnt <= 1) {
+    let (lo, hi) = bufSelectionRange(buf);
+    bufSlice(buf, lo, hi)
+  } else {
+    let out = bytesNew();
+    for (i = 0, first = true) {
+      if (i < cnt) {
+        let nextFirst = match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (hi > lo) {
+              if (!first) { bytesPushByte(out, 10) };
+              bytesPushStr(out, bufSlice(buf, lo, hi));
+              false
+            } else first
+          },
+          None -> first,
         };
-        bytesToString(out)
-    }
+        continue(i + 1, nextFirst)
+      } else ()
+    };
+    bytesToString(out)
+  }
 }
 
 pub def bufIsWordCharByte(b: Int): Bool = isIdentContByte(b) || b >= 128
 
 /// Return byte range `(lo, hi)` of the word at `rawOff` using a local window (never materializes mega-lines).
 pub def bufWordBoundsAt(buf: TextBuffer, rawOff: Int): (Int, Int) = {
-    let lineIdx = bufByteToLine(buf, rawOff);
-    let (ls, le) = bufLineRange(buf, lineIdx);
-    if (ls >= le) (ls, ls)
+  let lineIdx = bufByteToLine(buf, rawOff);
+  let (ls, le) = bufLineRange(buf, lineIdx);
+  if (ls >= le) (ls, ls)
+  else {
+    let clamped = clampOffset(rawOff, le);
+    let winLo = if (clamped - 256 > ls) clamped - 256 else ls;
+    let winHi = if (clamped + 256 < le) clamped + 256 else le;
+    let seg = bufSlice(buf, winLo, winHi);
+    let n = strLen(seg);
+    if (n == 0) (ls, ls)
     else {
-        let clamped = clampOffset(rawOff, le);
-        let winLo = if (clamped - 256 > ls) clamped - 256 else ls;
-        let winHi = if (clamped + 256 < le) clamped + 256 else le;
-        let seg = bufSlice(buf, winLo, winHi);
-        let n = strLen(seg);
-        if (n == 0) (ls, ls)
-        else {
-            let rel = utf8AlignFloor(seg, clampOffset(clamped - winLo, n));
-            let idx = if (rel >= n && n > 0) utf8StepLeftOffset(seg, n) else rel;
-            let b0 = strByteAt(seg, idx) & 255;
-            let wantWord = bufIsWordCharByte(b0);
-            let lo0 = for (lo = idx) {
-                if (lo > 0) {
-                    let prev = utf8StepLeftOffset(seg, lo);
-                    let pb = strByteAt(seg, prev) & 255;
-                    if (bufIsWordCharByte(pb) == wantWord) continue(prev) else lo
-                } else lo
-            };
-            let hi0 = for (hi = utf8StepRightOffset(seg, idx)) {
-                if (hi < n) {
-                    let nb = strByteAt(seg, hi) & 255;
-                    if (bufIsWordCharByte(nb) == wantWord) continue(utf8StepRightOffset(seg, hi)) else hi
-                } else hi
-            };
-            (winLo + lo0, winLo + hi0)
-        }
+      let rel = utf8AlignFloor(seg, clampOffset(clamped - winLo, n));
+      let idx = if (rel >= n && n > 0) utf8StepLeftOffset(seg, n) else rel;
+      let b0 = strByteAt(seg, idx) & 255;
+      let wantWord = bufIsWordCharByte(b0);
+      let lo0 = for (lo = idx) {
+        if (lo > 0) {
+          let prev = utf8StepLeftOffset(seg, lo);
+          let pb = strByteAt(seg, prev) & 255;
+          if (bufIsWordCharByte(pb) == wantWord) continue(prev) else lo
+        } else lo
+      };
+      let hi0 = for (hi = utf8StepRightOffset(seg, idx)) {
+        if (hi < n) {
+          let nb = strByteAt(seg, hi) & 255;
+          if (bufIsWordCharByte(nb) == wantWord) continue(utf8StepRightOffset(seg, hi)) else hi
+        } else hi
+      };
+      (winLo + lo0, winLo + hi0)
     }
+  }
 }
 
 /// Double-click word selection around `rawOff`.
 pub def bufSelectWordAt(buf: TextBuffer, rawOff: Int): Void = {
-    let (lo, hi) = bufWordBoundsAt(buf, rawOff);
-    bufSetSelection(buf, lo, hi)
+  let (lo, hi) = bufWordBoundsAt(buf, rawOff);
+  bufSetSelection(buf, lo, hi)
 }
 
 /// Select the full line containing `rawOff` (including trailing newline if present) and return `(lo, hi)`.
 pub def bufSelectLineAt(buf: TextBuffer, rawOff: Int): (Int, Int) = {
-    let ln = bufByteToLine(buf, rawOff);
-    let (lo, hi) = bufLineFullRange(buf, ln);
-    bufSetSelection(buf, lo, hi);
-    (lo, hi)
+  let ln = bufByteToLine(buf, rawOff);
+  let (lo, hi) = bufLineFullRange(buf, ln);
+  bufSetSelection(buf, lo, hi);
+  (lo, hi)
 }
 
 /// `Alt/Option + Click`: add a cursor at `rawOff`, or remove an existing cursor at `rawOff` if >1 exist.
 pub def bufToggleCursorAt(buf: TextBuffer, rawOff: Int): Void = {
-    let total = bufLen(buf);
-    let off = clampOffset(rawOff, total);
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let kept: Vec Selection = vecNew();
-    let removed = if (cnt > 1) {
-        for (i = 0, rem = false) {
-            if (i < cnt) {
-                let nrem = match vecGet(sels, i) {
-                    Some(s) -> {
-                        let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                        if (!rem && off >= lo && off <= hi) true
-                        else { vecPush(kept, s); rem }
-                    },
-                    None -> rem,
-                };
-                continue(i + 1, nrem)
-            } else rem
-        }
-    } else false;
-    if (removed) {
-        syncPrimaryFromVec(buf, kept, vecLen(kept) - 1)
-    } else {
-        let nextSels: Vec Selection = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () };
-                continue(i + 1)
-            } else ()
+  let total = bufLen(buf);
+  let off = clampOffset(rawOff, total);
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let kept: Vec Selection = vecNew();
+  let removed = if (cnt > 1) {
+    for (i = 0, rem = false) {
+      if (i < cnt) {
+        let nrem = match vecGet(sels, i) {
+          Some(s) -> {
+            let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+            if (!rem && off >= lo && off <= hi) true
+            else { vecPush(kept, s); rem }
+          },
+          None -> rem,
         };
-        vecPush(nextSels, Selection { anchor: off, cursor: off });
-        let norm = sortAndMergeSelectionsVec(nextSels, total);
-        let nn = vecLen(norm);
-        let foundIdx = for (k = 0, fi = 0) {
-            if (k < nn) {
-                let nfi = match vecGet(norm, k) {
-                    Some(s) if (s.cursor == off) -> k,
-                    _ -> fi,
-                };
-                continue(k + 1, nfi)
-            } else fi
-        };
-        syncPrimaryFromVec(buf, norm, foundIdx)
+        continue(i + 1, nrem)
+      } else rem
+    }
+  } else false;
+  if (removed) {
+    syncPrimaryFromVec(buf, kept, vecLen(kept) - 1)
+  } else {
+    let nextSels: Vec Selection = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () };
+        continue(i + 1)
+      } else ()
     };
-    buf.preferredCol <- -1
+    vecPush(nextSels, Selection { anchor: off, cursor: off });
+    let norm = sortAndMergeSelectionsVec(nextSels, total);
+    let nn = vecLen(norm);
+    let foundIdx = for (k = 0, fi = 0) {
+      if (k < nn) {
+        let nfi = match vecGet(norm, k) {
+          Some(s) if (s.cursor == off) -> k,
+          _ -> fi,
+        };
+        continue(k + 1, nfi)
+      } else fi
+    };
+    syncPrimaryFromVec(buf, norm, foundIdx)
+  };
+  buf.preferredCol <- -1
 }
 
 /// `Cmd/Ctrl + Shift + L`: split active selection(s) into one caret at the end of each covered line.
 pub def bufSplitSelectionIntoLines(buf: TextBuffer): Void = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    let out: Vec Selection = vecNew();
-    for (i = 0) {
-        if (i < cnt) {
-            match vecGet(sels, i) {
-                Some(s) -> {
-                    let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
-                    let startLine = bufByteToLine(buf, lo);
-                    let endLineRaw = bufByteToLine(buf, hi);
-                    let (els, _) = bufLineRange(buf, endLineRaw);
-                    let endLine = if (endLineRaw > startLine && hi == els) endLineRaw - 1 else endLineRaw;
-                    for (ln = startLine) {
-                        if (ln <= endLine) {
-                            let (_, le) = bufLineRange(buf, ln);
-                            vecPush(out, Selection { anchor: le, cursor: le });
-                            continue(ln + 1)
-                        } else ()
-                    }
-                },
-                None -> (),
-            };
-            continue(i + 1)
-        } else ()
-    };
-    syncPrimaryFromVec(buf, out, vecLen(out) - 1);
-    buf.preferredCol <- -1
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  let out: Vec Selection = vecNew();
+  for (i = 0) {
+    if (i < cnt) {
+      match vecGet(sels, i) {
+        Some(s) -> {
+          let (lo, hi) = normalizeRange(s.anchor, s.cursor, total);
+          let startLine = bufByteToLine(buf, lo);
+          let endLineRaw = bufByteToLine(buf, hi);
+          let (els, _) = bufLineRange(buf, endLineRaw);
+          let endLine = if (endLineRaw > startLine && hi == els) endLineRaw - 1 else endLineRaw;
+          for (ln = startLine) {
+            if (ln <= endLine) {
+              let (_, le) = bufLineRange(buf, ln);
+              vecPush(out, Selection { anchor: le, cursor: le });
+              continue(ln + 1)
+            } else ()
+          }
+        },
+        None -> (),
+      };
+      continue(i + 1)
+    } else ()
+  };
+  syncPrimaryFromVec(buf, out, vecLen(out) - 1);
+  buf.preferredCol <- -1
 }
 
 def hasExactSelectionVec(sels: Vec Selection, lo: Int, hi: Int, total: Int): Bool = {
-    // Binary search sorted selections by `lo` in O(log K)
-    let n = vecLen(sels);
-    let startIdx = for (loIdx = 0, hiIdx = n) {
-        if (loIdx < hiIdx) {
-            let mid = loIdx + (hiIdx - loIdx) / 2;
-            match vecGet(sels, mid) {
-                Some(s) -> {
-                    let (slo, _) = normalizeRange(s.anchor, s.cursor, total);
-                    if (slo < lo) continue(mid + 1, hiIdx) else continue(loIdx, mid)
-                },
-                None -> continue(loIdx, mid),
-            }
-        } else loIdx
-    };
-    for (i = startIdx) {
-        if (i < n) {
-            match vecGet(sels, i) {
-                Some(s) -> {
-                    let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
-                    if (slo > lo) false
-                    else if (slo == lo && shi == hi) true
-                    else continue(i + 1)
-                },
-                None -> false,
-            }
-        } else false
-    }
+  // Binary search sorted selections by `lo` in O(log K)
+  let n = vecLen(sels);
+  let startIdx = for (loIdx = 0, hiIdx = n) {
+    if (loIdx < hiIdx) {
+      let mid = loIdx + (hiIdx - loIdx) / 2;
+      match vecGet(sels, mid) {
+        Some(s) -> {
+          let (slo, _) = normalizeRange(s.anchor, s.cursor, total);
+          if (slo < lo) continue(mid + 1, hiIdx) else continue(loIdx, mid)
+        },
+        None -> continue(loIdx, mid),
+      }
+    } else loIdx
+  };
+  for (i = startIdx) {
+    if (i < n) {
+      match vecGet(sels, i) {
+        Some(s) -> {
+          let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+          if (slo > lo) false
+          else if (slo == lo && shi == hi) true
+          else continue(i + 1)
+        },
+        None -> false,
+      }
+    } else false
+  }
 }
 
 def findNextUnselectedOccurrence(buf: TextBuffer, needle: String, afterOffset: Int, sels: Vec Selection): Option (Int, Int) = {
-    let matches = bufFindAll(buf, needle, true);
-    let n = vecLen(matches);
-    let total = bufLen(buf);
-    if (n == 0) None
-    else {
-        let afterHit: Option (Int, Int) = for (i = 0) {
-            if (i < n) {
-                match vecGet(matches, i) {
-                    Some((s, e)) if (s >= afterOffset && !hasExactSelectionVec(sels, s, e, total)) -> Some((s, e)),
-                    _ -> continue(i + 1),
-                }
-            } else None
-        };
-        match afterHit {
-            Some(pair) -> Some(pair),
-            None -> for (j = 0) {
-                if (j < n) {
-                    match vecGet(matches, j) {
-                        Some((s, e)) if (!hasExactSelectionVec(sels, s, e, total)) -> Some((s, e)),
-                        _ -> continue(j + 1),
-                    }
-                } else None
-            },
+  let matches = bufFindAll(buf, needle, true);
+  let n = vecLen(matches);
+  let total = bufLen(buf);
+  if (n == 0) None
+  else {
+    let afterHit: Option (Int, Int) = for (i = 0) {
+      if (i < n) {
+        match vecGet(matches, i) {
+          Some((s, e)) if (s >= afterOffset && !hasExactSelectionVec(sels, s, e, total)) -> Some((s, e)),
+          _ -> continue(i + 1),
         }
+      } else None
+    };
+    match afterHit {
+      Some(pair) -> Some(pair),
+      None -> for (j = 0) {
+        if (j < n) {
+          match vecGet(matches, j) {
+            Some((s, e)) if (!hasExactSelectionVec(sels, s, e, total)) -> Some((s, e)),
+            _ -> continue(j + 1),
+          }
+        } else None
+      },
     }
+  }
 }
 
 /// `Cmd/Ctrl + D`: select current word (if empty), or add the next matching occurrence as a new selection.
 pub def bufSelectNextOccurrence(buf: TextBuffer): Bool = {
-    let sels = @(buf.selections);
-    let total = bufLen(buf);
-    let lastIdx = @(buf.lastAddedIdx);
-    let refSel = match vecGet(sels, lastIdx) {
-        Some(s) -> s,
-        None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
-    };
-    let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
-    if (rLo == rHi && vecLen(sels) == 1) {
-        let (wLo, wHi) = bufWordBoundsAt(buf, rLo);
-        if (wHi > wLo) {
-            bufSetSelection(buf, wLo, wHi);
-            true
-        } else false
-    } else {
-        let needle = bufSlice(buf, rLo, rHi);
-        if (strLen(needle) == 0) false
-        else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
-            None -> false,
-            Some((nLo, nHi)) -> {
-                let nextSels: Vec Selection = vecNew();
-                let cnt = vecLen(sels);
-                for (i = 0) {
-                    if (i < cnt) {
-                        match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () };
-                        continue(i + 1)
-                    } else ()
-                };
-                vecPush(nextSels, Selection { anchor: nLo, cursor: nHi });
-                let norm = sortAndMergeSelectionsVec(nextSels, total);
-                let nn = vecLen(norm);
-                let newIdx = for (k = 0, ni = 0) {
-                    if (k < nn) {
-                        let nni = match vecGet(norm, k) {
-                            Some(s) -> {
-                                let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
-                                if (slo == nLo && shi == nHi) k else ni
-                            },
-                            None -> ni,
-                        };
-                        continue(k + 1, nni)
-                    } else ni
-                };
-                syncPrimaryFromVec(buf, norm, newIdx);
-                true
-            },
-        }
+  let sels = @(buf.selections);
+  let total = bufLen(buf);
+  let lastIdx = @(buf.lastAddedIdx);
+  let refSel = match vecGet(sels, lastIdx) {
+    Some(s) -> s,
+    None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
+  };
+  let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
+  if (rLo == rHi && vecLen(sels) == 1) {
+    let (wLo, wHi) = bufWordBoundsAt(buf, rLo);
+    if (wHi > wLo) {
+      bufSetSelection(buf, wLo, wHi);
+      true
+    } else false
+  } else {
+    let needle = bufSlice(buf, rLo, rHi);
+    if (strLen(needle) == 0) false
+    else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
+      None -> false,
+      Some((nLo, nHi)) -> {
+        let nextSels: Vec Selection = vecNew();
+        let cnt = vecLen(sels);
+        for (i = 0) {
+          if (i < cnt) {
+            match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () };
+            continue(i + 1)
+          } else ()
+        };
+        vecPush(nextSels, Selection { anchor: nLo, cursor: nHi });
+        let norm = sortAndMergeSelectionsVec(nextSels, total);
+        let nn = vecLen(norm);
+        let newIdx = for (k = 0, ni = 0) {
+          if (k < nn) {
+            let nni = match vecGet(norm, k) {
+              Some(s) -> {
+                let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+                if (slo == nLo && shi == nHi) k else ni
+              },
+              None -> ni,
+            };
+            continue(k + 1, nni)
+          } else ni
+        };
+        syncPrimaryFromVec(buf, norm, newIdx);
+        true
+      },
     }
+  }
 }
 
 /// `Cmd/Ctrl + K` followed by `Cmd/Ctrl + D`: skip the most-recently added occurrence and select the next one.
 pub def bufSkipAndSelectNextOccurrence(buf: TextBuffer): Bool = {
-    let sels = @(buf.selections);
-    let cnt = vecLen(sels);
-    let total = bufLen(buf);
-    let lastIdx = @(buf.lastAddedIdx);
-    let refSel = match vecGet(sels, lastIdx) {
-        Some(s) -> s,
-        None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
-    };
-    let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
-    let needle = bufSlice(buf, rLo, rHi);
-    if (strLen(needle) == 0) false
-    else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
-        None -> false,
-        Some((nLo, nHi)) -> {
-            let nextSels: Vec Selection = vecNew();
-            for (i = 0) {
-                if (i < cnt) {
-                    if (i != lastIdx) {
-                        match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () }
-                    };
-                    continue(i + 1)
-                } else ()
-            };
-            vecPush(nextSels, Selection { anchor: nLo, cursor: nHi });
-            let norm = sortAndMergeSelectionsVec(nextSels, total);
-            let nn = vecLen(norm);
-            let newIdx = for (k = 0, ni = 0) {
-                if (k < nn) {
-                    let nni = match vecGet(norm, k) {
-                        Some(s) -> {
-                            let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
-                            if (slo == nLo && shi == nHi) k else ni
-                        },
-                        None -> ni,
-                    };
-                    continue(k + 1, nni)
-                } else ni
-            };
-            syncPrimaryFromVec(buf, norm, newIdx);
-            true
-        },
-    }
+  let sels = @(buf.selections);
+  let cnt = vecLen(sels);
+  let total = bufLen(buf);
+  let lastIdx = @(buf.lastAddedIdx);
+  let refSel = match vecGet(sels, lastIdx) {
+    Some(s) -> s,
+    None -> Selection { anchor: @(buf.anchor), cursor: @(buf.cursor) },
+  };
+  let (rLo, rHi) = normalizeRange(refSel.anchor, refSel.cursor, total);
+  let needle = bufSlice(buf, rLo, rHi);
+  if (strLen(needle) == 0) false
+  else match findNextUnselectedOccurrence(buf, needle, rHi, sels) {
+    None -> false,
+    Some((nLo, nHi)) -> {
+      let nextSels: Vec Selection = vecNew();
+      for (i = 0) {
+        if (i < cnt) {
+          if (i != lastIdx) {
+            match vecGet(sels, i) { Some(s) -> vecPush(nextSels, s), None -> () }
+          };
+          continue(i + 1)
+        } else ()
+      };
+      vecPush(nextSels, Selection { anchor: nLo, cursor: nHi });
+      let norm = sortAndMergeSelectionsVec(nextSels, total);
+      let nn = vecLen(norm);
+      let newIdx = for (k = 0, ni = 0) {
+        if (k < nn) {
+          let nni = match vecGet(norm, k) {
+            Some(s) -> {
+              let (slo, shi) = normalizeRange(s.anchor, s.cursor, total);
+              if (slo == nLo && shi == nHi) k else ni
+            },
+            None -> ni,
+          };
+          continue(k + 1, nni)
+        } else ni
+      };
+      syncPrimaryFromVec(buf, norm, newIdx);
+      true
+    },
+  }
 }
 
 /// Select ALL occurrences of `query` as simultaneous multi-cursors in O(N + K).
 pub def bufSelectAllOccurrences(buf: TextBuffer, query: String, caseSensitive: Bool): Int = {
-    let matches = bufFindAll(buf, query, caseSensitive);
-    let cnt = vecLen(matches);
-    if (cnt == 0) 0
-    else {
-        let sels: Vec Selection = vecNew();
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(matches, i) {
-                    Some((s, e)) -> vecPush(sels, Selection { anchor: s, cursor: e }),
-                    None -> (),
-                };
-                continue(i + 1)
-            } else ()
+  let matches = bufFindAll(buf, query, caseSensitive);
+  let cnt = vecLen(matches);
+  if (cnt == 0) 0
+  else {
+    let sels: Vec Selection = vecNew();
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(matches, i) {
+          Some((s, e)) -> vecPush(sels, Selection { anchor: s, cursor: e }),
+          None -> (),
         };
-        bufSetSelectionsVec(buf, sels);
-        cnt
-    }
+        continue(i + 1)
+      } else ()
+    };
+    bufSetSelectionsVec(buf, sels);
+    cnt
+  }
 }
 
 /// Jump caret directly to 1-based line number `line1` (column 0).
 pub def bufGotoLine(buf: TextBuffer, line1: Int): Int = {
-    let lc = bufLineCount(buf);
-    let idx = clampLineIndex(line1 - 1, lc);
-    let ls = bufLineStartByte(buf, idx);
-    bufSetSelection(buf, ls, ls);
-    idx
+  let lc = bufLineCount(buf);
+  let idx = clampLineIndex(line1 - 1, lc);
+  let ls = bufLineStartByte(buf, idx);
+  bufSetSelection(buf, ls, ls);
+  idx
 }
 
 // ============================================================================
@@ -2320,96 +2320,96 @@ def lowerAsciiByte(b: Int): Int = if (b >= 65 && b <= 90) b + 32 else b
 /// Find all non-overlapping occurrences of `query` in `buf` via 64KB streaming windows
 /// (never materializes a GB-scale `String`).
 pub def bufFindAll(buf: TextBuffer, query: String, caseSensitive: Bool): Vec (Int, Int) = {
-    let res: Vec (Int, Int) = vecNew();
-    let qLen = strLen(query);
-    let total = bufLen(buf);
-    if (qLen == 0 || qLen > total) res
-    else {
-        let firstQ = strByteAt(query, 0) & 255;
-        let firstQLow = if (caseSensitive) firstQ else lowerAsciiByte(firstQ);
-        let chunkStep = 65536;
-        for (winStart = 0, minNextMatch = 0) {
-            if (winStart < total) {
-                let rawEnd = winStart + chunkStep + qLen - 1;
-                let winEnd = if (rawEnd > total) total else rawEnd;
-                let chunk = bufSlice(buf, winStart, winEnd);
-                let clen = strLen(chunk);
-                let stopRel = if (winStart + chunkStep < winEnd) chunkStep else clen - qLen + 1;
-                let limit = if (stopRel > clen - qLen + 1) clen - qLen + 1 else stopRel;
-                let startI = if (minNextMatch > winStart) minNextMatch - winStart else 0;
-                let nextMinMatch = for (i = startI, mnm = minNextMatch) {
-                    if (i < limit) {
-                        let tb = strByteAt(chunk, i) & 255;
-                        let tbCmp = if (caseSensitive) tb else lowerAsciiByte(tb);
-                        if (tbCmp == firstQLow) {
-                            let ok = for (j = 1) {
-                                if (j < qLen) {
-                                    let a = strByteAt(chunk, i + j) & 255;
-                                    let b = strByteAt(query, j) & 255;
-                                    let eq = if (caseSensitive) a == b else lowerAsciiByte(a) == lowerAsciiByte(b);
-                                    if (!eq) false else continue(j + 1)
-                                } else true
-                            };
-                            if (ok) {
-                                let absS = winStart + i;
-                                let absE = absS + qLen;
-                                vecPush(res, (absS, absE));
-                                continue(i + qLen, absE)
-                            } else {
-                                continue(i + 1, mnm)
-                            }
-                        } else {
-                            continue(i + 1, mnm)
-                        }
-                    } else mnm
-                };
-                continue(winStart + chunkStep, nextMinMatch)
-            } else ()
+  let res: Vec (Int, Int) = vecNew();
+  let qLen = strLen(query);
+  let total = bufLen(buf);
+  if (qLen == 0 || qLen > total) res
+  else {
+    let firstQ = strByteAt(query, 0) & 255;
+    let firstQLow = if (caseSensitive) firstQ else lowerAsciiByte(firstQ);
+    let chunkStep = 65536;
+    for (winStart = 0, minNextMatch = 0) {
+      if (winStart < total) {
+        let rawEnd = winStart + chunkStep + qLen - 1;
+        let winEnd = if (rawEnd > total) total else rawEnd;
+        let chunk = bufSlice(buf, winStart, winEnd);
+        let clen = strLen(chunk);
+        let stopRel = if (winStart + chunkStep < winEnd) chunkStep else clen - qLen + 1;
+        let limit = if (stopRel > clen - qLen + 1) clen - qLen + 1 else stopRel;
+        let startI = if (minNextMatch > winStart) minNextMatch - winStart else 0;
+        let nextMinMatch = for (i = startI, mnm = minNextMatch) {
+          if (i < limit) {
+            let tb = strByteAt(chunk, i) & 255;
+            let tbCmp = if (caseSensitive) tb else lowerAsciiByte(tb);
+            if (tbCmp == firstQLow) {
+              let ok = for (j = 1) {
+                if (j < qLen) {
+                  let a = strByteAt(chunk, i + j) & 255;
+                  let b = strByteAt(query, j) & 255;
+                  let eq = if (caseSensitive) a == b else lowerAsciiByte(a) == lowerAsciiByte(b);
+                  if (!eq) false else continue(j + 1)
+                } else true
+              };
+              if (ok) {
+                let absS = winStart + i;
+                let absE = absS + qLen;
+                vecPush(res, (absS, absE));
+                continue(i + qLen, absE)
+              } else {
+                continue(i + 1, mnm)
+              }
+            } else {
+              continue(i + 1, mnm)
+            }
+          } else mnm
         };
-        res
-    }
+        continue(winStart + chunkStep, nextMinMatch)
+      } else ()
+    };
+    res
+  }
 }
 
 /// Replace an arbitrary set of disjoint byte ranges `(lo, hi)` with `replacement` in ONE
 /// single-pass O(P + K) vectorized SumTree rebuild and ONE atomic structural-sharing Undo entry!
 /// Used by Filter Lens batch replace so edits on projected lines write straight back into the SumTree.
 pub def bufReplaceRangesVectorized(buf: TextBuffer, ranges: Vec (Int, Int), replacement: String): Int = {
-    let mCount = vecLen(ranges);
-    if (mCount == 0) 0
-    else {
-        let sharedPiece = match appendInsertToAddBuf(buf, replacement) {
-            Some(p) -> p,
-            None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
+  let mCount = vecLen(ranges);
+  if (mCount == 0) 0
+  else {
+    let sharedPiece = match appendInsertToAddBuf(buf, replacement) {
+      Some(p) -> p,
+      None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
+    };
+    let total = bufLen(buf);
+    let prepared: Vec PreparedEdit = vecNew();
+    for (mi = 0) {
+      if (mi < mCount) {
+        match vecGet(ranges, mi) {
+          Some((rawLo, rawHi)) -> {
+            let (lo, hi) = normalizeRange(rawLo, rawHi, total);
+            vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: sharedPiece })
+          },
+          None -> (),
         };
-        let total = bufLen(buf);
-        let prepared: Vec PreparedEdit = vecNew();
-        for (mi = 0) {
-            if (mi < mCount) {
-                match vecGet(ranges, mi) {
-                    Some((rawLo, rawHi)) -> {
-                        let (lo, hi) = normalizeRange(rawLo, rawHi, total);
-                        vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: sharedPiece })
-                    },
-                    None -> (),
-                };
-                continue(mi + 1)
-            }
-        };
-        applyPreparedEditsVectorized(buf, prepared);
-        vecLen(prepared)
-    }
+        continue(mi + 1)
+      }
+    };
+    applyPreparedEditsVectorized(buf, prepared);
+    vecLen(prepared)
+  }
 }
 
 /// Replace all occurrences of `query` with `replacement` in a SINGLE O(P + K) vectorized SumTree pass
 /// and ONE structural-sharing UndoEntry!
 pub def bufReplaceAll(buf: TextBuffer, query: String, replacement: String, caseSensitive: Bool): Int = {
-    let matches = bufFindAll(buf, query, caseSensitive);
-    let mCount = vecLen(matches);
-    if (mCount == 0) 0
-    else {
-        let n = bufReplaceRangesVectorized(buf, matches, replacement);
-        // Collapse back to single caret at end of last replacement (consistent with classic Replace All)
-        bufCollapseToPrimary(buf);
-        n
-    }
+  let matches = bufFindAll(buf, query, caseSensitive);
+  let mCount = vecLen(matches);
+  if (mCount == 0) 0
+  else {
+    let n = bufReplaceRangesVectorized(buf, matches, replacement);
+    // Collapse back to single caret at end of last replacement (consistent with classic Replace All)
+    bufCollapseToPrimary(buf);
+    n
+  }
 }

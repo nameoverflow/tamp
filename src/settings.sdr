@@ -17,253 +17,253 @@ use carafe.geom.roundInt
 use tamp.color_scheme.normalizeColorSchemeId
 
 pub data ThemePref {
-    ThemeSystem,
-    ThemeLight,
-    ThemeDark,
+  ThemeSystem,
+  ThemeLight,
+  ThemeDark,
 } : Eq
 
 pub data TampSettings {
-    themePref: Signal ThemePref,
-    colorScheme: Signal String,
-    fontFamily: Signal String,
-    fontSize: Signal Int,
-    lineHeightPct: Signal Int,
-    indentSize: Signal Int,
-    useTabs: Signal Bool,
-    wordWrap: Signal Bool,
-    showMinimap: Signal Bool,
-    vimEnabled: Signal Bool,
-    showLineNumbers: Signal Bool,
+  themePref: Signal ThemePref,
+  colorScheme: Signal String,
+  fontFamily: Signal String,
+  fontSize: Signal Int,
+  lineHeightPct: Signal Int,
+  indentSize: Signal Int,
+  useTabs: Signal Bool,
+  wordWrap: Signal Bool,
+  showMinimap: Signal Bool,
+  vimEnabled: Signal Bool,
+  showLineNumbers: Signal Bool,
 }
 
 pub def fontFamilyPresets(): List (String, String) = [
-    ("", "System Mono"),
-    ("SF Mono", "SF Mono"),
-    ("Menlo", "Menlo"),
-    ("JetBrains Mono", "JetBrains Mono"),
-    ("Fira Code", "Fira Code"),
-    ("Iosevka", "Iosevka"),
-    ("Monaco", "Monaco"),
+  ("", "System Mono"),
+  ("SF Mono", "SF Mono"),
+  ("Menlo", "Menlo"),
+  ("JetBrains Mono", "JetBrains Mono"),
+  ("Fira Code", "Fira Code"),
+  ("Iosevka", "Iosevka"),
+  ("Monaco", "Monaco"),
 ]
 
 pub def settingsNormalizeFontFamily(raw: String): String = {
-    let t = strTrim(raw);
-    if (t == "System Mono" || t == "system" || t == "default") "" else t
+  let t = strTrim(raw);
+  if (t == "System Mono" || t == "system" || t == "default") "" else t
 }
 
 pub def settingsClampFontSize(sz: Int): Int =
-    if (sz < 11) 11 else if (sz > 22) 22 else sz
+  if (sz < 11) 11 else if (sz > 22) 22 else sz
 
 pub def settingsClampLineHeightPct(pct: Int): Int =
-    if (pct < 130) 130 else if (pct > 200) 200 else pct
+  if (pct < 130) 130 else if (pct > 200) 200 else pct
 
 pub def settingsClampIndentSize(n: Int): Int =
-    if (n == 4) 4 else if (n == 8) 8 else 2
+  if (n == 4) 4 else if (n == 8) 8 else 2
 
 pub def settingsLineHeightPx(fontSize: Int, pct: Int): Float = {
-    let fs = intToFloat(settingsClampFontSize(fontSize));
-    let p = intToFloat(settingsClampLineHeightPct(pct)) / 100.0;
-    let raw = roundInt(fs * p);
-    intToFloat(if (raw < 17) 17 else if (raw > 80) 80 else raw)
+  let fs = intToFloat(settingsClampFontSize(fontSize));
+  let p = intToFloat(settingsClampLineHeightPct(pct)) / 100.0;
+  let raw = roundInt(fs * p);
+  intToFloat(if (raw < 17) 17 else if (raw > 80) 80 else raw)
 }
 
 pub def settingsNew(): TampSettings = TampSettings {
-    themePref: signal(ThemeSystem),
-    colorScheme: signal("system"),
-    fontFamily: signal(""),
-    fontSize: signal(13),
-    lineHeightPct: signal(155),
-    indentSize: signal(2),
-    useTabs: signal(false),
-    wordWrap: signal(false),
-    showMinimap: signal(true),
-    vimEnabled: signal(false),
-    showLineNumbers: signal(true),
+  themePref: signal(ThemeSystem),
+  colorScheme: signal("system"),
+  fontFamily: signal(""),
+  fontSize: signal(13),
+  lineHeightPct: signal(155),
+  indentSize: signal(2),
+  useTabs: signal(false),
+  wordWrap: signal(false),
+  showMinimap: signal(true),
+  vimEnabled: signal(false),
+  showLineNumbers: signal(true),
 }
 
 pub def settingsResolveDark(pref: ThemePref, sysDark: Bool): Bool = match pref {
-    ThemeSystem -> sysDark,
-    ThemeLight -> false,
-    ThemeDark -> true,
+  ThemeSystem -> sysDark,
+  ThemeLight -> false,
+  ThemeDark -> true,
 }
 
 pub def themePrefToString(pref: ThemePref): String = match pref {
-    ThemeSystem -> "system",
-    ThemeLight -> "light",
-    ThemeDark -> "dark",
+  ThemeSystem -> "system",
+  ThemeLight -> "light",
+  ThemeDark -> "dark",
 }
 
 pub def themePrefFromString(s: String): ThemePref =
-    if (s == "light") ThemeLight
-    else if (s == "dark") ThemeDark
-    else ThemeSystem
+  if (s == "light") ThemeLight
+  else if (s == "dark") ThemeDark
+  else ThemeSystem
 
 pub def settingsConfigPath(): String = {
-    let home = match getEnv("HOME") {
-        Some(h) if (strLen(h) > 0) -> h,
-        _ -> match getEnv("USERPROFILE") {
-            Some(h) if (strLen(h) > 0) -> h,
-            _ -> "",
-        },
-    };
-    if (strLen(home) == 0) ""
-    else pathJoin(pathJoin(pathJoin(home, ".config"), "tamp"), "settings.json")
+  let home = match getEnv("HOME") {
+    Some(h) if (strLen(h) > 0) -> h,
+    _ -> match getEnv("USERPROFILE") {
+      Some(h) if (strLen(h) > 0) -> h,
+      _ -> "",
+    },
+  };
+  if (strLen(home) == 0) ""
+  else pathJoin(pathJoin(pathJoin(home, ".config"), "tamp"), "settings.json")
 }
 
 def boolToJsonStr(b: Bool): String = if (b) "true" else "false"
 
 def jsonEscapeStr(s: String): String = {
-    let n = strLen(s);
-    let b = bytesNew();
-    for (i = 0) {
-        if (i < n) {
-            let ch = strByteAt(s, i) & 255;
-            if (ch == 34) { bytesPushStr(b, "\\\"") }
-            else if (ch == 92) { bytesPushStr(b, "\\\\") }
-            else if (ch == 10) { bytesPushStr(b, "\\n") }
-            else if (ch == 13) { bytesPushStr(b, "\\r") }
-            else if (ch == 9) { bytesPushStr(b, "\\t") }
-            else { bytesPushByte(b, ch) };
-            continue(i + 1)
-        } else ()
-    };
-    bytesToString(b)
+  let n = strLen(s);
+  let b = bytesNew();
+  for (i = 0) {
+    if (i < n) {
+      let ch = strByteAt(s, i) & 255;
+      if (ch == 34) { bytesPushStr(b, "\\\"") }
+      else if (ch == 92) { bytesPushStr(b, "\\\\") }
+      else if (ch == 10) { bytesPushStr(b, "\\n") }
+      else if (ch == 13) { bytesPushStr(b, "\\r") }
+      else if (ch == 9) { bytesPushStr(b, "\\t") }
+      else { bytesPushByte(b, ch) };
+      continue(i + 1)
+    } else ()
+  };
+  bytesToString(b)
 }
 
 pub def settingsSerializeJson(s: TampSettings): String =
-    "{\n"
-    + "  \"theme\": \"" + themePrefToString(peek(s.themePref)) + "\",\n"
-    + "  \"colorScheme\": \"" + jsonEscapeStr(normalizeColorSchemeId(peek(s.colorScheme))) + "\",\n"
-    + "  \"fontFamily\": \"" + jsonEscapeStr(settingsNormalizeFontFamily(peek(s.fontFamily))) + "\",\n"
-    + "  \"fontSize\": " + intToStr(settingsClampFontSize(peek(s.fontSize))) + ",\n"
-    + "  \"lineHeightPct\": " + intToStr(settingsClampLineHeightPct(peek(s.lineHeightPct))) + ",\n"
-    + "  \"indentSize\": " + intToStr(settingsClampIndentSize(peek(s.indentSize))) + ",\n"
-    + "  \"useTabs\": " + boolToJsonStr(peek(s.useTabs)) + ",\n"
-    + "  \"wordWrap\": " + boolToJsonStr(peek(s.wordWrap)) + ",\n"
-    + "  \"showMinimap\": " + boolToJsonStr(peek(s.showMinimap)) + ",\n"
-    + "  \"vimEnabled\": " + boolToJsonStr(peek(s.vimEnabled)) + ",\n"
-    + "  \"showLineNumbers\": " + boolToJsonStr(peek(s.showLineNumbers)) + "\n"
-    + "}\n"
+  "{\n"
+  + "  \"theme\": \"" + themePrefToString(peek(s.themePref)) + "\",\n"
+  + "  \"colorScheme\": \"" + jsonEscapeStr(normalizeColorSchemeId(peek(s.colorScheme))) + "\",\n"
+  + "  \"fontFamily\": \"" + jsonEscapeStr(settingsNormalizeFontFamily(peek(s.fontFamily))) + "\",\n"
+  + "  \"fontSize\": " + intToStr(settingsClampFontSize(peek(s.fontSize))) + ",\n"
+  + "  \"lineHeightPct\": " + intToStr(settingsClampLineHeightPct(peek(s.lineHeightPct))) + ",\n"
+  + "  \"indentSize\": " + intToStr(settingsClampIndentSize(peek(s.indentSize))) + ",\n"
+  + "  \"useTabs\": " + boolToJsonStr(peek(s.useTabs)) + ",\n"
+  + "  \"wordWrap\": " + boolToJsonStr(peek(s.wordWrap)) + ",\n"
+  + "  \"showMinimap\": " + boolToJsonStr(peek(s.showMinimap)) + ",\n"
+  + "  \"vimEnabled\": " + boolToJsonStr(peek(s.vimEnabled)) + ",\n"
+  + "  \"showLineNumbers\": " + boolToJsonStr(peek(s.showLineNumbers)) + "\n"
+  + "}\n"
 
 pub def settingsApplyJson(s: TampSettings, raw: String): Bool = {
-    match parseJson(raw) {
-        Ok(VObj(pairs)) -> {
-            let sawScheme = cell false;
-            for (k, v) in pairs {
-                if (k == "colorScheme") {
-                    match v {
-                        VStr(cs) -> {
-                            sawScheme <- true;
-                            let _ = setEq(s.colorScheme, normalizeColorSchemeId(cs));
-                            ()
-                        },
-                        _ -> (),
-                    }
-                } else if (k == "fontFamily") {
-                    match v {
-                        VStr(ff) -> {
-                            let _ = setEq(s.fontFamily, settingsNormalizeFontFamily(ff));
-                            ()
-                        },
-                        _ -> (),
-                    }
-                } else if (k == "theme") {
-                    match v {
-                        VStr(ts) -> {
-                            let pref = themePrefFromString(ts);
-                            let _ = setEq(s.themePref, pref);
-                            if (!(@sawScheme)) {
-                                let _ = setEq(s.colorScheme, normalizeColorSchemeId(ts));
-                                ()
-                            }
-                        },
-                        _ -> (),
-                    }
-                } else if (k == "fontSize") {
-                    match v {
-                        VInt(n) -> { let _ = setEq(s.fontSize, settingsClampFontSize(n)); () },
-                        VFloat(f) -> { let _ = setEq(s.fontSize, settingsClampFontSize(floatToInt(f))); () },
-                        _ -> (),
-                    }
-                } else if (k == "lineHeightPct") {
-                    match v {
-                        VInt(n) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(n)); () },
-                        VFloat(f) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(floatToInt(f))); () },
-                        _ -> (),
-                    }
-                } else if (k == "indentSize") {
-                    match v {
-                        VInt(n) -> { let _ = setEq(s.indentSize, settingsClampIndentSize(n)); () },
-                        _ -> (),
-                    }
-                } else if (k == "useTabs") {
-                    match v {
-                        VBool(b) -> { let _ = setEq(s.useTabs, b); () },
-                        _ -> (),
-                    }
-                } else if (k == "wordWrap") {
-                    match v {
-                        VBool(b) -> { let _ = setEq(s.wordWrap, b); () },
-                        _ -> (),
-                    }
-                } else if (k == "showMinimap") {
-                    match v {
-                        VBool(b) -> { let _ = setEq(s.showMinimap, b); () },
-                        _ -> (),
-                    }
-                } else if (k == "vimEnabled") {
-                    match v {
-                        VBool(b) -> { let _ = setEq(s.vimEnabled, b); () },
-                        _ -> (),
-                    }
-                } else if (k == "showLineNumbers") {
-                    match v {
-                        VBool(b) -> { let _ = setEq(s.showLineNumbers, b); () },
-                        _ -> (),
-                    }
-                }
-            };
-            true
-        },
-        _ -> false,
-    }
+  match parseJson(raw) {
+    Ok(VObj(pairs)) -> {
+      let sawScheme = cell false;
+      for (k, v) in pairs {
+        if (k == "colorScheme") {
+          match v {
+            VStr(cs) -> {
+              sawScheme <- true;
+              let _ = setEq(s.colorScheme, normalizeColorSchemeId(cs));
+              ()
+            },
+            _ -> (),
+          }
+        } else if (k == "fontFamily") {
+          match v {
+            VStr(ff) -> {
+              let _ = setEq(s.fontFamily, settingsNormalizeFontFamily(ff));
+              ()
+            },
+            _ -> (),
+          }
+        } else if (k == "theme") {
+          match v {
+            VStr(ts) -> {
+              let pref = themePrefFromString(ts);
+              let _ = setEq(s.themePref, pref);
+              if (!(@sawScheme)) {
+                let _ = setEq(s.colorScheme, normalizeColorSchemeId(ts));
+                ()
+              }
+            },
+            _ -> (),
+          }
+        } else if (k == "fontSize") {
+          match v {
+            VInt(n) -> { let _ = setEq(s.fontSize, settingsClampFontSize(n)); () },
+            VFloat(f) -> { let _ = setEq(s.fontSize, settingsClampFontSize(floatToInt(f))); () },
+            _ -> (),
+          }
+        } else if (k == "lineHeightPct") {
+          match v {
+            VInt(n) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(n)); () },
+            VFloat(f) -> { let _ = setEq(s.lineHeightPct, settingsClampLineHeightPct(floatToInt(f))); () },
+            _ -> (),
+          }
+        } else if (k == "indentSize") {
+          match v {
+            VInt(n) -> { let _ = setEq(s.indentSize, settingsClampIndentSize(n)); () },
+            _ -> (),
+          }
+        } else if (k == "useTabs") {
+          match v {
+            VBool(b) -> { let _ = setEq(s.useTabs, b); () },
+            _ -> (),
+          }
+        } else if (k == "wordWrap") {
+          match v {
+            VBool(b) -> { let _ = setEq(s.wordWrap, b); () },
+            _ -> (),
+          }
+        } else if (k == "showMinimap") {
+          match v {
+            VBool(b) -> { let _ = setEq(s.showMinimap, b); () },
+            _ -> (),
+          }
+        } else if (k == "vimEnabled") {
+          match v {
+            VBool(b) -> { let _ = setEq(s.vimEnabled, b); () },
+            _ -> (),
+          }
+        } else if (k == "showLineNumbers") {
+          match v {
+            VBool(b) -> { let _ = setEq(s.showLineNumbers, b); () },
+            _ -> (),
+          }
+        }
+      };
+      true
+    },
+    _ -> false,
+  }
 }
 
 pub def settingsLoadFromPath(s: TampSettings, path: String): Bool = {
-    if (strLen(path) == 0 || !fileExists(path)) false
-    else match readFile(path) {
-        Ok(raw) -> settingsApplyJson(s, raw),
-        Err(_) -> false,
-    }
+  if (strLen(path) == 0 || !fileExists(path)) false
+  else match readFile(path) {
+    Ok(raw) -> settingsApplyJson(s, raw),
+    Err(_) -> false,
+  }
 }
 
 pub def settingsSaveToPath(s: TampSettings, path: String): Bool = {
-    if (strLen(path) == 0) false
-    else {
-        let dir = pathDirname(path);
-        if (strLen(dir) > 0) {
-            let _ = mkdirAll(dir);
-            ()
-        };
-        match writeFileAtomic(path, settingsSerializeJson(s)) {
-            Ok(_) -> true,
-            Err(_) -> false,
-        }
+  if (strLen(path) == 0) false
+  else {
+    let dir = pathDirname(path);
+    if (strLen(dir) > 0) {
+      let _ = mkdirAll(dir);
+      ()
+    };
+    match writeFileAtomic(path, settingsSerializeJson(s)) {
+      Ok(_) -> true,
+      Err(_) -> false,
     }
+  }
 }
 
 pub def settingsLoadFromDisk(s: TampSettings): Bool =
-    settingsLoadFromPath(s, settingsConfigPath())
+  settingsLoadFromPath(s, settingsConfigPath())
 
 pub def settingsSaveToDisk(s: TampSettings): Bool =
-    settingsSaveToPath(s, settingsConfigPath())
+  settingsSaveToPath(s, settingsConfigPath())
 
 pub def settingsIndentUnit(s: TampSettings): String = {
-    if (peek(s.useTabs)) "\t"
-    else {
-        let n = settingsClampIndentSize(peek(s.indentSize));
-        if (n == 4) "    "
-        else if (n == 8) "        "
-        else "  "
-    }
+  if (peek(s.useTabs)) "\t"
+  else {
+    let n = settingsClampIndentSize(peek(s.indentSize));
+    if (n == 4) "    "
+    else if (n == 8) "        "
+    else "  "
+  }
 }

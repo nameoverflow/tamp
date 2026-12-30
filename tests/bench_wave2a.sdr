@@ -15,364 +15,364 @@ use sys.time.monotonicNanos
 use sys.gc.trim
 use carafe_ui.syntax.{HlTok, HtComment, HtString, HtProp}
 use tamp_io.{
-    streamSaveOpen, streamSaveWriteStr, streamSaveCommit, streamSaveAbort, hostProcessMemoryBytes
+  streamSaveOpen, streamSaveWriteStr, streamSaveCommit, streamSaveAbort, hostProcessMemoryBytes
 }
 use tamp.buffer.{
-    Selection, bufFromString, bufOpenMmap, bufSaveStreamingAtomic,
-    bufLen, bufLineCount, bufPieceCount, bufTreeHeight,
-    bufLineStartByte, bufGetLine, bufSlice, sliceViewportWindow,
-    bufSetSelection, bufSetSelectionsVec, bufSelectionsVec, bufSelectionCount,
-    bufInsertText, bufBackspace, bufUndo
+  Selection, bufFromString, bufOpenMmap, bufSaveStreamingAtomic,
+  bufLen, bufLineCount, bufPieceCount, bufTreeHeight,
+  bufLineStartByte, bufGetLine, bufSlice, sliceViewportWindow,
+  bufSetSelection, bufSetSelectionsVec, bufSelectionsVec, bufSelectionCount,
+  bufInsertText, bufBackspace, bufUndo
 }
 use tamp.highlight.{
-    lineHighlightCacheNew, highlightViewportWindow, hlCacheByteCheckpointCount, hlCacheEarlyStops
+  lineHighlightCacheNew, highlightViewportWindow, hlCacheByteCheckpointCount, hlCacheEarlyStops
 }
 use tamp.editor_view.editorVisibleCursorRange
 
 def assertOk(cond: Bool, msg: String): Void = {
-    if (!cond) { panic("BENCH ASSERT FAILED: " + msg) }
+  if (!cond) { panic("BENCH ASSERT FAILED: " + msg) }
 }
 
 def fmtMs(ns: Int): String = {
-    let us = ns / 1000;
-    let ms = us / 1000;
-    let rem = (us % 1000) / 10;
-    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
-    intToStr(ms) + "." + frac + " ms"
+  let us = ns / 1000;
+  let ms = us / 1000;
+  let rem = (us % 1000) / 10;
+  let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+  intToStr(ms) + "." + frac + " ms"
 }
 
 def fmtKb(bytes: Int): String = {
-    let kb10 = (bytes * 10) / 1024;
-    intToStr(kb10 / 10) + "." + intToStr(kb10 % 10) + " KB"
+  let kb10 = (bytes * 10) / 1024;
+  intToStr(kb10 / 10) + "." + intToStr(kb10 % 10) + " KB"
 }
 
 def fmtMb(bytes: Int): String = {
-    let mb100 = (bytes * 100) / 1048576;
-    let rem = mb100 % 100;
-    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
-    intToStr(mb100 / 100) + "." + frac + " MB"
+  let mb100 = (bytes * 100) / 1048576;
+  let rem = mb100 % 100;
+  let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+  intToStr(mb100 / 100) + "." + frac + " MB"
 }
 
 /// Generate a multi-hundred-MB log file directly to disk using our 64KB streaming writer (zero RAM bloat).
 def generateLargeLogFile(path: String, targetMb: Int): Int = {
-    // Build a 64KB block of realistic 64-byte log lines (1024 lines per 64KB block)
-    let blkB = bytesNew();
-    for (i = 0) {
-        if (i < 1024) {
-            bytesPushStr(blkB, "2026-12-30T18:00:00Z INFO  [worker-04] req=00001234 status=200\n"); // 63 bytes
-            continue(i + 1)
-        } else ()
-    };
-    let block64k = bytesToString(blkB);
-    let blockLen = strLen(block64k);
-    let totalBlocks = (targetMb * 1048576 + blockLen - 1) / blockLen;
+  // Build a 64KB block of realistic 64-byte log lines (1024 lines per 64KB block)
+  let blkB = bytesNew();
+  for (i = 0) {
+    if (i < 1024) {
+      bytesPushStr(blkB, "2026-12-30T18:00:00Z INFO  [worker-04] req=00001234 status=200\n"); // 63 bytes
+      continue(i + 1)
+    } else ()
+  };
+  let block64k = bytesToString(blkB);
+  let blockLen = strLen(block64k);
+  let totalBlocks = (targetMb * 1048576 + blockLen - 1) / blockLen;
 
-    match streamSaveOpen(path) {
-        Err(e) -> panic("gen log open failed: " + e),
-        Ok(w) -> {
-            for (b = 0) {
-                if (b < totalBlocks) {
-                    match streamSaveWriteStr(w, block64k, 0, blockLen) {
-                        Err(e) -> { streamSaveAbort(w); panic("gen log write failed: " + e) },
-                        Ok(_) -> (),
-                    };
-                    continue(b + 1)
-                } else ()
-            };
-            match streamSaveCommit(w) {
-                Err(e) -> panic("gen log commit failed: " + e),
-                Ok(_) -> totalBlocks * blockLen,
-            }
-        },
-    }
+  match streamSaveOpen(path) {
+    Err(e) -> panic("gen log open failed: " + e),
+    Ok(w) -> {
+      for (b = 0) {
+        if (b < totalBlocks) {
+          match streamSaveWriteStr(w, block64k, 0, blockLen) {
+            Err(e) -> { streamSaveAbort(w); panic("gen log write failed: " + e) },
+            Ok(_) -> (),
+          };
+          continue(b + 1)
+        } else ()
+      };
+      match streamSaveCommit(w) {
+        Err(e) -> panic("gen log commit failed: " + e),
+        Ok(_) -> totalBlocks * blockLen,
+      }
+    },
+  }
 }
 
 /// Benchmark 1: 512MB & 1GB Normal Log File (Cold Open, Mid Insert/Delete, Streaming Save Peak RAM)
 def benchLargeLog(targetMb: Int): Void = {
-    let path = "/tmp/tamp_bench_" + intToStr(targetMb) + "mb.log";
-    let savePath = "/tmp/tamp_bench_" + intToStr(targetMb) + "mb_saved.log";
-    let writtenBytes = generateLargeLogFile(path, targetMb);
+  let path = "/tmp/tamp_bench_" + intToStr(targetMb) + "mb.log";
+  let savePath = "/tmp/tamp_bench_" + intToStr(targetMb) + "mb_saved.log";
+  let writtenBytes = generateLargeLogFile(path, targetMb);
 
-    trim();
-    let memBeforeOpen = hostProcessMemoryBytes();
-    let tOpen0 = monotonicNanos();
-    let buf = match bufOpenMmap(path) {
-        Err(e) -> panic("bench mmap open failed: " + e),
-        Ok(b) -> b,
-    };
-    let tOpenNs = monotonicNanos() - tOpen0;
-    let memAfterOpen = hostProcessMemoryBytes();
+  trim();
+  let memBeforeOpen = hostProcessMemoryBytes();
+  let tOpen0 = monotonicNanos();
+  let buf = match bufOpenMmap(path) {
+    Err(e) -> panic("bench mmap open failed: " + e),
+    Ok(b) -> b,
+  };
+  let tOpenNs = monotonicNanos() - tOpen0;
+  let memAfterOpen = hostProcessMemoryBytes();
 
-    let totalLen = bufLen(buf);
-    let lineCount = bufLineCount(buf);
-    assertOk(totalLen == writtenBytes, "opened byte len matches generated file");
-    assertOk(lineCount > 1000000, "multi-million line count");
+  let totalLen = bufLen(buf);
+  let lineCount = bufLineCount(buf);
+  assertOk(totalLen == writtenBytes, "opened byte len matches generated file");
+  assertOk(lineCount > 1000000, "multi-million line count");
 
-    // Middle-of-file insert + delete (around lineCount / 2)
-    let midLine = lineCount / 2;
-    let tMid0 = monotonicNanos();
-    let midOff = bufLineStartByte(buf, midLine);
-    bufSetSelection(buf, midOff, midOff);
-    bufInsertText(buf, "X");
-    let tInsNs = monotonicNanos() - tMid0;
-    assertOk(bufLen(buf) == totalLen + 1, "mid insert +1 byte");
+  // Middle-of-file insert + delete (around lineCount / 2)
+  let midLine = lineCount / 2;
+  let tMid0 = monotonicNanos();
+  let midOff = bufLineStartByte(buf, midLine);
+  bufSetSelection(buf, midOff, midOff);
+  bufInsertText(buf, "X");
+  let tInsNs = monotonicNanos() - tMid0;
+  assertOk(bufLen(buf) == totalLen + 1, "mid insert +1 byte");
 
-    let tDel0 = monotonicNanos();
-    bufBackspace(buf);
-    let tDelNs = monotonicNanos() - tDel0;
-    assertOk(bufLen(buf) == totalLen, "mid delete restored exact len");
+  let tDel0 = monotonicNanos();
+  bufBackspace(buf);
+  let tDelNs = monotonicNanos() - tDel0;
+  assertOk(bufLen(buf) == totalLen, "mid delete restored exact len");
 
-    // Re-apply a 1-byte modification in the middle and test Streaming Atomic Save + peak RAM delta!
-    bufSetSelection(buf, midOff, midOff);
-    bufInsertText(buf, "!");
-    assertOk(bufLen(buf) == totalLen + 1, "1-byte edit ready for save");
+  // Re-apply a 1-byte modification in the middle and test Streaming Atomic Save + peak RAM delta!
+  bufSetSelection(buf, midOff, midOff);
+  bufInsertText(buf, "!");
+  assertOk(bufLen(buf) == totalLen + 1, "1-byte edit ready for save");
 
-    trim();
-    let memBeforeSave = hostProcessMemoryBytes();
-    let tSave0 = monotonicNanos();
-    match bufSaveStreamingAtomic(buf, savePath) {
-        Err(e) -> panic("streaming save failed: " + e),
-        Ok(_) -> (),
-    };
-    let tSaveNs = monotonicNanos() - tSave0;
-    let memAfterSave = hostProcessMemoryBytes();
-    let saveMemDelta = if (memAfterSave > memBeforeSave) memAfterSave - memBeforeSave else 0;
+  trim();
+  let memBeforeSave = hostProcessMemoryBytes();
+  let tSave0 = monotonicNanos();
+  match bufSaveStreamingAtomic(buf, savePath) {
+    Err(e) -> panic("streaming save failed: " + e),
+    Ok(_) -> (),
+  };
+  let tSaveNs = monotonicNanos() - tSave0;
+  let memAfterSave = hostProcessMemoryBytes();
+  let saveMemDelta = if (memAfterSave > memBeforeSave) memAfterSave - memBeforeSave else 0;
 
-    // Verify saved file exact byte size and mid-file byte '!' via fresh mmap
-    match fileSize(savePath) {
-        Some(sz) -> assertOk(sz == totalLen + 1, "saved file exact size == orig + 1"),
-        None -> panic("saved file missing"),
-    };
-    match bufOpenMmap(savePath) {
-        Err(e) -> panic("verify reopen failed: " + e),
-        Ok(vbuf) -> {
-            assertOk(bufSlice(vbuf, midOff, midOff + 1) == "!", "verified persisted 1-byte edit at middle of file")
-        },
-    };
-    assertOk(saveMemDelta < 4194304, "streaming save RAM delta strictly < 4MB");
+  // Verify saved file exact byte size and mid-file byte '!' via fresh mmap
+  match fileSize(savePath) {
+    Some(sz) -> assertOk(sz == totalLen + 1, "saved file exact size == orig + 1"),
+    None -> panic("saved file missing"),
+  };
+  match bufOpenMmap(savePath) {
+    Err(e) -> panic("verify reopen failed: " + e),
+    Ok(vbuf) -> {
+      assertOk(bufSlice(vbuf, midOff, midOff + 1) == "!", "verified persisted 1-byte edit at middle of file")
+    },
+  };
+  assertOk(saveMemDelta < 4194304, "streaming save RAM delta strictly < 4MB");
 
-    printLn(
-        "[BENCH-LOG " + intToStr(targetMb) + "MB] size=" + fmtMb(totalLen)
-        + " lines=" + intToStr(lineCount)
-        + " pieces=" + intToStr(bufPieceCount(buf))
-        + " height=" + intToStr(bufTreeHeight(buf))
-        + " | coldOpen=" + fmtMs(tOpenNs)
-        + " (openRAM+" + fmtMb(if (memAfterOpen > memBeforeOpen) memAfterOpen - memBeforeOpen else 0) + ")"
-        + " | midInsert=" + intToStr(tInsNs / 1000) + "us"
-        + " | midDelete=" + intToStr(tDelNs / 1000) + "us"
-        + " | streamSave=" + fmtMs(tSaveNs)
-        + " (saveRAMDelta=" + fmtKb(saveMemDelta) + ")"
-    );
+  printLn(
+    "[BENCH-LOG " + intToStr(targetMb) + "MB] size=" + fmtMb(totalLen)
+    + " lines=" + intToStr(lineCount)
+    + " pieces=" + intToStr(bufPieceCount(buf))
+    + " height=" + intToStr(bufTreeHeight(buf))
+    + " | coldOpen=" + fmtMs(tOpenNs)
+    + " (openRAM+" + fmtMb(if (memAfterOpen > memBeforeOpen) memAfterOpen - memBeforeOpen else 0) + ")"
+    + " | midInsert=" + intToStr(tInsNs / 1000) + "us"
+    + " | midDelete=" + intToStr(tDelNs / 1000) + "us"
+    + " | streamSave=" + fmtMs(tSaveNs)
+    + " (saveRAMDelta=" + fmtKb(saveMemDelta) + ")"
+  );
 
-    let _ = removeFile(path);
-    let _ = removeFile(savePath)
+  let _ = removeFile(path);
+  let _ = removeFile(savePath)
 }
 
 /// Benchmark 2: 128 MB Single-Line (0-Newline) File + 50MB Mid-Line Scroll + 4KB Checkpoint Correctness
 def benchMegaSingleLine128MB(): Void = {
-    let path = "/tmp/tamp_bench_128mb_single_line.js";
-    // Construct a 128MB single-line JS file with ZERO newlines:
-    //   [0 .. 50MB): valid JS statements `let a=1;const b=2;`
-    //   at byte 50,000,000: opens a block comment `/* comment_at_50mb ...` spanning 200KB, then closes `*/`
-    //   at byte 50,300,000: opens a string `"str_at_50_3mb ...` spanning 200KB, then closes `"`
-    //   remainder up to 128MB: valid JS statements
-    let unit = "let x=1234;const y=5678;foo(x,y);"; // 33 bytes
-    let blkB = bytesNew();
-    for () {
-        if (bytesLen(blkB) + 33 <= 65536) { bytesPushStr(blkB, unit); continue() } else ()
-    };
-    for () {
-        if (bytesLen(blkB) < 65536) { bytesPushStr(blkB, " "); continue() } else ()
-    };
-    let codeBlock64k = bytesToString(blkB); // exact 65536B, 0 newlines
+  let path = "/tmp/tamp_bench_128mb_single_line.js";
+  // Construct a 128MB single-line JS file with ZERO newlines:
+  //   [0 .. 50MB): valid JS statements `let a=1;const b=2;`
+  //   at byte 50,000,000: opens a block comment `/* comment_at_50mb ...` spanning 200KB, then closes `*/`
+  //   at byte 50,300,000: opens a string `"str_at_50_3mb ...` spanning 200KB, then closes `"`
+  //   remainder up to 128MB: valid JS statements
+  let unit = "let x=1234;const y=5678;foo(x,y);"; // 33 bytes
+  let blkB = bytesNew();
+  for () {
+    if (bytesLen(blkB) + 33 <= 65536) { bytesPushStr(blkB, unit); continue() } else ()
+  };
+  for () {
+    if (bytesLen(blkB) < 65536) { bytesPushStr(blkB, " "); continue() } else ()
+  };
+  let codeBlock64k = bytesToString(blkB); // exact 65536B, 0 newlines
 
-    let commB = bytesNew();
-    for (ci = 0) {
-        if (ci < 2048) { bytesPushStr(commB, "still_inside_50mb_block_comment_"); continue(ci + 1) } else ()
-    }; // 65536B
-    let commBody64k = bytesToString(commB);
+  let commB = bytesNew();
+  for (ci = 0) {
+    if (ci < 2048) { bytesPushStr(commB, "still_inside_50mb_block_comment_"); continue(ci + 1) } else ()
+  }; // 65536B
+  let commBody64k = bytesToString(commB);
 
-    let strB = bytesNew();
-    for (si = 0) {
-        if (si < 2048) { bytesPushStr(strB, "still_inside_50mb_string_values_"); continue(si + 1) } else ()
-    }; // 65536B
-    let strBody64k = bytesToString(strB);
+  let strB = bytesNew();
+  for (si = 0) {
+    if (si < 2048) { bytesPushStr(strB, "still_inside_50mb_string_values_"); continue(si + 1) } else ()
+  }; // 65536B
+  let strBody64k = bytesToString(strB);
 
-    // 763 * 65536 = 50,003,968 bytes (~50MB)
-    let prefixBlocks = 763;
-    let totalBlocks = 2048; // 128 MB
-    let commentStartByte = prefixBlocks * 65536;
-    let stringStartByte = (prefixBlocks + 4) * 65536;
+  // 763 * 65536 = 50,003,968 bytes (~50MB)
+  let prefixBlocks = 763;
+  let totalBlocks = 2048; // 128 MB
+  let commentStartByte = prefixBlocks * 65536;
+  let stringStartByte = (prefixBlocks + 4) * 65536;
 
-    match streamSaveOpen(path) {
-        Err(e) -> panic("gen single-line open failed: " + e),
-        Ok(w) -> {
-            for (b = 0) {
-                if (b < totalBlocks) {
-                    let blk = if (b == prefixBlocks) {
-                        "/*" + strSlice(commBody64k, 2, 65536)
-                    } else if (b == prefixBlocks + 1 || b == prefixBlocks + 2) {
-                        commBody64k
-                    } else if (b == prefixBlocks + 3) {
-                        strSlice(commBody64k, 0, 65534) + "*/"
-                    } else if (b == prefixBlocks + 4) {
-                        "let s=\"" + strSlice(strBody64k, 7, 65536)
-                    } else if (b == prefixBlocks + 5 || b == prefixBlocks + 6) {
-                        strBody64k
-                    } else if (b == prefixBlocks + 7) {
-                        strSlice(strBody64k, 0, 65534) + "\";"
-                    } else {
-                        codeBlock64k
-                    };
-                    match streamSaveWriteStr(w, blk, 0, 65536) {
-                        Err(e) -> { streamSaveAbort(w); panic("gen single-line write failed: " + e) },
-                        Ok(_) -> (),
-                    };
-                    continue(b + 1)
-                } else ()
-            };
-            match streamSaveCommit(w) {
-                Err(e) -> panic("gen single-line commit failed: " + e),
-                Ok(_) -> (),
-            }
-        },
-    };
-
-    let tOpen0 = monotonicNanos();
-    let buf = match bufOpenMmap(path) {
-        Err(e) -> panic("single-line mmap open failed: " + e),
-        Ok(b) -> b,
-    };
-    let tOpenNs = monotonicNanos() - tOpen0;
-    assertOk(bufLineCount(buf) == 1, "128MB file has strictly 1 line (0 newlines)");
-    assertOk(bufLen(buf) == 128 * 1048576, "128MB exact length");
-
-    let cache = lineHighlightCacheNew();
-
-    // 1. Scroll to 50MB + 100KB (deep INSIDE the `/* ... */` comment opened at 50MB!)
-    let probeCommentCol = commentStartByte + 100000;
-    let tFirstJump0 = monotonicNanos();
-    let (cwStart, cwEnd, cwText) = sliceViewportWindow(buf, 0, probeCommentCol, 160);
-    let commToks = highlightViewportWindow(cache, buf, "js", 0, cwStart, cwEnd);
-    let tFirstJumpNs = monotonicNanos() - tFirstJump0;
-    assertOk(strLen(cwText) == 160, "viewport window sliced strictly 160 bytes without materializing 128MB line");
-    let allComment = cell true;
-    for (tk, _) in commToks { if (tk != HtComment) { allComment <- false } };
-    assertOk(@allComment, "50MB+100KB window MUST be 100% HtComment from 4KB checkpoint");
-
-    // 2. Scroll to 50.3MB + 100KB (deep INSIDE the `"..."` string opened after the comment closed!)
-    let probeStrCol = stringStartByte + 100000;
-    let (swStart, swEnd, _) = sliceViewportWindow(buf, 0, probeStrCol, 160);
-    let strToks = highlightViewportWindow(cache, buf, "js", 0, swStart, swEnd);
-    let allStr = cell true;
-    for (tk, _) in strToks { if (tk != HtString) { allStr <- false } };
-    assertOk(@allStr, "50.3MB+100KB window MUST be 100% HtString from 4KB checkpoint");
-
-    // 3. Measure steady-state horizontal scrolling single-frame latency around 50MB (100 consecutive frames!)
-    let tFrame0 = monotonicNanos();
-    for (f = 0) {
-        if (f < 100) {
-            let col = probeCommentCol + f * 17;
-            let (ws, we, _) = sliceViewportWindow(buf, 0, col, 160);
-            let _ = highlightViewportWindow(cache, buf, "js", 0, ws, we);
-            continue(f + 1)
+  match streamSaveOpen(path) {
+    Err(e) -> panic("gen single-line open failed: " + e),
+    Ok(w) -> {
+      for (b = 0) {
+        if (b < totalBlocks) {
+          let blk = if (b == prefixBlocks) {
+            "/*" + strSlice(commBody64k, 2, 65536)
+          } else if (b == prefixBlocks + 1 || b == prefixBlocks + 2) {
+            commBody64k
+          } else if (b == prefixBlocks + 3) {
+            strSlice(commBody64k, 0, 65534) + "*/"
+          } else if (b == prefixBlocks + 4) {
+            "let s=\"" + strSlice(strBody64k, 7, 65536)
+          } else if (b == prefixBlocks + 5 || b == prefixBlocks + 6) {
+            strBody64k
+          } else if (b == prefixBlocks + 7) {
+            strSlice(strBody64k, 0, 65534) + "\";"
+          } else {
+            codeBlock64k
+          };
+          match streamSaveWriteStr(w, blk, 0, 65536) {
+            Err(e) -> { streamSaveAbort(w); panic("gen single-line write failed: " + e) },
+            Ok(_) -> (),
+          };
+          continue(b + 1)
         } else ()
-    };
-    let tAvgFrameUs = (monotonicNanos() - tFrame0) / 100 / 1000;
+      };
+      match streamSaveCommit(w) {
+        Err(e) -> panic("gen single-line commit failed: " + e),
+        Ok(_) -> (),
+      }
+    },
+  };
 
-    // 4. Test localized 1-byte same-length edit inside 50MB comment -> verify Early-Stop!
-    let stopsBefore = hlCacheEarlyStops(cache);
-    bufSetSelection(buf, probeCommentCol, probeCommentCol + 1);
-    bufInsertText(buf, "Z");
-    let (wsAfter, weAfter, _) = sliceViewportWindow(buf, 0, probeCommentCol, 160);
-    let _ = highlightViewportWindow(cache, buf, "js", 0, wsAfter, weAfter);
-    assertOk(hlCacheEarlyStops(cache) > stopsBefore, "same-length edit inside 50MB comment triggered 4KB Early-Stop");
+  let tOpen0 = monotonicNanos();
+  let buf = match bufOpenMmap(path) {
+    Err(e) -> panic("single-line mmap open failed: " + e),
+    Ok(b) -> b,
+  };
+  let tOpenNs = monotonicNanos() - tOpen0;
+  assertOk(bufLineCount(buf) == 1, "128MB file has strictly 1 line (0 newlines)");
+  assertOk(bufLen(buf) == 128 * 1048576, "128MB exact length");
 
-    printLn(
-        "[BENCH-SINGLELINE 128MB] lines=1 bytes=" + fmtMb(bufLen(buf))
-        + " | coldOpen=" + fmtMs(tOpenNs)
-        + " | 50MB-checkpointWarmup=" + fmtMs(tFirstJumpNs)
-        + " (checkpoints=" + intToStr(hlCacheByteCheckpointCount(cache)) + ")"
-        + " | steadyFrame@50MB=" + intToStr(tAvgFrameUs) + "us"
-        + " | comment@50MB=OK string@50.3MB=OK earlyStop=OK"
-    );
+  let cache = lineHighlightCacheNew();
 
-    let _ = removeFile(path)
+  // 1. Scroll to 50MB + 100KB (deep INSIDE the `/* ... */` comment opened at 50MB!)
+  let probeCommentCol = commentStartByte + 100000;
+  let tFirstJump0 = monotonicNanos();
+  let (cwStart, cwEnd, cwText) = sliceViewportWindow(buf, 0, probeCommentCol, 160);
+  let commToks = highlightViewportWindow(cache, buf, "js", 0, cwStart, cwEnd);
+  let tFirstJumpNs = monotonicNanos() - tFirstJump0;
+  assertOk(strLen(cwText) == 160, "viewport window sliced strictly 160 bytes without materializing 128MB line");
+  let allComment = cell true;
+  for (tk, _) in commToks { if (tk != HtComment) { allComment <- false } };
+  assertOk(@allComment, "50MB+100KB window MUST be 100% HtComment from 4KB checkpoint");
+
+  // 2. Scroll to 50.3MB + 100KB (deep INSIDE the `"..."` string opened after the comment closed!)
+  let probeStrCol = stringStartByte + 100000;
+  let (swStart, swEnd, _) = sliceViewportWindow(buf, 0, probeStrCol, 160);
+  let strToks = highlightViewportWindow(cache, buf, "js", 0, swStart, swEnd);
+  let allStr = cell true;
+  for (tk, _) in strToks { if (tk != HtString) { allStr <- false } };
+  assertOk(@allStr, "50.3MB+100KB window MUST be 100% HtString from 4KB checkpoint");
+
+  // 3. Measure steady-state horizontal scrolling single-frame latency around 50MB (100 consecutive frames!)
+  let tFrame0 = monotonicNanos();
+  for (f = 0) {
+    if (f < 100) {
+      let col = probeCommentCol + f * 17;
+      let (ws, we, _) = sliceViewportWindow(buf, 0, col, 160);
+      let _ = highlightViewportWindow(cache, buf, "js", 0, ws, we);
+      continue(f + 1)
+    } else ()
+  };
+  let tAvgFrameUs = (monotonicNanos() - tFrame0) / 100 / 1000;
+
+  // 4. Test localized 1-byte same-length edit inside 50MB comment -> verify Early-Stop!
+  let stopsBefore = hlCacheEarlyStops(cache);
+  bufSetSelection(buf, probeCommentCol, probeCommentCol + 1);
+  bufInsertText(buf, "Z");
+  let (wsAfter, weAfter, _) = sliceViewportWindow(buf, 0, probeCommentCol, 160);
+  let _ = highlightViewportWindow(cache, buf, "js", 0, wsAfter, weAfter);
+  assertOk(hlCacheEarlyStops(cache) > stopsBefore, "same-length edit inside 50MB comment triggered 4KB Early-Stop");
+
+  printLn(
+    "[BENCH-SINGLELINE 128MB] lines=1 bytes=" + fmtMb(bufLen(buf))
+    + " | coldOpen=" + fmtMs(tOpenNs)
+    + " | 50MB-checkpointWarmup=" + fmtMs(tFirstJumpNs)
+    + " (checkpoints=" + intToStr(hlCacheByteCheckpointCount(cache)) + ")"
+    + " | steadyFrame@50MB=" + intToStr(tAvgFrameUs) + "us"
+    + " | comment@50MB=OK string@50.3MB=OK earlyStop=OK"
+  );
+
+  let _ = removeFile(path)
 }
 
 /// Benchmark 3: 100,000 Cursors Simultaneous Insert + 1-Step Undo + Viewport Clipping
 def bench100kCursors(): Void = {
-    let b = bytesNew();
-    for (i = 0) {
-        if (i < 100000) {
-            bytesPushStr(b, "row_000000: val=foo;\n"); // 21 bytes per line -> 2.1 MB total
-            continue(i + 1)
-        } else ()
-    };
-    let text = bytesToString(b);
-    let origLen = strLen(text);
-    let buf = bufFromString(text);
+  let b = bytesNew();
+  for (i = 0) {
+    if (i < 100000) {
+      bytesPushStr(b, "row_000000: val=foo;\n"); // 21 bytes per line -> 2.1 MB total
+      continue(i + 1)
+    } else ()
+  };
+  let text = bytesToString(b);
+  let origLen = strLen(text);
+  let buf = bufFromString(text);
 
-    // Place 100,000 sorted cursors (one on every line right after `val=`)
-    let sels: Vec Selection = vecNew();
-    for (k = 0) {
-        if (k < 100000) {
-            let pos = k * 21 + 16; // points at "foo"
-            vecPush(sels, Selection { anchor: pos, cursor: pos + 3 });
-            continue(k + 1)
-        } else ()
-    };
-    let tSet0 = monotonicNanos();
-    bufSetSelectionsVec(buf, sels);
-    let tSetNs = monotonicNanos() - tSet0;
-    assertOk(bufSelectionCount(buf) == 100000, "100,000 cursors active");
+  // Place 100,000 sorted cursors (one on every line right after `val=`)
+  let sels: Vec Selection = vecNew();
+  for (k = 0) {
+    if (k < 100000) {
+      let pos = k * 21 + 16; // points at "foo"
+      vecPush(sels, Selection { anchor: pos, cursor: pos + 3 });
+      continue(k + 1)
+    } else ()
+  };
+  let tSet0 = monotonicNanos();
+  bufSetSelectionsVec(buf, sels);
+  let tSetNs = monotonicNanos() - tSet0;
+  assertOk(bufSelectionCount(buf) == 100000, "100,000 cursors active");
 
-    // 1. Simultaneous replace across ALL 100,000 cursors in ONE O(P + K) vectorized SumTree pass!
-    let tEdit0 = monotonicNanos();
-    bufInsertText(buf, "BAR_42");
-    let tEditNs = monotonicNanos() - tEdit0;
-    assertOk(bufLen(buf) == origLen + 300000, "exact +300,000 byte delta across 100k cursors");
-    assertOk(bufSelectionCount(buf) == 100000, "still 100,000 cursors active after edit");
-    assertOk(bufGetLine(buf, 0) == "row_000000: val=BAR_42;", "line 0 replaced");
-    assertOk(bufGetLine(buf, 50000) == "row_000000: val=BAR_42;", "line 50,000 replaced");
-    assertOk(bufGetLine(buf, 99999) == "row_000000: val=BAR_42;", "line 99,999 replaced");
+  // 1. Simultaneous replace across ALL 100,000 cursors in ONE O(P + K) vectorized SumTree pass!
+  let tEdit0 = monotonicNanos();
+  bufInsertText(buf, "BAR_42");
+  let tEditNs = monotonicNanos() - tEdit0;
+  assertOk(bufLen(buf) == origLen + 300000, "exact +300,000 byte delta across 100k cursors");
+  assertOk(bufSelectionCount(buf) == 100000, "still 100,000 cursors active after edit");
+  assertOk(bufGetLine(buf, 0) == "row_000000: val=BAR_42;", "line 0 replaced");
+  assertOk(bufGetLine(buf, 50000) == "row_000000: val=BAR_42;", "line 50,000 replaced");
+  assertOk(bufGetLine(buf, 99999) == "row_000000: val=BAR_42;", "line 99,999 replaced");
 
-    // 2. Measure O(log K) viewport cursor clipping for 40 visible lines out of 100,000!
-    let vStart = bufLineStartByte(buf, 50000);
-    let vEnd = bufLineStartByte(buf, 50040) - 1;
-    let tClip0 = monotonicNanos();
-    let clippedCount = for (clipIter = 0, lastCount = 0) {
-        if (clipIter < 1000) {
-            let (lo, hi) = editorVisibleCursorRange(bufSelectionsVec(buf), vStart, vEnd, bufLen(buf));
-            continue(clipIter + 1, hi - lo)
-        } else lastCount
-    };
-    let tClipAvgNs = (monotonicNanos() - tClip0) / 1000;
-    assertOk(clippedCount == 40, "viewport clipped 100,000 cursors down to exactly 40");
+  // 2. Measure O(log K) viewport cursor clipping for 40 visible lines out of 100,000!
+  let vStart = bufLineStartByte(buf, 50000);
+  let vEnd = bufLineStartByte(buf, 50040) - 1;
+  let tClip0 = monotonicNanos();
+  let clippedCount = for (clipIter = 0, lastCount = 0) {
+    if (clipIter < 1000) {
+      let (lo, hi) = editorVisibleCursorRange(bufSelectionsVec(buf), vStart, vEnd, bufLen(buf));
+      continue(clipIter + 1, hi - lo)
+    } else lastCount
+  };
+  let tClipAvgNs = (monotonicNanos() - tClip0) / 1000;
+  assertOk(clippedCount == 40, "viewport clipped 100,000 cursors down to exactly 40");
 
-    // 3. Single-step O(1) structural-sharing Undo of all 100,000 edits!
-    let tUndo0 = monotonicNanos();
-    let okUndo = bufUndo(buf);
-    let tUndoNs = monotonicNanos() - tUndo0;
-    assertOk(okUndo, "undo succeeded");
-    assertOk(bufLen(buf) == origLen, "1-step Undo restored exact original byte length");
-    assertOk(bufSelectionCount(buf) == 100000, "1-step Undo restored all 100,000 selections");
-    assertOk(bufGetLine(buf, 50000) == "row_000000: val=foo;", "line 50,000 restored");
+  // 3. Single-step O(1) structural-sharing Undo of all 100,000 edits!
+  let tUndo0 = monotonicNanos();
+  let okUndo = bufUndo(buf);
+  let tUndoNs = monotonicNanos() - tUndo0;
+  assertOk(okUndo, "undo succeeded");
+  assertOk(bufLen(buf) == origLen, "1-step Undo restored exact original byte length");
+  assertOk(bufSelectionCount(buf) == 100000, "1-step Undo restored all 100,000 selections");
+  assertOk(bufGetLine(buf, 50000) == "row_000000: val=foo;", "line 50,000 restored");
 
-    printLn(
-        "[BENCH-100K-CURSORS] cursors=100000"
-        + " | setSels=" + fmtMs(tSetNs)
-        + " | simultaneousInsert=" + fmtMs(tEditNs)
-        + " | 1-stepUndo=" + fmtMs(tUndoNs)
-        + " | viewportClip40=" + intToStr(tClipAvgNs) + "ns"
-    )
+  printLn(
+    "[BENCH-100K-CURSORS] cursors=100000"
+    + " | setSels=" + fmtMs(tSetNs)
+    + " | simultaneousInsert=" + fmtMs(tEditNs)
+    + " | 1-stepUndo=" + fmtMs(tUndoNs)
+    + " | viewportClip40=" + intToStr(tClipAvgNs) + "ns"
+  )
 }
 
 pub def main(): Void = {
-    printLn("=== tamp Wave 2A Real-Machine Hardcore Benchmarks ===");
-    benchLargeLog(512);
-    benchLargeLog(1024);
-    benchMegaSingleLine128MB();
-    bench100kCursors();
-    printLn("=== ALL WAVE 2A BENCHMARKS PASSED ===")
+  printLn("=== tamp Wave 2A Real-Machine Hardcore Benchmarks ===");
+  benchLargeLog(512);
+  benchLargeLog(1024);
+  benchMegaSingleLine128MB();
+  bench100kCursors();
+  printLn("=== ALL WAVE 2A BENCHMARKS PASSED ===")
 }

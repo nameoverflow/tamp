@@ -18,32 +18,32 @@ use std.result.{Result, Ok, Err}
 use std.list.listRev
 use std.vec.{Vec, vecNew, vecWithCap, vecLen, vecGet, vecAt, vecPush, vecSet}
 use std.bytes.{
-    Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet,
-    bytesPushByte, bytesPushStr, bytesPushImmSlice, bytesToString, bytesFreeze,
-    immBytesLen, immBytesGet, immBytesSlice, immBytesFromString, immBytesSliceToString,
-    immBytesEqStrAt
+  Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet,
+  bytesPushByte, bytesPushStr, bytesPushImmSlice, bytesToString, bytesFreeze,
+  immBytesLen, immBytesGet, immBytesSlice, immBytesFromString, immBytesSliceToString,
+  immBytesEqStrAt
 }
 use std.bits.{popCount, trailingZeros}
 use std.simd.{U8x16, splat, (==~), simdLoadImmBytes4x16, simdU8x16Bitmask}
 use std.conc.{numCpu, parMap}
 use sys.fs.{
-    ReadFd, readFdOpen, readFdReadAt, fileSize, mmapBytes, readFileBytes
+  ReadFd, readFdOpen, readFdReadAt, fileSize, mmapBytes, readFileBytes
 }
 use sys.time.monotonicNanos
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
 use tamp.sumtree.{PieceSource, SrcOrig, SrcAdd, SrcTail}
 use tamp.buffer.{
-    TextBuffer, OrigBacking, OrigStr, OrigMmap, Selection, EditDelta,
-    bufLen, bufLineCount, bufVersion, bufLineRange, bufByteToLine, bufSlice,
-    bufIsUnmodifiedOrig, bufOrigImmBytes, bufTailSegment, bufForEachPiece,
-    bufEditDeltasSince, bufSetSelectionsVec, bufReplaceRangesVectorized,
-    bufAppendTailImm, bufAppendTailBytes, bufResetFromTailImm,
-    immBytesFindNthNlSimd
+  TextBuffer, OrigBacking, OrigStr, OrigMmap, Selection, EditDelta,
+  bufLen, bufLineCount, bufVersion, bufLineRange, bufByteToLine, bufSlice,
+  bufIsUnmodifiedOrig, bufOrigImmBytes, bufTailSegment, bufForEachPiece,
+  bufEditDeltasSince, bufSetSelectionsVec, bufReplaceRangesVectorized,
+  bufAppendTailImm, bufAppendTailBytes, bufResetFromTailImm,
+  immBytesFindNthNlSimd
 }
 use tamp.filter_lens_kernel.{
-    lensClampDispRow, lensValidateMonotonicStep,
-    lensMapDispColToSrcByte, lensMapSrcByteToDispCol,
-    lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
+  lensClampDispRow, lensValidateMonotonicStep,
+  lensMapDispColToSrcByte, lensMapSrcByteToDispCol,
+  lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
 }
 
 // ============================================================================
@@ -52,30 +52,30 @@ use tamp.filter_lens_kernel.{
 
 /// Byte-class bitset covering all 256 possible byte values in 4 × 64-bit words (O(1) test).
 pub data ByteClass {
-    w0: Int,
-    w1: Int,
-    w2: Int,
-    w3: Int,
+  w0: Int,
+  w1: Int,
+  w2: Int,
+  w3: Int,
 } : Eq
 
 /// Flat Thompson NFA instruction (`Send`-safe immutable ADT).
 pub data RegexInst {
-    RxByte(Int),          // exact byte match (0..255)
-    RxByteCi(Int, Int),   // ASCII case-insensitive pair (lo, hi)
-    RxAny,                // `.` (any byte except '\n')
-    RxClass(ByteClass),   // character class `[...]` / `\d` / `\w` / `\s`
-    RxBol,                // `^` start of line
-    RxEol,                // `$` end of line
-    RxJmp(Int),           // unconditional jump to pc
-    RxSplit(Int, Int),    // nondeterministic branch to (pc1, pc2)
-    RxMatch,              // accepting state
+  RxByte(Int), // exact byte match (0..255)
+  RxByteCi(Int, Int), // ASCII case-insensitive pair (lo, hi)
+  RxAny, // `.` (any byte except '\n')
+  RxClass(ByteClass), // character class `[...]` / `\d` / `\w` / `\s`
+  RxBol, // `^` start of line
+  RxEol, // `$` end of line
+  RxJmp(Int), // unconditional jump to pc
+  RxSplit(Int, Int), // nondeterministic branch to (pc1, pc2)
+  RxMatch, // accepting state
 } : Eq
 
 pub data RegexProg {
-    insts: ImmArray RegexInst,
-    requiredLit: String,  // longest guaranteed literal substring for SIMD prefilter ("" if none)
-    caseSensitive: Bool,
-    anchoredBol: Bool,
+  insts: ImmArray RegexInst,
+  requiredLit: String, // longest guaranteed literal substring for SIMD prefilter ("" if none)
+  caseSensitive: Bool,
+  anchoredBol: Bool,
 }
 
 def lowerAscii(b: Int): Int = if (b >= 65 && b <= 90) b + 32 else b
@@ -84,627 +84,627 @@ def upperAscii(b: Int): Int = if (b >= 97 && b <= 122) b - 32 else b
 def bcEmpty(): ByteClass = ByteClass { w0: 0, w1: 0, w2: 0, w3: 0 }
 
 def bcSet(c: ByteClass, b: Int): ByteClass = {
-    let bb = b & 255;
-    if (bb < 64) ByteClass { ..c, w0: c.w0 | (1 << bb) }
-    else if (bb < 128) ByteClass { ..c, w1: c.w1 | (1 << (bb - 64)) }
-    else if (bb < 192) ByteClass { ..c, w2: c.w2 | (1 << (bb - 128)) }
-    else ByteClass { ..c, w3: c.w3 | (1 << (bb - 192)) }
+  let bb = b & 255;
+  if (bb < 64) ByteClass { ..c, w0: c.w0 | (1 << bb) }
+  else if (bb < 128) ByteClass { ..c, w1: c.w1 | (1 << (bb - 64)) }
+  else if (bb < 192) ByteClass { ..c, w2: c.w2 | (1 << (bb - 128)) }
+  else ByteClass { ..c, w3: c.w3 | (1 << (bb - 192)) }
 }
 
 def bcHas(c: ByteClass, b: Int): Bool = {
-    let bb = b & 255;
-    if (bb < 64) ((c.w0 >>> bb) & 1) != 0
-    else if (bb < 128) ((c.w1 >>> (bb - 64)) & 1) != 0
-    else if (bb < 192) ((c.w2 >>> (bb - 128)) & 1) != 0
-    else ((c.w3 >>> (bb - 192)) & 1) != 0
+  let bb = b & 255;
+  if (bb < 64) ((c.w0 >>> bb) & 1) != 0
+  else if (bb < 128) ((c.w1 >>> (bb - 64)) & 1) != 0
+  else if (bb < 192) ((c.w2 >>> (bb - 128)) & 1) != 0
+  else ((c.w3 >>> (bb - 192)) & 1) != 0
 }
 
 def bcNegate(c: ByteClass): ByteClass = {
-    let inv = ByteClass { w0: ~c.w0, w1: ~c.w1, w2: ~c.w2, w3: ~c.w3 };
-    ByteClass { ..inv, w0: inv.w0 & (~(1 << 10)) }
+  let inv = ByteClass { w0: ~c.w0, w1: ~c.w1, w2: ~c.w2, w3: ~c.w3 };
+  ByteClass { ..inv, w0: inv.w0 & (~(1 << 10)) }
 }
 
 def bcAddRange(c: ByteClass, lo: Int, hi: Int, caseSensitive: Bool): ByteClass =
-    for (b = lo, acc = c) {
-        if (b <= hi && b <= 255) {
-            let a1 = bcSet(acc, b);
-            let a2 = if (!caseSensitive) bcSet(bcSet(a1, lowerAscii(b)), upperAscii(b)) else a1;
-            continue(b + 1, a2)
-        } else acc
-    }
+  for (b = lo, acc = c) {
+    if (b <= hi && b <= 255) {
+      let a1 = bcSet(acc, b);
+      let a2 = if (!caseSensitive) bcSet(bcSet(a1, lowerAscii(b)), upperAscii(b)) else a1;
+      continue(b + 1, a2)
+    } else acc
+  }
 
 def bcDigits(): ByteClass = bcAddRange(bcEmpty(), 48, 57, true)
 
 def bcWord(): ByteClass = {
-    let c0 = bcAddRange(bcEmpty(), 48, 57, true);
-    let c1 = bcAddRange(c0, 65, 90, true);
-    let c2 = bcAddRange(c1, 97, 122, true);
-    bcSet(c2, 95)
+  let c0 = bcAddRange(bcEmpty(), 48, 57, true);
+  let c1 = bcAddRange(c0, 65, 90, true);
+  let c2 = bcAddRange(c1, 97, 122, true);
+  bcSet(c2, 95)
 }
 
 def bcSpace(): ByteClass = {
-    let c0 = bcSet(bcEmpty(), 32);
-    let c1 = bcSet(c0, 9);
-    let c2 = bcSet(c1, 13);
-    bcSet(c2, 12)
+  let c0 = bcSet(bcEmpty(), 32);
+  let c1 = bcSet(c0, 9);
+  let c2 = bcSet(c1, 13);
+  bcSet(c2, 12)
 }
 
 // Recursive-descent Regex AST -> flat Thompson NFA compiler
 data RxAst {
-    AstEmpty,
-    AstLit(Int),
-    AstAny,
-    AstClass(ByteClass),
-    AstBol,
-    AstEol,
-    AstSeq(List RxAst),
-    AstAlt(RxAst, RxAst),
-    AstRepeat(RxAst, Int, Int), // min, max (-1 = unbounded)
+  AstEmpty,
+  AstLit(Int),
+  AstAny,
+  AstClass(ByteClass),
+  AstBol,
+  AstEol,
+  AstSeq(List RxAst),
+  AstAlt(RxAst, RxAst),
+  AstRepeat(RxAst, Int, Int), // min, max (-1 = unbounded)
 }
 
 data RxParser {
-    pat: String,
-    len: Int,
-    pos: Cell Int,
-    caseSensitive: Bool,
-    err: Cell String,
+  pat: String,
+  len: Int,
+  pos: Cell Int,
+  caseSensitive: Bool,
+  err: Cell String,
 }
 
 def rxPeek(p: RxParser): Int =
-    if (@(p.pos) < p.len) strByteAt(p.pat, @(p.pos)) & 255 else -1
+  if (@(p.pos) < p.len) strByteAt(p.pat, @(p.pos)) & 255 else -1
 
 def rxFail(p: RxParser, msg: String): Void = {
-    if (strLen(@(p.err)) == 0) { p.err <- msg }
+  if (strLen(@(p.err)) == 0) { p.err <- msg }
 }
 
 def rxParseEscapeAtom(p: RxParser): RxAst = {
-    if (@(p.pos) >= p.len) {
-        rxFail(p, "trailing backslash in regex");
-        AstEmpty
-    } else {
-        let ch = strByteAt(p.pat, @(p.pos)) & 255;
-        p.pos <- @(p.pos) + 1;
-        if (ch == 100) AstClass(bcDigits())
-        else if (ch == 68) AstClass(bcNegate(bcDigits()))
-        else if (ch == 119) AstClass(bcWord())
-        else if (ch == 87) AstClass(bcNegate(bcWord()))
-        else if (ch == 115) AstClass(bcSpace())
-        else if (ch == 83) AstClass(bcNegate(bcSpace()))
-        else if (ch == 116) AstLit(9)
-        else if (ch == 114) AstLit(13)
-        else if (ch == 110) AstLit(10)
-        else AstLit(ch)
-    }
+  if (@(p.pos) >= p.len) {
+    rxFail(p, "trailing backslash in regex");
+    AstEmpty
+  } else {
+    let ch = strByteAt(p.pat, @(p.pos)) & 255;
+    p.pos <- @(p.pos) + 1;
+    if (ch == 100) AstClass(bcDigits())
+    else if (ch == 68) AstClass(bcNegate(bcDigits()))
+    else if (ch == 119) AstClass(bcWord())
+    else if (ch == 87) AstClass(bcNegate(bcWord()))
+    else if (ch == 115) AstClass(bcSpace())
+    else if (ch == 83) AstClass(bcNegate(bcSpace()))
+    else if (ch == 116) AstLit(9)
+    else if (ch == 114) AstLit(13)
+    else if (ch == 110) AstLit(10)
+    else AstLit(ch)
+  }
 }
 
 def rxParseClassEscape(p: RxParser, acc: ByteClass): ByteClass = {
-    if (@(p.pos) >= p.len) {
-        rxFail(p, "unclosed character class escape");
-        acc
-    } else {
-        let ch = strByteAt(p.pat, @(p.pos)) & 255;
-        p.pos <- @(p.pos) + 1;
-        let merge = (a: ByteClass, b: ByteClass) -> ByteClass {
-            w0: a.w0 | b.w0, w1: a.w1 | b.w1, w2: a.w2 | b.w2, w3: a.w3 | b.w3
-        };
-        if (ch == 100) merge(acc, bcDigits())
-        else if (ch == 68) merge(acc, bcNegate(bcDigits()))
-        else if (ch == 119) merge(acc, bcWord())
-        else if (ch == 87) merge(acc, bcNegate(bcWord()))
-        else if (ch == 115) merge(acc, bcSpace())
-        else if (ch == 83) merge(acc, bcNegate(bcSpace()))
-        else if (ch == 116) bcSet(acc, 9)
-        else if (ch == 114) bcSet(acc, 13)
-        else if (ch == 110) bcSet(acc, 10)
-        else bcAddRange(acc, ch, ch, p.caseSensitive)
-    }
+  if (@(p.pos) >= p.len) {
+    rxFail(p, "unclosed character class escape");
+    acc
+  } else {
+    let ch = strByteAt(p.pat, @(p.pos)) & 255;
+    p.pos <- @(p.pos) + 1;
+    let merge = (a: ByteClass, b: ByteClass) -> ByteClass {
+      w0: a.w0 | b.w0, w1: a.w1 | b.w1, w2: a.w2 | b.w2, w3: a.w3 | b.w3
+    };
+    if (ch == 100) merge(acc, bcDigits())
+    else if (ch == 68) merge(acc, bcNegate(bcDigits()))
+    else if (ch == 119) merge(acc, bcWord())
+    else if (ch == 87) merge(acc, bcNegate(bcWord()))
+    else if (ch == 115) merge(acc, bcSpace())
+    else if (ch == 83) merge(acc, bcNegate(bcSpace()))
+    else if (ch == 116) bcSet(acc, 9)
+    else if (ch == 114) bcSet(acc, 13)
+    else if (ch == 110) bcSet(acc, 10)
+    else bcAddRange(acc, ch, ch, p.caseSensitive)
+  }
 }
 
 def rxParseCharClass(p: RxParser): RxAst = {
-    let neg = if (rxPeek(p) == 94) { p.pos <- @(p.pos) + 1; true } else false;
-    let (cls, closed) = for (cur = bcEmpty(), first = true) {
-        if (@(p.pos) < p.len && strLen(@(p.err)) == 0) {
-            let ch = rxPeek(p);
-            if (ch == 93 && !first) {
-                p.pos <- @(p.pos) + 1;
-                (cur, true)
-            } else if (ch == 92) {
-                p.pos <- @(p.pos) + 1;
-                continue(rxParseClassEscape(p, cur), false)
-            } else {
-                p.pos <- @(p.pos) + 1;
-                if (rxPeek(p) == 45 && @(p.pos) + 1 < p.len && (strByteAt(p.pat, @(p.pos) + 1) & 255) != 93) {
-                    p.pos <- @(p.pos) + 1;
-                    let hiRaw = strByteAt(p.pat, @(p.pos)) & 255;
-                    p.pos <- @(p.pos) + 1;
-                    let hi = if (hiRaw == 92 && @(p.pos) < p.len) {
-                        let e = strByteAt(p.pat, @(p.pos)) & 255;
-                        p.pos <- @(p.pos) + 1;
-                        e
-                    } else hiRaw;
-                    if (ch <= hi) {
-                        continue(bcAddRange(cur, ch, hi, p.caseSensitive), false)
-                    } else {
-                        rxFail(p, "invalid character class range");
-                        (cur, false)
-                    }
-                } else {
-                    continue(bcAddRange(cur, ch, ch, p.caseSensitive), false)
-                }
-            }
-        } else (cur, false)
-    };
-    if (!closed) { rxFail(p, "unclosed '[' in regex") };
-    AstClass(if (neg) bcNegate(cls) else cls)
+  let neg = if (rxPeek(p) == 94) { p.pos <- @(p.pos) + 1; true } else false;
+  let (cls, closed) = for (cur = bcEmpty(), first = true) {
+    if (@(p.pos) < p.len && strLen(@(p.err)) == 0) {
+      let ch = rxPeek(p);
+      if (ch == 93 && !first) {
+        p.pos <- @(p.pos) + 1;
+        (cur, true)
+      } else if (ch == 92) {
+        p.pos <- @(p.pos) + 1;
+        continue(rxParseClassEscape(p, cur), false)
+      } else {
+        p.pos <- @(p.pos) + 1;
+        if (rxPeek(p) == 45 && @(p.pos) + 1 < p.len && (strByteAt(p.pat, @(p.pos) + 1) & 255) != 93) {
+          p.pos <- @(p.pos) + 1;
+          let hiRaw = strByteAt(p.pat, @(p.pos)) & 255;
+          p.pos <- @(p.pos) + 1;
+          let hi = if (hiRaw == 92 && @(p.pos) < p.len) {
+            let e = strByteAt(p.pat, @(p.pos)) & 255;
+            p.pos <- @(p.pos) + 1;
+            e
+          } else hiRaw;
+          if (ch <= hi) {
+            continue(bcAddRange(cur, ch, hi, p.caseSensitive), false)
+          } else {
+            rxFail(p, "invalid character class range");
+            (cur, false)
+          }
+        } else {
+          continue(bcAddRange(cur, ch, ch, p.caseSensitive), false)
+        }
+      }
+    } else (cur, false)
+  };
+  if (!closed) { rxFail(p, "unclosed '[' in regex") };
+  AstClass(if (neg) bcNegate(cls) else cls)
 }
 
 def rxParseDigits(p: RxParser): Int =
-    for (val = 0, any = false) {
-        if (@(p.pos) < p.len) {
-            let b = strByteAt(p.pat, @(p.pos)) & 255;
-            if (b >= 48 && b <= 57) {
-                p.pos <- @(p.pos) + 1;
-                let nv = if (val < 1000) val * 10 + (b - 48) else val;
-                continue(nv, true)
-            } else if (any) val else -1
-        } else if (any) val else -1
-    }
+  for (val = 0, any = false) {
+    if (@(p.pos) < p.len) {
+      let b = strByteAt(p.pat, @(p.pos)) & 255;
+      if (b >= 48 && b <= 57) {
+        p.pos <- @(p.pos) + 1;
+        let nv = if (val < 1000) val * 10 + (b - 48) else val;
+        continue(nv, true)
+      } else if (any) val else -1
+    } else if (any) val else -1
+  }
 
 def rxParseAlt(p: RxParser, depth: Int): RxAst = {
-    if (depth > 64) {
-        rxFail(p, "regex nesting too deep");
-        AstEmpty
-    } else {
-        let first = rxParseSeq(p, depth);
-        for (left = first) {
-            if (rxPeek(p) == 124 && strLen(@(p.err)) == 0) {
-                p.pos <- @(p.pos) + 1;
-                let right = rxParseSeq(p, depth);
-                continue(AstAlt(left, right))
-            } else left
-        }
+  if (depth > 64) {
+    rxFail(p, "regex nesting too deep");
+    AstEmpty
+  } else {
+    let first = rxParseSeq(p, depth);
+    for (left = first) {
+      if (rxPeek(p) == 124 && strLen(@(p.err)) == 0) {
+        p.pos <- @(p.pos) + 1;
+        let right = rxParseSeq(p, depth);
+        continue(AstAlt(left, right))
+      } else left
     }
+  }
 }
 
 def rxParseSeq(p: RxParser, depth: Int): RxAst = {
-    let itemsRev = for (acc = Nil) {
-        if (@(p.pos) < p.len && strLen(@(p.err)) == 0) {
-            let ch = rxPeek(p);
-            if (ch == 124 || ch == 41) acc
-            else {
-                let atom = rxParseAtom(p, depth);
-                let quant = rxParseQuantifier(p, atom);
-                continue(Cons(quant, acc))
-            }
-        } else acc
-    };
-    match itemsRev {
-        Nil -> AstEmpty,
-        Cons(single, Nil) -> single,
-        _ -> AstSeq(listRev(itemsRev)),
-    }
+  let itemsRev = for (acc = Nil) {
+    if (@(p.pos) < p.len && strLen(@(p.err)) == 0) {
+      let ch = rxPeek(p);
+      if (ch == 124 || ch == 41) acc
+      else {
+        let atom = rxParseAtom(p, depth);
+        let quant = rxParseQuantifier(p, atom);
+        continue(Cons(quant, acc))
+      }
+    } else acc
+  };
+  match itemsRev {
+    Nil -> AstEmpty,
+    Cons(single, Nil) -> single,
+    _ -> AstSeq(listRev(itemsRev)),
+  }
 }
 
 def rxParseAtom(p: RxParser, depth: Int): RxAst = {
-    let ch = rxPeek(p);
-    if (ch == 40) {
-        p.pos <- @(p.pos) + 1;
-        if (@(p.pos) + 1 < p.len && (strByteAt(p.pat, @(p.pos)) & 255) == 63 && (strByteAt(p.pat, @(p.pos) + 1) & 255) == 58) {
-            p.pos <- @(p.pos) + 2
-        };
-        let inner = rxParseAlt(p, depth + 1);
-        if (rxPeek(p) == 41) {
-            p.pos <- @(p.pos) + 1
-        } else {
-            rxFail(p, "unclosed '(' in regex")
-        };
-        inner
-    } else if (ch == 91) {
-        p.pos <- @(p.pos) + 1;
-        rxParseCharClass(p)
-    } else if (ch == 92) {
-        p.pos <- @(p.pos) + 1;
-        rxParseEscapeAtom(p)
-    } else if (ch == 46) {
-        p.pos <- @(p.pos) + 1;
-        AstAny
-    } else if (ch == 94) {
-        p.pos <- @(p.pos) + 1;
-        AstBol
-    } else if (ch == 36) {
-        p.pos <- @(p.pos) + 1;
-        AstEol
-    } else if (ch == 42 || ch == 43 || ch == 63) {
-        rxFail(p, "unexpected quantifier without target");
-        p.pos <- @(p.pos) + 1;
-        AstEmpty
+  let ch = rxPeek(p);
+  if (ch == 40) {
+    p.pos <- @(p.pos) + 1;
+    if (@(p.pos) + 1 < p.len && (strByteAt(p.pat, @(p.pos)) & 255) == 63 && (strByteAt(p.pat, @(p.pos) + 1) & 255) == 58) {
+      p.pos <- @(p.pos) + 2
+    };
+    let inner = rxParseAlt(p, depth + 1);
+    if (rxPeek(p) == 41) {
+      p.pos <- @(p.pos) + 1
     } else {
-        p.pos <- @(p.pos) + 1;
-        AstLit(ch)
-    }
+      rxFail(p, "unclosed '(' in regex")
+    };
+    inner
+  } else if (ch == 91) {
+    p.pos <- @(p.pos) + 1;
+    rxParseCharClass(p)
+  } else if (ch == 92) {
+    p.pos <- @(p.pos) + 1;
+    rxParseEscapeAtom(p)
+  } else if (ch == 46) {
+    p.pos <- @(p.pos) + 1;
+    AstAny
+  } else if (ch == 94) {
+    p.pos <- @(p.pos) + 1;
+    AstBol
+  } else if (ch == 36) {
+    p.pos <- @(p.pos) + 1;
+    AstEol
+  } else if (ch == 42 || ch == 43 || ch == 63) {
+    rxFail(p, "unexpected quantifier without target");
+    p.pos <- @(p.pos) + 1;
+    AstEmpty
+  } else {
+    p.pos <- @(p.pos) + 1;
+    AstLit(ch)
+  }
 }
 
 def rxParseQuantifier(p: RxParser, atom: RxAst): RxAst = {
-    let ch = rxPeek(p);
-    if (ch == 42) {
+  let ch = rxPeek(p);
+  if (ch == 42) {
+    p.pos <- @(p.pos) + 1;
+    if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
+    AstRepeat(atom, 0, -1)
+  } else if (ch == 43) {
+    p.pos <- @(p.pos) + 1;
+    if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
+    AstRepeat(atom, 1, -1)
+  } else if (ch == 63) {
+    p.pos <- @(p.pos) + 1;
+    if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
+    AstRepeat(atom, 0, 1)
+  } else if (ch == 123) {
+    let save = @(p.pos);
+    p.pos <- save + 1;
+    let minN = rxParseDigits(p);
+    if (minN < 0) {
+      p.pos <- save;
+      atom
+    } else if (rxPeek(p) == 125) {
+      p.pos <- @(p.pos) + 1;
+      let capped = if (minN > 64) 64 else minN;
+      AstRepeat(atom, capped, capped)
+    } else if (rxPeek(p) == 44) {
+      p.pos <- @(p.pos) + 1;
+      if (rxPeek(p) == 125) {
         p.pos <- @(p.pos) + 1;
-        if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
-        AstRepeat(atom, 0, -1)
-    } else if (ch == 43) {
-        p.pos <- @(p.pos) + 1;
-        if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
-        AstRepeat(atom, 1, -1)
-    } else if (ch == 63) {
-        p.pos <- @(p.pos) + 1;
-        if (rxPeek(p) == 63) { p.pos <- @(p.pos) + 1 };
-        AstRepeat(atom, 0, 1)
-    } else if (ch == 123) {
-        let save = @(p.pos);
-        p.pos <- save + 1;
-        let minN = rxParseDigits(p);
-        if (minN < 0) {
-            p.pos <- save;
-            atom
-        } else if (rxPeek(p) == 125) {
-            p.pos <- @(p.pos) + 1;
-            let capped = if (minN > 64) 64 else minN;
-            AstRepeat(atom, capped, capped)
-        } else if (rxPeek(p) == 44) {
-            p.pos <- @(p.pos) + 1;
-            if (rxPeek(p) == 125) {
-                p.pos <- @(p.pos) + 1;
-                let capped = if (minN > 64) 64 else minN;
-                AstRepeat(atom, capped, -1)
-            } else {
-                let maxN = rxParseDigits(p);
-                if (maxN >= minN && rxPeek(p) == 125) {
-                    p.pos <- @(p.pos) + 1;
-                    let cMin = if (minN > 64) 64 else minN;
-                    let cMax = if (maxN > 64) 64 else maxN;
-                    AstRepeat(atom, cMin, cMax)
-                } else {
-                    p.pos <- save;
-                    atom
-                }
-            }
+        let capped = if (minN > 64) 64 else minN;
+        AstRepeat(atom, capped, -1)
+      } else {
+        let maxN = rxParseDigits(p);
+        if (maxN >= minN && rxPeek(p) == 125) {
+          p.pos <- @(p.pos) + 1;
+          let cMin = if (minN > 64) 64 else minN;
+          let cMax = if (maxN > 64) 64 else maxN;
+          AstRepeat(atom, cMin, cMax)
         } else {
-            p.pos <- save;
-            atom
+          p.pos <- save;
+          atom
         }
+      }
     } else {
-        atom
+      p.pos <- save;
+      atom
     }
+  } else {
+    atom
+  }
 }
 
 /// Extract the longest guaranteed literal substring from a top-level regex AST for hardware SIMD pre-filtering!
 def rxExtractRequiredLit(ast: RxAst): String = match ast {
-    AstLit(b) -> {
-        let bs = bytesNew();
-        bytesPushByte(bs, b);
-        bytesToString(bs)
-    },
-    AstSeq(items) -> {
-        let best = cell "";
-        let cur = bytesNew();
-        let flush = () -> {
-            if (bytesLen(cur) > strLen(@best)) {
-                best <- bytesToString(cur)
-            };
-            bytesClear(cur)
-        };
-        for it in items {
-            match it {
-                AstLit(b) -> bytesPushByte(cur, b),
-                _ -> {
-                    flush();
-                    let sub = rxExtractRequiredLit(it);
-                    if (strLen(sub) > strLen(@best)) { best <- sub }
-                },
-            }
-        };
-        flush();
-        @best
-    },
-    AstRepeat(inner, minN, _) if (minN >= 1) -> rxExtractRequiredLit(inner),
-    _ -> "",
+  AstLit(b) -> {
+    let bs = bytesNew();
+    bytesPushByte(bs, b);
+    bytesToString(bs)
+  },
+  AstSeq(items) -> {
+    let best = cell "";
+    let cur = bytesNew();
+    let flush = () -> {
+      if (bytesLen(cur) > strLen(@best)) {
+        best <- bytesToString(cur)
+      };
+      bytesClear(cur)
+    };
+    for it in items {
+      match it {
+        AstLit(b) -> bytesPushByte(cur, b),
+        _ -> {
+          flush();
+          let sub = rxExtractRequiredLit(it);
+          if (strLen(sub) > strLen(@best)) { best <- sub }
+        },
+      }
+    };
+    flush();
+    @best
+  },
+  AstRepeat(inner, minN, _) if (minN >= 1) -> rxExtractRequiredLit(inner),
+  _ -> "",
 }
 
 def rxStartsWithBol(ast: RxAst): Bool = match ast {
-    AstBol -> true,
-    AstSeq(Cons(AstBol, _)) -> true,
-    _ -> false,
+  AstBol -> true,
+  AstSeq(Cons(AstBol, _)) -> true,
+  _ -> false,
 }
 
 def rxEmitAst(out: Vec RegexInst, ast: RxAst, caseSensitive: Bool): Void = {
-    if (vecLen(out) > 4096) ()
-    else match ast {
-        AstEmpty -> (),
-        AstLit(b) -> {
-            let lo = lowerAscii(b);
-            let hi = upperAscii(b);
-            if (!caseSensitive && lo != hi) vecPush(out, RxByteCi(lo, hi))
-            else vecPush(out, RxByte(b))
-        },
-        AstAny -> vecPush(out, RxAny),
-        AstClass(c) -> vecPush(out, RxClass(c)),
-        AstBol -> vecPush(out, RxBol),
-        AstEol -> vecPush(out, RxEol),
-        AstSeq(items) -> {
-            for it in items { rxEmitAst(out, it, caseSensitive) }
-        },
-        AstAlt(a, b) -> {
-            let splitPc = vecLen(out);
+  if (vecLen(out) > 4096) ()
+  else match ast {
+    AstEmpty -> (),
+    AstLit(b) -> {
+      let lo = lowerAscii(b);
+      let hi = upperAscii(b);
+      if (!caseSensitive && lo != hi) vecPush(out, RxByteCi(lo, hi))
+      else vecPush(out, RxByte(b))
+    },
+    AstAny -> vecPush(out, RxAny),
+    AstClass(c) -> vecPush(out, RxClass(c)),
+    AstBol -> vecPush(out, RxBol),
+    AstEol -> vecPush(out, RxEol),
+    AstSeq(items) -> {
+      for it in items { rxEmitAst(out, it, caseSensitive) }
+    },
+    AstAlt(a, b) -> {
+      let splitPc = vecLen(out);
+      vecPush(out, RxSplit(0, 0));
+      let aStart = vecLen(out);
+      rxEmitAst(out, a, caseSensitive);
+      let jmpPc = vecLen(out);
+      vecPush(out, RxJmp(0));
+      let bStart = vecLen(out);
+      rxEmitAst(out, b, caseSensitive);
+      let afterPc = vecLen(out);
+      vecSet(out, splitPc, RxSplit(aStart, bStart));
+      vecSet(out, jmpPc, RxJmp(afterPc))
+    },
+    AstRepeat(inner, minN, maxN) -> {
+      for (k = 0) {
+        if (k < minN) {
+          rxEmitAst(out, inner, caseSensitive);
+          continue(k + 1)
+        }
+      };
+      if (maxN < 0) {
+        let loopPc = vecLen(out);
+        vecPush(out, RxSplit(0, 0));
+        let bodyPc = vecLen(out);
+        rxEmitAst(out, inner, caseSensitive);
+        vecPush(out, RxJmp(loopPc));
+        let afterPc = vecLen(out);
+        vecSet(out, loopPc, RxSplit(bodyPc, afterPc))
+      } else {
+        let extra = maxN - minN;
+        for (e = 0) {
+          if (e < extra) {
+            let sp = vecLen(out);
             vecPush(out, RxSplit(0, 0));
-            let aStart = vecLen(out);
-            rxEmitAst(out, a, caseSensitive);
-            let jmpPc = vecLen(out);
-            vecPush(out, RxJmp(0));
-            let bStart = vecLen(out);
-            rxEmitAst(out, b, caseSensitive);
+            let bodyPc = vecLen(out);
+            rxEmitAst(out, inner, caseSensitive);
             let afterPc = vecLen(out);
-            vecSet(out, splitPc, RxSplit(aStart, bStart));
-            vecSet(out, jmpPc, RxJmp(afterPc))
-        },
-        AstRepeat(inner, minN, maxN) -> {
-            for (k = 0) {
-                if (k < minN) {
-                    rxEmitAst(out, inner, caseSensitive);
-                    continue(k + 1)
-                }
-            };
-            if (maxN < 0) {
-                let loopPc = vecLen(out);
-                vecPush(out, RxSplit(0, 0));
-                let bodyPc = vecLen(out);
-                rxEmitAst(out, inner, caseSensitive);
-                vecPush(out, RxJmp(loopPc));
-                let afterPc = vecLen(out);
-                vecSet(out, loopPc, RxSplit(bodyPc, afterPc))
-            } else {
-                let extra = maxN - minN;
-                for (e = 0) {
-                    if (e < extra) {
-                        let sp = vecLen(out);
-                        vecPush(out, RxSplit(0, 0));
-                        let bodyPc = vecLen(out);
-                        rxEmitAst(out, inner, caseSensitive);
-                        let afterPc = vecLen(out);
-                        vecSet(out, sp, RxSplit(bodyPc, afterPc));
-                        continue(e + 1)
-                    }
-                }
-            }
-        },
-    }
+            vecSet(out, sp, RxSplit(bodyPc, afterPc));
+            continue(e + 1)
+          }
+        }
+      }
+    },
+  }
 }
 
 /// Compile a regex pattern string into a `Send`-safe linear-time Thompson NFA `RegexProg`.
 pub def regexCompile(pattern: String, caseSensitive: Bool): Result RegexProg String = {
-    let n = strLen(pattern);
-    if (n == 0) Err("empty regex pattern")
+  let n = strLen(pattern);
+  if (n == 0) Err("empty regex pattern")
+  else {
+    let p = RxParser {
+      pat: pattern,
+      len: n,
+      pos: cell 0,
+      caseSensitive: caseSensitive,
+      err: cell "",
+    };
+    let ast = rxParseAlt(p, 0);
+    if (strLen(@(p.err)) > 0) Err(@(p.err))
+    else if (@(p.pos) < n) Err("unexpected ')' in regex")
     else {
-        let p = RxParser {
-            pat: pattern,
-            len: n,
-            pos: cell 0,
-            caseSensitive: caseSensitive,
-            err: cell "",
+      let out: Vec RegexInst = vecNew();
+      rxEmitAst(out, ast, caseSensitive);
+      vecPush(out, RxMatch);
+      let cnt = vecLen(out);
+      if (cnt > 4096) Err("compiled regex exceeds 4096 NFA states")
+      else {
+        let arr = arrayNew(cnt, RxMatch);
+        for (i = 0) {
+          if (i < cnt) {
+            arraySet(arr, i, vecAt(out, i));
+            continue(i + 1)
+          }
         };
-        let ast = rxParseAlt(p, 0);
-        if (strLen(@(p.err)) > 0) Err(@(p.err))
-        else if (@(p.pos) < n) Err("unexpected ')' in regex")
-        else {
-            let out: Vec RegexInst = vecNew();
-            rxEmitAst(out, ast, caseSensitive);
-            vecPush(out, RxMatch);
-            let cnt = vecLen(out);
-            if (cnt > 4096) Err("compiled regex exceeds 4096 NFA states")
-            else {
-                let arr = arrayNew(cnt, RxMatch);
-                for (i = 0) {
-                    if (i < cnt) {
-                        arraySet(arr, i, vecAt(out, i));
-                        continue(i + 1)
-                    }
-                };
-                Ok(RegexProg {
-                    insts: arrayFreeze(arr),
-                    requiredLit: rxExtractRequiredLit(ast),
-                    caseSensitive: caseSensitive,
-                    anchoredBol: rxStartsWithBol(ast),
-                })
-            }
-        }
+        Ok(RegexProg {
+          insts: arrayFreeze(arr),
+          requiredLit: rxExtractRequiredLit(ast),
+          caseSensitive: caseSensitive,
+          anchoredBol: rxStartsWithBol(ast),
+        })
+      }
     }
+  }
 }
 
 /// Reusable Thompson NFA scratch workspace (1 allocation per worker thread, zero per-line allocs).
 data NfaScratch {
-    curStates: MutArray Int,
-    nextStates: MutArray Int,
-    seenGen: MutArray Int,
-    gen: Cell Int,
-    stack: MutArray Int,
+  curStates: MutArray Int,
+  nextStates: MutArray Int,
+  seenGen: MutArray Int,
+  gen: Cell Int,
+  stack: MutArray Int,
 }
 
 def nfaScratchNew(numStates: Int): NfaScratch = {
-    let cap = if (numStates < 16) 16 else numStates + 4;
-    NfaScratch {
-        curStates: arrayNew(cap, 0),
-        nextStates: arrayNew(cap, 0),
-        seenGen: arrayNew(cap, 0),
-        gen: cell 1,
-        stack: arrayNew(cap * 2, 0),
-    }
+  let cap = if (numStates < 16) 16 else numStates + 4;
+  NfaScratch {
+    curStates: arrayNew(cap, 0),
+    nextStates: arrayNew(cap, 0),
+    seenGen: arrayNew(cap, 0),
+    gen: cell 1,
+    stack: arrayNew(cap * 2, 0),
+  }
 }
 
 def nfaAddState(
-    insts: ImmArray RegexInst,
-    sc: NfaScratch,
-    listArr: MutArray Int,
-    listLenInit: Int,
-    pc0: Int,
-    atBol: Bool,
-    atEol: Bool,
-    curGen: Int
+  insts: ImmArray RegexInst,
+  sc: NfaScratch,
+  listArr: MutArray Int,
+  listLenInit: Int,
+  pc0: Int,
+  atBol: Bool,
+  atEol: Bool,
+  curGen: Int
 ): (Int, Bool) = {
-    let stackCap = arrayLen(sc.stack);
-    arraySet(sc.stack, 0, pc0);
-    for (sp = 1, listLen = listLenInit, matched = false) {
-        if (sp > 0) {
-            let sp1 = sp - 1;
-            let pc = arrayGet(sc.stack, sp1);
-            if (arrayGet(sc.seenGen, pc) != curGen) {
-                arraySet(sc.seenGen, pc, curGen);
-                match immArrayGet(insts, pc) {
-                    RxMatch -> continue(sp1, listLen, true),
-                    RxJmp(target) -> {
-                        if (sp1 < stackCap) {
-                            arraySet(sc.stack, sp1, target);
-                            continue(sp1 + 1, listLen, matched)
-                        } else continue(sp1, listLen, matched)
-                    },
-                    RxSplit(a, b) -> {
-                        if (sp1 + 1 < stackCap) {
-                            arraySet(sc.stack, sp1, b);
-                            arraySet(sc.stack, sp1 + 1, a);
-                            continue(sp1 + 2, listLen, matched)
-                        } else continue(sp1, listLen, matched)
-                    },
-                    RxBol -> {
-                        if (atBol && sp1 < stackCap) {
-                            arraySet(sc.stack, sp1, pc + 1);
-                            continue(sp1 + 1, listLen, matched)
-                        } else continue(sp1, listLen, matched)
-                    },
-                    RxEol -> {
-                        if (atEol && sp1 < stackCap) {
-                            arraySet(sc.stack, sp1, pc + 1);
-                            continue(sp1 + 1, listLen, matched)
-                        } else continue(sp1, listLen, matched)
-                    },
-                    _ -> {
-                        arraySet(listArr, listLen, pc);
-                        continue(sp1, listLen + 1, matched)
-                    },
-                }
+  let stackCap = arrayLen(sc.stack);
+  arraySet(sc.stack, 0, pc0);
+  for (sp = 1, listLen = listLenInit, matched = false) {
+    if (sp > 0) {
+      let sp1 = sp - 1;
+      let pc = arrayGet(sc.stack, sp1);
+      if (arrayGet(sc.seenGen, pc) != curGen) {
+        arraySet(sc.seenGen, pc, curGen);
+        match immArrayGet(insts, pc) {
+          RxMatch -> continue(sp1, listLen, true),
+          RxJmp(target) -> {
+            if (sp1 < stackCap) {
+              arraySet(sc.stack, sp1, target);
+              continue(sp1 + 1, listLen, matched)
             } else continue(sp1, listLen, matched)
-        } else (listLen, matched)
-    }
+          },
+          RxSplit(a, b) -> {
+            if (sp1 + 1 < stackCap) {
+              arraySet(sc.stack, sp1, b);
+              arraySet(sc.stack, sp1 + 1, a);
+              continue(sp1 + 2, listLen, matched)
+            } else continue(sp1, listLen, matched)
+          },
+          RxBol -> {
+            if (atBol && sp1 < stackCap) {
+              arraySet(sc.stack, sp1, pc + 1);
+              continue(sp1 + 1, listLen, matched)
+            } else continue(sp1, listLen, matched)
+          },
+          RxEol -> {
+            if (atEol && sp1 < stackCap) {
+              arraySet(sc.stack, sp1, pc + 1);
+              continue(sp1 + 1, listLen, matched)
+            } else continue(sp1, listLen, matched)
+          },
+          _ -> {
+            arraySet(listArr, listLen, pc);
+            continue(sp1, listLen + 1, matched)
+          },
+        }
+      } else continue(sp1, listLen, matched)
+    } else (listLen, matched)
+  }
 }
 
 /// Test whether `prog` matches anywhere inside `ib[lineStart .. lineEnd)` in strict O(len * states).
 def regexMatchImmSlice(prog: RegexProg, sc: NfaScratch, ib: ImmBytes, lineStart: Int, lineEnd: Int): Bool = {
-    let insts = prog.insts;
-    let g0 = @(sc.gen) + 1;
-    sc.gen <- g0;
-    let (initLen, initHit) = nfaAddState(insts, sc, sc.curStates, 0, 0, true, lineStart == lineEnd, g0);
-    if (initHit) true
-    else {
-        for (pos = lineStart, curBuf = sc.curStates, nextBuf = sc.nextStates, curLen = initLen) {
-            if (pos < lineEnd) {
-                let b = immBytesGet(ib, pos) & 255;
-                let nextPos = pos + 1;
-                let nextAtEol = nextPos == lineEnd;
-                let g = @(sc.gen) + 1;
-                sc.gen <- g;
+  let insts = prog.insts;
+  let g0 = @(sc.gen) + 1;
+  sc.gen <- g0;
+  let (initLen, initHit) = nfaAddState(insts, sc, sc.curStates, 0, 0, true, lineStart == lineEnd, g0);
+  if (initHit) true
+  else {
+    for (pos = lineStart, curBuf = sc.curStates, nextBuf = sc.nextStates, curLen = initLen) {
+      if (pos < lineEnd) {
+        let b = immBytesGet(ib, pos) & 255;
+        let nextPos = pos + 1;
+        let nextAtEol = nextPos == lineEnd;
+        let g = @(sc.gen) + 1;
+        sc.gen <- g;
 
-                let (nLen1, hit1) = for (i = 0, nl = 0, ht = false) {
-                    if (i < curLen && !ht) {
-                        let pc = arrayGet(curBuf, i);
-                        let stepOk = match immArrayGet(insts, pc) {
-                            RxByte(expected) -> b == expected,
-                            RxByteCi(lo, hi) -> b == lo || b == hi,
-                            RxAny -> b != 10,
-                            RxClass(cls) -> bcHas(cls, b),
-                            _ -> false,
-                        };
-                        if (stepOk) {
-                            let (nl2, m2) = nfaAddState(insts, sc, nextBuf, nl, pc + 1, false, nextAtEol, g);
-                            continue(i + 1, nl2, ht || m2)
-                        } else continue(i + 1, nl, ht)
-                    } else (nl, ht)
-                };
+        let (nLen1, hit1) = for (i = 0, nl = 0, ht = false) {
+          if (i < curLen && !ht) {
+            let pc = arrayGet(curBuf, i);
+            let stepOk = match immArrayGet(insts, pc) {
+              RxByte(expected) -> b == expected,
+              RxByteCi(lo, hi) -> b == lo || b == hi,
+              RxAny -> b != 10,
+              RxClass(cls) -> bcHas(cls, b),
+              _ -> false,
+            };
+            if (stepOk) {
+              let (nl2, m2) = nfaAddState(insts, sc, nextBuf, nl, pc + 1, false, nextAtEol, g);
+              continue(i + 1, nl2, ht || m2)
+            } else continue(i + 1, nl, ht)
+          } else (nl, ht)
+        };
 
-                if (hit1) true
-                else {
-                    let (nLen2, hit2) = if (!(prog.anchoredBol)) {
-                        nfaAddState(insts, sc, nextBuf, nLen1, 0, false, nextAtEol, g)
-                    } else (nLen1, false);
-                    if (hit2) true
-                    else continue(nextPos, nextBuf, curBuf, nLen2)
-                }
-            } else false
+        if (hit1) true
+        else {
+          let (nLen2, hit2) = if (!(prog.anchoredBol)) {
+            nfaAddState(insts, sc, nextBuf, nLen1, 0, false, nextAtEol, g)
+          } else (nLen1, false);
+          if (hit2) true
+          else continue(nextPos, nextBuf, curBuf, nLen2)
         }
+      } else false
     }
+  }
 }
 
 /// Test whether `prog` matches anywhere inside a `String` line.
 pub def regexMatchLineStr(prog: RegexProg, line: String): Bool = {
-    let ib = immBytesFromString(line);
-    let sc = nfaScratchNew(immArrayLen(prog.insts));
-    regexMatchImmSlice(prog, sc, ib, 0, immBytesLen(ib))
+  let ib = immBytesFromString(line);
+  let sc = nfaScratchNew(immArrayLen(prog.insts));
+  regexMatchImmSlice(prog, sc, ib, 0, immBytesLen(ib))
 }
 
 /// Find the leftmost longest match `(start, end)` of `prog` starting at or after `fromPos` in `line`.
 def regexFindFirstFrom(prog: RegexProg, sc: NfaScratch, line: String, fromPos: Int): Option (Int, Int) = {
-    let n = strLen(line);
-    let insts = prog.insts;
-    let maxStart = if (prog.anchoredBol) { if (fromPos == 0) 0 else -1 } else n;
-    for (start = fromPos) {
-        if (start <= maxStart) {
-            let g0 = @(sc.gen) + 1;
-            sc.gen <- g0;
-            let (initLen, initHit) = nfaAddState(insts, sc, sc.curStates, 0, 0, start == 0, start == n, g0);
-            let initEnd = if (initHit) start else -1;
-            let bestEnd = for (pos = start, curBuf = sc.curStates, nextBuf = sc.nextStates, curLen = initLen, lastEnd = initEnd) {
-                if (pos < n && curLen > 0) {
-                    let b = strByteAt(line, pos) & 255;
-                    let nextPos = pos + 1;
-                    let g = @(sc.gen) + 1;
-                    sc.gen <- g;
-                    let (nLen, nextEnd) = for (i = 0, nl = 0, le = lastEnd) {
-                        if (i < curLen) {
-                            let pc = arrayGet(curBuf, i);
-                            let stepOk = match immArrayGet(insts, pc) {
-                                RxByte(expected) -> b == expected,
-                                RxByteCi(lo, hi) -> b == lo || b == hi,
-                                RxAny -> b != 10,
-                                RxClass(cls) -> bcHas(cls, b),
-                                _ -> false,
-                            };
-                            if (stepOk) {
-                                let (nl2, m2) = nfaAddState(insts, sc, nextBuf, nl, pc + 1, false, nextPos == n, g);
-                                continue(i + 1, nl2, if (m2) nextPos else le)
-                            } else continue(i + 1, nl, le)
-                        } else (nl, le)
-                    };
-                    continue(nextPos, nextBuf, curBuf, nLen, nextEnd)
-                } else lastEnd
-            };
-            if (bestEnd >= start) Some((start, bestEnd))
-            else continue(start + 1)
-        } else None
-    }
+  let n = strLen(line);
+  let insts = prog.insts;
+  let maxStart = if (prog.anchoredBol) { if (fromPos == 0) 0 else -1 } else n;
+  for (start = fromPos) {
+    if (start <= maxStart) {
+      let g0 = @(sc.gen) + 1;
+      sc.gen <- g0;
+      let (initLen, initHit) = nfaAddState(insts, sc, sc.curStates, 0, 0, start == 0, start == n, g0);
+      let initEnd = if (initHit) start else -1;
+      let bestEnd = for (pos = start, curBuf = sc.curStates, nextBuf = sc.nextStates, curLen = initLen, lastEnd = initEnd) {
+        if (pos < n && curLen > 0) {
+          let b = strByteAt(line, pos) & 255;
+          let nextPos = pos + 1;
+          let g = @(sc.gen) + 1;
+          sc.gen <- g;
+          let (nLen, nextEnd) = for (i = 0, nl = 0, le = lastEnd) {
+            if (i < curLen) {
+              let pc = arrayGet(curBuf, i);
+              let stepOk = match immArrayGet(insts, pc) {
+                RxByte(expected) -> b == expected,
+                RxByteCi(lo, hi) -> b == lo || b == hi,
+                RxAny -> b != 10,
+                RxClass(cls) -> bcHas(cls, b),
+                _ -> false,
+              };
+              if (stepOk) {
+                let (nl2, m2) = nfaAddState(insts, sc, nextBuf, nl, pc + 1, false, nextPos == n, g);
+                continue(i + 1, nl2, if (m2) nextPos else le)
+              } else continue(i + 1, nl, le)
+            } else (nl, le)
+          };
+          continue(nextPos, nextBuf, curBuf, nLen, nextEnd)
+        } else lastEnd
+      };
+      if (bestEnd >= start) Some((start, bestEnd))
+      else continue(start + 1)
+    } else None
+  }
 }
 
 /// Find all non-overlapping `(relStart, relEnd)` regex matches inside a single line `String`.
 pub def regexFindAllInLine(prog: RegexProg, line: String): Vec (Int, Int) = {
-    let out: Vec (Int, Int) = vecNew();
-    let n = strLen(line);
-    let sc = nfaScratchNew(immArrayLen(prog.insts));
-    for (pos = 0) {
-        if (pos <= n) {
-            match regexFindFirstFrom(prog, sc, line, pos) {
-                None -> (),
-                Some((s, e)) -> {
-                    vecPush(out, (s, e));
-                    continue(if (e > s) e else s + 1)
-                },
-            }
-        }
-    };
-    out
+  let out: Vec (Int, Int) = vecNew();
+  let n = strLen(line);
+  let sc = nfaScratchNew(immArrayLen(prog.insts));
+  for (pos = 0) {
+    if (pos <= n) {
+      match regexFindFirstFrom(prog, sc, line, pos) {
+        None -> (),
+        Some((s, e)) -> {
+          vecPush(out, (s, e));
+          continue(if (e > s) e else s + 1)
+        },
+      }
+    }
+  };
+  out
 }
 
 // ============================================================================
@@ -712,489 +712,489 @@ pub def regexFindAllInLine(prog: RegexProg, line: String): Vec (Int, Int) = {
 // ============================================================================
 
 def immBytesEqStrCiAt(ib: ImmBytes, off: Int, q: String): Bool = {
-    let qLen = strLen(q);
-    if (off < 0 || off + qLen > immBytesLen(ib)) false
-    else {
-        for (i = 0) {
-            if (i < qLen) {
-                let a = lowerAscii(immBytesGet(ib, off + i) & 255);
-                let b = lowerAscii(strByteAt(q, i) & 255);
-                if (a != b) false else continue(i + 1)
-            } else true
-        }
+  let qLen = strLen(q);
+  if (off < 0 || off + qLen > immBytesLen(ib)) false
+  else {
+    for (i = 0) {
+      if (i < qLen) {
+        let a = lowerAscii(immBytesGet(ib, off + i) & 255);
+        let b = lowerAscii(strByteAt(q, i) & 255);
+        if (a != b) false else continue(i + 1)
+      } else true
     }
+  }
 }
 
 /// Count set bits strictly below `bitIdx` (`0..63`) inside 64-bit bitmask `mask`.
 def popCountBelowBit(mask: Int, bitIdx: Int): Int =
-    if (bitIdx <= 0 || mask == 0) 0
-    else if (bitIdx >= 64) popCount(mask)
-    else popCount(mask & ((1 << bitIdx) - 1))
+  if (bitIdx <= 0 || mask == 0) 0
+  else if (bitIdx >= 64) popCount(mask)
+  else popCount(mask & ((1 << bitIdx) - 1))
 
 /// Build newline-aligned `[chunkStart, chunkEnd)` spans covering `[0, totalLen)` for parallel workers.
 pub def splitImmBytesNewlineChunks(ib: ImmBytes, targetChunkBytes: Int): List (Int, Int) = {
-    let total = immBytesLen(ib);
-    if (total <= 0) Nil
-    else {
-        let cSz = if (targetChunkBytes < 65536) 65536 else targetChunkBytes;
-        let rev = for (start = 0, acc = Nil) {
-            if (start < total) {
-                let rawEnd = start + cSz;
-                let end = if (rawEnd >= total) total
-                          else {
-                              let scanAvail = total - rawEnd;
-                              let scanLim = if (scanAvail > 65536) 65536 else scanAvail;
-                              let relNl = immBytesFindNthNlSimd(ib, rawEnd, scanLim, 0);
-                              if (relNl < scanLim) rawEnd + relNl + 1 else rawEnd
-                          };
-                continue(end, Cons((start, end), acc))
-            } else acc
-        };
-        listRev(rev)
-    }
+  let total = immBytesLen(ib);
+  if (total <= 0) Nil
+  else {
+    let cSz = if (targetChunkBytes < 65536) 65536 else targetChunkBytes;
+    let rev = for (start = 0, acc = Nil) {
+      if (start < total) {
+        let rawEnd = start + cSz;
+        let end = if (rawEnd >= total) total
+          else {
+            let scanAvail = total - rawEnd;
+            let scanLim = if (scanAvail > 65536) 65536 else scanAvail;
+            let relNl = immBytesFindNthNlSimd(ib, rawEnd, scanLim, 0);
+            if (relNl < scanLim) rawEnd + relNl + 1 else rawEnd
+          };
+        continue(end, Cons((start, end), acc))
+      } else acc
+    };
+    listRev(rev)
+  }
 }
 
 def vecIntToImmArray(v: Vec Int): ImmArray Int = {
-    let n = vecLen(v);
-    let arr = arrayNew(n, 0);
-    for (k = 0) {
-        if (k < n) {
-            arraySet(arr, k, vecAt(v, k));
-            continue(k + 1)
-        }
-    };
-    arrayFreeze(arr)
+  let n = vecLen(v);
+  let arr = arrayNew(n, 0);
+  for (k = 0) {
+    if (k < n) {
+      arraySet(arr, k, vecAt(v, k));
+      continue(k + 1)
+    }
+  };
+  arrayFreeze(arr)
 }
 
 /// Worker: 64-byte hardware SIMD scan of `[cStart, cEnd)` for a literal substring.
 /// Returns `(chunkNewlines, Send-safe ImmArray of local matching line numbers)`.
 def scanImmChunkLiteralSimd(
-    ib: ImmBytes,
-    cStart: Int,
-    cEnd: Int,
-    query: String,
-    caseSensitive: Bool
+  ib: ImmBytes,
+  cStart: Int,
+  cEnd: Int,
+  query: String,
+  caseSensitive: Bool
 ): (Int, ImmArray Int) = {
-    let qLen = strLen(query);
-    let hits: Vec Int = vecNew();
-    if (qLen == 0 || cEnd <= cStart) (0, arrayFreeze(arrayNew(0, 0)))
-    else {
-        let b0 = strByteAt(query, 0) & 255;
-        let b0Lo = lowerAscii(b0);
-        let b0Hi = upperAscii(b0);
-        let ciDual = !caseSensitive && b0Lo != b0Hi;
-        let vNl: U8x16 = splat(10);
-        let vB0: U8x16 = splat(if (caseSensitive) b0 else b0Lo);
-        let vB0Hi: U8x16 = splat(b0Hi);
+  let qLen = strLen(query);
+  let hits: Vec Int = vecNew();
+  if (qLen == 0 || cEnd <= cStart) (0, arrayFreeze(arrayNew(0, 0)))
+  else {
+    let b0 = strByteAt(query, 0) & 255;
+    let b0Lo = lowerAscii(b0);
+    let b0Hi = upperAscii(b0);
+    let ciDual = !caseSensitive && b0Lo != b0Hi;
+    let vNl: U8x16 = splat(10);
+    let vB0: U8x16 = splat(if (caseSensitive) b0 else b0Lo);
+    let vB0Hi: U8x16 = splat(b0Hi);
 
-        let (i1, nl1, lastHit1) = for (i = cStart, nlCount = 0, lastHitLine = -1) {
-            if (i + 64 <= cEnd) {
-                let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
-                let nlMask = simdU8x16Bitmask(v0 ==~ vNl)
-                           | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
-                           | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
-                           | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
-                let hitMask = if (ciDual) {
-                    (simdU8x16Bitmask((v0 ==~ vB0) | (v0 ==~ vB0Hi)))
-                    | (simdU8x16Bitmask((v1 ==~ vB0) | (v1 ==~ vB0Hi)) << 16)
-                    | (simdU8x16Bitmask((v2 ==~ vB0) | (v2 ==~ vB0Hi)) << 32)
-                    | (simdU8x16Bitmask((v3 ==~ vB0) | (v3 ==~ vB0Hi)) << 48)
-                } else {
-                    simdU8x16Bitmask(v0 ==~ vB0)
-                    | (simdU8x16Bitmask(v1 ==~ vB0) << 16)
-                    | (simdU8x16Bitmask(v2 ==~ vB0) << 32)
-                    | (simdU8x16Bitmask(v3 ==~ vB0) << 48)
-                };
-
-                let nextLastHit = if (hitMask != 0) {
-                    for (bits = hitMask, lh = lastHitLine) {
-                        if (bits != 0) {
-                            let tz = trailingZeros(bits);
-                            let pos = i + tz;
-                            let lineIdx = nlCount + popCountBelowBit(nlMask, tz);
-                            let lh2 = if (lineIdx > lh && pos + qLen <= cEnd) {
-                                let ok = if (qLen == 1) true
-                                         else if (caseSensitive) immBytesEqStrAt(ib, pos, query)
-                                         else immBytesEqStrCiAt(ib, pos, query);
-                                if (ok) {
-                                    vecPush(hits, lineIdx);
-                                    lineIdx
-                                } else lh
-                            } else lh;
-                            continue(bits & (bits - 1), lh2)
-                        } else lh
-                    }
-                } else lastHitLine;
-                let nextNl = if (nlMask != 0) nlCount + popCount(nlMask) else nlCount;
-                continue(i + 64, nextNl, nextLastHit)
-            } else (i, nlCount, lastHitLine)
+    let (i1, nl1, lastHit1) = for (i = cStart, nlCount = 0, lastHitLine = -1) {
+      if (i + 64 <= cEnd) {
+        let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+        let nlMask = simdU8x16Bitmask(v0 ==~ vNl)
+          | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+          | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+          | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+        let hitMask = if (ciDual) {
+          (simdU8x16Bitmask((v0 ==~ vB0) | (v0 ==~ vB0Hi)))
+            | (simdU8x16Bitmask((v1 ==~ vB0) | (v1 ==~ vB0Hi)) << 16)
+            | (simdU8x16Bitmask((v2 ==~ vB0) | (v2 ==~ vB0Hi)) << 32)
+            | (simdU8x16Bitmask((v3 ==~ vB0) | (v3 ==~ vB0Hi)) << 48)
+        } else {
+          simdU8x16Bitmask(v0 ==~ vB0)
+            | (simdU8x16Bitmask(v1 ==~ vB0) << 16)
+            | (simdU8x16Bitmask(v2 ==~ vB0) << 32)
+            | (simdU8x16Bitmask(v3 ==~ vB0) << 48)
         };
 
-        // Tail < 64 bytes
-        let finalNl = for (i = i1, nlCount = nl1, lastHitLine = lastHit1) {
-            if (i < cEnd) {
-                let b = immBytesGet(ib, i) & 255;
-                if (b == 10) {
-                    continue(i + 1, nlCount + 1, lastHitLine)
-                } else if (nlCount > lastHitLine && i + qLen <= cEnd) {
-                    let firstOk = if (caseSensitive) b == b0 else (b == b0Lo || b == b0Hi);
-                    let nextLh = if (firstOk) {
-                        let ok = if (qLen == 1) true
-                                 else if (caseSensitive) immBytesEqStrAt(ib, i, query)
-                                 else immBytesEqStrCiAt(ib, i, query);
-                        if (ok) { vecPush(hits, nlCount); nlCount } else lastHitLine
-                    } else lastHitLine;
-                    continue(i + 1, nlCount, nextLh)
-                } else {
-                    continue(i + 1, nlCount, lastHitLine)
-                }
-            } else nlCount
-        };
+        let nextLastHit = if (hitMask != 0) {
+          for (bits = hitMask, lh = lastHitLine) {
+            if (bits != 0) {
+              let tz = trailingZeros(bits);
+              let pos = i + tz;
+              let lineIdx = nlCount + popCountBelowBit(nlMask, tz);
+              let lh2 = if (lineIdx > lh && pos + qLen <= cEnd) {
+                let ok = if (qLen == 1) true
+                else if (caseSensitive) immBytesEqStrAt(ib, pos, query)
+                else immBytesEqStrCiAt(ib, pos, query);
+                if (ok) {
+                  vecPush(hits, lineIdx);
+                  lineIdx
+                } else lh
+              } else lh;
+              continue(bits & (bits - 1), lh2)
+            } else lh
+          }
+        } else lastHitLine;
+        let nextNl = if (nlMask != 0) nlCount + popCount(nlMask) else nlCount;
+        continue(i + 64, nextNl, nextLastHit)
+      } else (i, nlCount, lastHitLine)
+    };
 
-        (finalNl, vecIntToImmArray(hits))
-    }
+    // Tail < 64 bytes
+    let finalNl = for (i = i1, nlCount = nl1, lastHitLine = lastHit1) {
+      if (i < cEnd) {
+        let b = immBytesGet(ib, i) & 255;
+        if (b == 10) {
+          continue(i + 1, nlCount + 1, lastHitLine)
+        } else if (nlCount > lastHitLine && i + qLen <= cEnd) {
+          let firstOk = if (caseSensitive) b == b0 else (b == b0Lo || b == b0Hi);
+          let nextLh = if (firstOk) {
+            let ok = if (qLen == 1) true
+            else if (caseSensitive) immBytesEqStrAt(ib, i, query)
+            else immBytesEqStrCiAt(ib, i, query);
+            if (ok) { vecPush(hits, nlCount); nlCount } else lastHitLine
+          } else lastHitLine;
+          continue(i + 1, nlCount, nextLh)
+        } else {
+          continue(i + 1, nlCount, lastHitLine)
+        }
+      } else nlCount
+    };
+
+    (finalNl, vecIntToImmArray(hits))
+  }
 }
 
 /// Find the `[lineStart, lineEnd)` bounds inside `[cStart, cEnd)` containing byte offset `pos`.
 def findLineBoundsInChunk(ib: ImmBytes, cStart: Int, cEnd: Int, pos: Int): (Int, Int) = {
-    let ls = for (s = pos) {
-        if (s > cStart && (immBytesGet(ib, s - 1) & 255) != 10) continue(s - 1) else s
-    };
-    let relNl = immBytesFindNthNlSimd(ib, pos, cEnd - pos, 0);
-    let le = pos + relNl;
-    let endTrim = if (le > ls && (immBytesGet(ib, le - 1) & 255) == 13) le - 1 else le;
-    (ls, endTrim)
+  let ls = for (s = pos) {
+    if (s > cStart && (immBytesGet(ib, s - 1) & 255) != 10) continue(s - 1) else s
+  };
+  let relNl = immBytesFindNthNlSimd(ib, pos, cEnd - pos, 0);
+  let le = pos + relNl;
+  let endTrim = if (le > ls && (immBytesGet(ib, le - 1) & 255) == 13) le - 1 else le;
+  (ls, endTrim)
 }
 
 /// Worker: Regex chunk scanner with automatic 64-byte hardware SIMD required-literal pre-filtering!
 def scanImmChunkRegexSimd(
-    ib: ImmBytes,
-    cStart: Int,
-    cEnd: Int,
-    prog: RegexProg
+  ib: ImmBytes,
+  cStart: Int,
+  cEnd: Int,
+  prog: RegexProg
 ): (Int, ImmArray Int) = {
-    let hits: Vec Int = vecNew();
-    if (cEnd <= cStart) (0, arrayFreeze(arrayNew(0, 0)))
-    else {
-        let sc = nfaScratchNew(immArrayLen(prog.insts));
-        let reqLit = prog.requiredLit;
-        let qLen = strLen(reqLit);
-        if (qLen > 0) {
-            let b0 = strByteAt(reqLit, 0) & 255;
-            let b0Lo = lowerAscii(b0);
-            let b0Hi = upperAscii(b0);
-            let ciDual = !(prog.caseSensitive) && b0Lo != b0Hi;
-            let vNl: U8x16 = splat(10);
-            let vB0: U8x16 = splat(if (prog.caseSensitive) b0 else b0Lo);
-            let vB0Hi: U8x16 = splat(b0Hi);
+  let hits: Vec Int = vecNew();
+  if (cEnd <= cStart) (0, arrayFreeze(arrayNew(0, 0)))
+  else {
+    let sc = nfaScratchNew(immArrayLen(prog.insts));
+    let reqLit = prog.requiredLit;
+    let qLen = strLen(reqLit);
+    if (qLen > 0) {
+      let b0 = strByteAt(reqLit, 0) & 255;
+      let b0Lo = lowerAscii(b0);
+      let b0Hi = upperAscii(b0);
+      let ciDual = !(prog.caseSensitive) && b0Lo != b0Hi;
+      let vNl: U8x16 = splat(10);
+      let vB0: U8x16 = splat(if (prog.caseSensitive) b0 else b0Lo);
+      let vB0Hi: U8x16 = splat(b0Hi);
 
-            let (i1, nl1, lastTested1, lastHit1) = for (i = cStart, nlCount = 0, lastTested = -1, lastHit = -1) {
-                if (i + 64 <= cEnd) {
-                    let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
-                    let nlMask = simdU8x16Bitmask(v0 ==~ vNl)
-                               | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
-                               | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
-                               | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
-                    let hitMask = if (ciDual) {
-                        (simdU8x16Bitmask((v0 ==~ vB0) | (v0 ==~ vB0Hi)))
-                        | (simdU8x16Bitmask((v1 ==~ vB0) | (v1 ==~ vB0Hi)) << 16)
-                        | (simdU8x16Bitmask((v2 ==~ vB0) | (v2 ==~ vB0Hi)) << 32)
-                        | (simdU8x16Bitmask((v3 ==~ vB0) | (v3 ==~ vB0Hi)) << 48)
-                    } else {
-                        simdU8x16Bitmask(v0 ==~ vB0)
-                        | (simdU8x16Bitmask(v1 ==~ vB0) << 16)
-                        | (simdU8x16Bitmask(v2 ==~ vB0) << 32)
-                        | (simdU8x16Bitmask(v3 ==~ vB0) << 48)
-                    };
-                    let (lt2, lh2) = if (hitMask != 0) {
-                        for (bits = hitMask, lt = lastTested, lh = lastHit) {
-                            if (bits != 0) {
-                                let tz = trailingZeros(bits);
-                                let pos = i + tz;
-                                let lineIdx = nlCount + popCountBelowBit(nlMask, tz);
-                                let (nlt, nlh) = if (lineIdx > lt && pos + qLen <= cEnd) {
-                                    let litOk = if (qLen == 1) true
-                                                else if (prog.caseSensitive) immBytesEqStrAt(ib, pos, reqLit)
-                                                else immBytesEqStrCiAt(ib, pos, reqLit);
-                                    if (litOk) {
-                                        let (ls, le) = findLineBoundsInChunk(ib, cStart, cEnd, pos);
-                                        if (regexMatchImmSlice(prog, sc, ib, ls, le) && lineIdx > lh) {
-                                            vecPush(hits, lineIdx);
-                                            (lineIdx, lineIdx)
-                                        } else (lineIdx, lh)
-                                    } else (lt, lh)
-                                } else (lt, lh);
-                                continue(bits & (bits - 1), nlt, nlh)
-                            } else (lt, lh)
-                        }
-                    } else (lastTested, lastHit);
-                    let nextNl = if (nlMask != 0) nlCount + popCount(nlMask) else nlCount;
-                    continue(i + 64, nextNl, lt2, lh2)
-                } else (i, nlCount, lastTested, lastHit)
-            };
+      let (i1, nl1, lastTested1, lastHit1) = for (i = cStart, nlCount = 0, lastTested = -1, lastHit = -1) {
+        if (i + 64 <= cEnd) {
+          let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+          let nlMask = simdU8x16Bitmask(v0 ==~ vNl)
+            | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+            | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+            | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+          let hitMask = if (ciDual) {
+            (simdU8x16Bitmask((v0 ==~ vB0) | (v0 ==~ vB0Hi)))
+              | (simdU8x16Bitmask((v1 ==~ vB0) | (v1 ==~ vB0Hi)) << 16)
+              | (simdU8x16Bitmask((v2 ==~ vB0) | (v2 ==~ vB0Hi)) << 32)
+              | (simdU8x16Bitmask((v3 ==~ vB0) | (v3 ==~ vB0Hi)) << 48)
+          } else {
+            simdU8x16Bitmask(v0 ==~ vB0)
+              | (simdU8x16Bitmask(v1 ==~ vB0) << 16)
+              | (simdU8x16Bitmask(v2 ==~ vB0) << 32)
+              | (simdU8x16Bitmask(v3 ==~ vB0) << 48)
+          };
+          let (lt2, lh2) = if (hitMask != 0) {
+            for (bits = hitMask, lt = lastTested, lh = lastHit) {
+              if (bits != 0) {
+                let tz = trailingZeros(bits);
+                let pos = i + tz;
+                let lineIdx = nlCount + popCountBelowBit(nlMask, tz);
+                let (nlt, nlh) = if (lineIdx > lt && pos + qLen <= cEnd) {
+                  let litOk = if (qLen == 1) true
+                  else if (prog.caseSensitive) immBytesEqStrAt(ib, pos, reqLit)
+                  else immBytesEqStrCiAt(ib, pos, reqLit);
+                  if (litOk) {
+                    let (ls, le) = findLineBoundsInChunk(ib, cStart, cEnd, pos);
+                    if (regexMatchImmSlice(prog, sc, ib, ls, le) && lineIdx > lh) {
+                      vecPush(hits, lineIdx);
+                      (lineIdx, lineIdx)
+                    } else (lineIdx, lh)
+                  } else (lt, lh)
+                } else (lt, lh);
+                continue(bits & (bits - 1), nlt, nlh)
+              } else (lt, lh)
+            }
+          } else (lastTested, lastHit);
+          let nextNl = if (nlMask != 0) nlCount + popCount(nlMask) else nlCount;
+          continue(i + 64, nextNl, lt2, lh2)
+        } else (i, nlCount, lastTested, lastHit)
+      };
 
-            let finalNl = for (i = i1, nlCount = nl1, lastTested = lastTested1, lastHit = lastHit1) {
-                if (i < cEnd) {
-                    let b = immBytesGet(ib, i) & 255;
-                    if (b == 10) {
-                        continue(i + 1, nlCount + 1, lastTested, lastHit)
-                    } else if (nlCount > lastTested && i + qLen <= cEnd) {
-                        let firstOk = if (prog.caseSensitive) b == b0 else (b == b0Lo || b == b0Hi);
-                        let (nlt, nlh) = if (firstOk) {
-                            let litOk = if (qLen == 1) true
-                                        else if (prog.caseSensitive) immBytesEqStrAt(ib, i, reqLit)
-                                        else immBytesEqStrCiAt(ib, i, reqLit);
-                            if (litOk) {
-                                let (ls, le) = findLineBoundsInChunk(ib, cStart, cEnd, i);
-                                if (regexMatchImmSlice(prog, sc, ib, ls, le) && nlCount > lastHit) {
-                                    vecPush(hits, nlCount);
-                                    (nlCount, nlCount)
-                                } else (nlCount, lastHit)
-                            } else (lastTested, lastHit)
-                        } else (lastTested, lastHit);
-                        continue(i + 1, nlCount, nlt, nlh)
-                    } else {
-                        continue(i + 1, nlCount, lastTested, lastHit)
-                    }
-                } else nlCount
-            };
-            (finalNl, vecIntToImmArray(hits))
-        } else {
-            let finalNl = for (pos = cStart, nlCount = 0) {
-                if (pos < cEnd) {
-                    let relNl = immBytesFindNthNlSimd(ib, pos, cEnd - pos, 0);
-                    let rawEnd = pos + relNl;
-                    let lineEnd = if (rawEnd > pos && (immBytesGet(ib, rawEnd - 1) & 255) == 13) rawEnd - 1 else rawEnd;
-                    if (regexMatchImmSlice(prog, sc, ib, pos, lineEnd)) {
-                        vecPush(hits, nlCount)
-                    };
-                    if (rawEnd < cEnd) continue(rawEnd + 1, nlCount + 1)
-                    else continue(cEnd, nlCount)
-                } else nlCount
-            };
-            (finalNl, vecIntToImmArray(hits))
-        }
+      let finalNl = for (i = i1, nlCount = nl1, lastTested = lastTested1, lastHit = lastHit1) {
+        if (i < cEnd) {
+          let b = immBytesGet(ib, i) & 255;
+          if (b == 10) {
+            continue(i + 1, nlCount + 1, lastTested, lastHit)
+          } else if (nlCount > lastTested && i + qLen <= cEnd) {
+            let firstOk = if (prog.caseSensitive) b == b0 else (b == b0Lo || b == b0Hi);
+            let (nlt, nlh) = if (firstOk) {
+              let litOk = if (qLen == 1) true
+              else if (prog.caseSensitive) immBytesEqStrAt(ib, i, reqLit)
+              else immBytesEqStrCiAt(ib, i, reqLit);
+              if (litOk) {
+                let (ls, le) = findLineBoundsInChunk(ib, cStart, cEnd, i);
+                if (regexMatchImmSlice(prog, sc, ib, ls, le) && nlCount > lastHit) {
+                  vecPush(hits, nlCount);
+                  (nlCount, nlCount)
+                } else (nlCount, lastHit)
+              } else (lastTested, lastHit)
+            } else (lastTested, lastHit);
+            continue(i + 1, nlCount, nlt, nlh)
+          } else {
+            continue(i + 1, nlCount, lastTested, lastHit)
+          }
+        } else nlCount
+      };
+      (finalNl, vecIntToImmArray(hits))
+    } else {
+      let finalNl = for (pos = cStart, nlCount = 0) {
+        if (pos < cEnd) {
+          let relNl = immBytesFindNthNlSimd(ib, pos, cEnd - pos, 0);
+          let rawEnd = pos + relNl;
+          let lineEnd = if (rawEnd > pos && (immBytesGet(ib, rawEnd - 1) & 255) == 13) rawEnd - 1 else rawEnd;
+          if (regexMatchImmSlice(prog, sc, ib, pos, lineEnd)) {
+            vecPush(hits, nlCount)
+          };
+          if (rawEnd < cEnd) continue(rawEnd + 1, nlCount + 1)
+          else continue(cEnd, nlCount)
+        } else nlCount
+      };
+      (finalNl, vecIntToImmArray(hits))
     }
+  }
 }
 
 /// Merge parallel per-chunk hit arrays into a single compact strictly-increasing Projected Line Table,
 /// checking every step against SMT-verified `lensValidateMonotonicStep`.
 def mergeChunkHitsMonotonic(
-    results: List (Int, ImmArray Int),
-    totalLines: Int
+  results: List (Int, ImmArray Int),
+  totalLines: Int
 ): Vec Int = {
-    let out: Vec Int = vecNew();
-    let baseLine = cell 0;
-    let lastPushed = cell (-1);
-    let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
-    for (chunkNl, hitArr) in results {
-        let base = @baseLine;
-        let hn = immArrayLen(hitArr);
-        let lp = for (j = 0, prev = @lastPushed) {
-            if (j < hn) {
-                let absLine = base + immArrayGet(hitArr, j);
-                let nextPrev = if (prev < 0) {
-                    if (absLine >= 0 && absLine < safeTotal) {
-                        vecPush(out, absLine);
-                        absLine
-                    } else prev
-                } else if (lensValidateMonotonicStep(prev, absLine, safeTotal)) {
-                    vecPush(out, absLine);
-                    absLine
-                } else prev;
-                continue(j + 1, nextPrev)
-            } else prev
-        };
-        lastPushed <- lp;
-        baseLine <- base + chunkNl
+  let out: Vec Int = vecNew();
+  let baseLine = cell 0;
+  let lastPushed = cell (-1);
+  let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
+  for (chunkNl, hitArr) in results {
+    let base = @baseLine;
+    let hn = immArrayLen(hitArr);
+    let lp = for (j = 0, prev = @lastPushed) {
+      if (j < hn) {
+        let absLine = base + immArrayGet(hitArr, j);
+        let nextPrev = if (prev < 0) {
+          if (absLine >= 0 && absLine < safeTotal) {
+            vecPush(out, absLine);
+            absLine
+          } else prev
+        } else if (lensValidateMonotonicStep(prev, absLine, safeTotal)) {
+          vecPush(out, absLine);
+          absLine
+        } else prev;
+        continue(j + 1, nextPrev)
+      } else prev
     };
-    out
+    lastPushed <- lp;
+    baseLine <- base + chunkNl
+  };
+  out
 }
 
 /// Multithreaded SIMD chunked search directly over a zero-copy `ImmBytes` mapping (`1MB-4MB` chunks).
 pub def lensSearchImmBytesParallel(
-    ib: ImmBytes,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool,
-    totalLinesHint: Int
+  ib: ImmBytes,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool,
+  totalLinesHint: Int
 ): Result (Vec Int) String = {
-    let n = immBytesLen(ib);
-    if (strLen(query) == 0 || n == 0) Ok(vecNew())
-    else {
-        let cpus = numCpu();
-        let targetChunk = if (n >= 268435456) 4194304
-                          else if (n >= 16777216) 2097152
-                          else if (n >= 1048576) {
-                              let perCore = n / (if (cpus > 1) cpus * 2 else 2);
-                              if (perCore < 262144) 262144 else if (perCore > 2097152) 2097152 else perCore
-                          } else n;
-        let chunks = splitImmBytesNewlineChunks(ib, targetChunk);
-        let safeTotal = if (totalLinesHint > 0) totalLinesHint else 1073741824;
-        if (useRegex) {
-            match regexCompile(query, caseSensitive) {
-                Err(e) -> Err(e),
-                Ok(prog) -> {
-                    let resList = parMap(chunks, ((cs, ce)) -> scanImmChunkRegexSimd(ib, cs, ce, prog));
-                    Ok(mergeChunkHitsMonotonic(resList, safeTotal))
-                },
-            }
-        } else {
-            let resList = parMap(chunks, ((cs, ce)) -> scanImmChunkLiteralSimd(ib, cs, ce, query, caseSensitive));
-            Ok(mergeChunkHitsMonotonic(resList, safeTotal))
-        }
+  let n = immBytesLen(ib);
+  if (strLen(query) == 0 || n == 0) Ok(vecNew())
+  else {
+    let cpus = numCpu();
+    let targetChunk = if (n >= 268435456) 4194304
+      else if (n >= 16777216) 2097152
+      else if (n >= 1048576) {
+        let perCore = n / (if (cpus > 1) cpus * 2 else 2);
+        if (perCore < 262144) 262144 else if (perCore > 2097152) 2097152 else perCore
+      } else n;
+    let chunks = splitImmBytesNewlineChunks(ib, targetChunk);
+    let safeTotal = if (totalLinesHint > 0) totalLinesHint else 1073741824;
+    if (useRegex) {
+      match regexCompile(query, caseSensitive) {
+        Err(e) -> Err(e),
+        Ok(prog) -> {
+          let resList = parMap(chunks, ((cs, ce)) -> scanImmChunkRegexSimd(ib, cs, ce, prog));
+          Ok(mergeChunkHitsMonotonic(resList, safeTotal))
+        },
+      }
+    } else {
+      let resList = parMap(chunks, ((cs, ce)) -> scanImmChunkLiteralSimd(ib, cs, ce, query, caseSensitive));
+      Ok(mergeChunkHitsMonotonic(resList, safeTotal))
     }
+  }
 }
 
 /// Test a single `String` line for a literal substring match (case-sensitive or insensitive).
 def lineContainsLiteral(line: String, query: String, caseSensitive: Bool): Bool = {
-    let n = strLen(line);
-    let qLen = strLen(query);
-    if (qLen == 0) true
-    else if (qLen > n) false
-    else {
-        let b0 = strByteAt(query, 0) & 255;
-        let b0Cmp = if (caseSensitive) b0 else lowerAscii(b0);
-        let lim = n - qLen + 1;
-        for (i = 0) {
-            if (i < lim) {
-                let tb = strByteAt(line, i) & 255;
-                let tbCmp = if (caseSensitive) tb else lowerAscii(tb);
-                if (tbCmp == b0Cmp) {
-                    let matched = for (j = 1) {
-                        if (j < qLen) {
-                            let a = strByteAt(line, i + j) & 255;
-                            let b = strByteAt(query, j) & 255;
-                            let eq = if (caseSensitive) a == b else lowerAscii(a) == lowerAscii(b);
-                            if (!eq) false else continue(j + 1)
-                        } else true
-                    };
-                    if (matched) true else continue(i + 1)
-                } else continue(i + 1)
-            } else false
-        }
+  let n = strLen(line);
+  let qLen = strLen(query);
+  if (qLen == 0) true
+  else if (qLen > n) false
+  else {
+    let b0 = strByteAt(query, 0) & 255;
+    let b0Cmp = if (caseSensitive) b0 else lowerAscii(b0);
+    let lim = n - qLen + 1;
+    for (i = 0) {
+      if (i < lim) {
+        let tb = strByteAt(line, i) & 255;
+        let tbCmp = if (caseSensitive) tb else lowerAscii(tb);
+        if (tbCmp == b0Cmp) {
+          let matched = for (j = 1) {
+            if (j < qLen) {
+              let a = strByteAt(line, i + j) & 255;
+              let b = strByteAt(query, j) & 255;
+              let eq = if (caseSensitive) a == b else lowerAscii(a) == lowerAscii(b);
+              if (!eq) false else continue(j + 1)
+            } else true
+          };
+          if (matched) true else continue(i + 1)
+        } else continue(i + 1)
+      } else false
     }
+  }
 }
 
 /// Find all non-overlapping `(relStart, relEnd)` literal occurrences inside `line`.
 def lineFindAllLiteral(line: String, query: String, caseSensitive: Bool): Vec (Int, Int) = {
-    let out: Vec (Int, Int) = vecNew();
-    let n = strLen(line);
-    let qLen = strLen(query);
-    if (qLen == 0 || qLen > n) out
-    else {
-        let b0 = strByteAt(query, 0) & 255;
-        let b0Cmp = if (caseSensitive) b0 else lowerAscii(b0);
-        let lim = n - qLen + 1;
-        for (i = 0) {
-            if (i < lim) {
-                let tb = strByteAt(line, i) & 255;
-                let tbCmp = if (caseSensitive) tb else lowerAscii(tb);
-                if (tbCmp == b0Cmp) {
-                    let matched = for (j = 1) {
-                        if (j < qLen) {
-                            let a = strByteAt(line, i + j) & 255;
-                            let b = strByteAt(query, j) & 255;
-                            let eq = if (caseSensitive) a == b else lowerAscii(a) == lowerAscii(b);
-                            if (!eq) false else continue(j + 1)
-                        } else true
-                    };
-                    if (matched) {
-                        vecPush(out, (i, i + qLen));
-                        continue(i + qLen)
-                    } else continue(i + 1)
-                } else continue(i + 1)
-            }
-        };
-        out
-    }
+  let out: Vec (Int, Int) = vecNew();
+  let n = strLen(line);
+  let qLen = strLen(query);
+  if (qLen == 0 || qLen > n) out
+  else {
+    let b0 = strByteAt(query, 0) & 255;
+    let b0Cmp = if (caseSensitive) b0 else lowerAscii(b0);
+    let lim = n - qLen + 1;
+    for (i = 0) {
+      if (i < lim) {
+        let tb = strByteAt(line, i) & 255;
+        let tbCmp = if (caseSensitive) tb else lowerAscii(tb);
+        if (tbCmp == b0Cmp) {
+          let matched = for (j = 1) {
+            if (j < qLen) {
+              let a = strByteAt(line, i + j) & 255;
+              let b = strByteAt(query, j) & 255;
+              let eq = if (caseSensitive) a == b else lowerAscii(a) == lowerAscii(b);
+              if (!eq) false else continue(j + 1)
+            } else true
+          };
+          if (matched) {
+            vecPush(out, (i, i + qLen));
+            continue(i + qLen)
+          } else continue(i + 1)
+        } else continue(i + 1)
+      }
+    };
+    out
+  }
 }
 
 /// Search any `TextBuffer` (unmodified `mmap` fast-path -> parallel SIMD; edited/tailed SumTree ->
 /// chunked streaming SIMD!) and return the compact strictly-increasing Projected Line Table.
 pub def lensSearchBuffer(
-    buf: TextBuffer,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  buf: TextBuffer,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Result (Vec Int) String = {
-    let totalLines = bufLineCount(buf);
-    if (strLen(query) == 0 || bufLen(buf) == 0) Ok(vecNew())
-    else if (bufIsUnmodifiedOrig(buf)) {
-        match bufOrigImmBytes(buf) {
-            Some(ib) -> lensSearchImmBytesParallel(ib, query, useRegex, caseSensitive, totalLines),
-            None -> match buf.orig {
-                OrigStr(s) -> lensSearchImmBytesParallel(immBytesFromString(s), query, useRegex, caseSensitive, totalLines),
-                OrigMmap(_) -> lensSearchBufferStreaming(buf, query, useRegex, caseSensitive),
-            },
-        }
-    } else {
-        lensSearchBufferStreaming(buf, query, useRegex, caseSensitive)
+  let totalLines = bufLineCount(buf);
+  if (strLen(query) == 0 || bufLen(buf) == 0) Ok(vecNew())
+  else if (bufIsUnmodifiedOrig(buf)) {
+    match bufOrigImmBytes(buf) {
+      Some(ib) -> lensSearchImmBytesParallel(ib, query, useRegex, caseSensitive, totalLines),
+      None -> match buf.orig {
+        OrigStr(s) -> lensSearchImmBytesParallel(immBytesFromString(s), query, useRegex, caseSensitive, totalLines),
+        OrigMmap(_) -> lensSearchBufferStreaming(buf, query, useRegex, caseSensitive),
+      },
     }
+  } else {
+    lensSearchBufferStreaming(buf, query, useRegex, caseSensitive)
+  }
 }
 
 /// Streaming fallback for modified / multi-segment `TextBuffer`s (processes 1MB line-aligned windows
 /// through the exact same SIMD scanner without materializing the full file!).
 def lensSearchBufferStreaming(
-    buf: TextBuffer,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  buf: TextBuffer,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Result (Vec Int) String = {
-    let totalLines = bufLineCount(buf);
-    let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
-    let progOpt: Result (Option RegexProg) String =
-        if (useRegex) {
-            match regexCompile(query, caseSensitive) {
-                Err(e) -> Err(e),
-                Ok(pr) -> Ok(Some(pr)),
-            }
-        } else Ok(None);
-    match progOpt {
+  let totalLines = bufLineCount(buf);
+  let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
+  let progOpt: Result (Option RegexProg) String =
+    if (useRegex) {
+      match regexCompile(query, caseSensitive) {
         Err(e) -> Err(e),
-        Ok(prOpt) -> {
-            let out: Vec Int = vecNew();
-            let _ = for (ln = 0, lastPushed = -1) {
-                if (ln < totalLines) {
-                    let (bStartByte, _) = bufLineRange(buf, ln);
-                    let endLine = for (el = ln, batchBytes = 0) {
-                        if (el < totalLines && batchBytes < 1048576) {
-                            let (ls, le) = bufLineRange(buf, el);
-                            let lineBytes = le - ls + 1;
-                            if (batchBytes > 0 && batchBytes + lineBytes > 2097152) el
-                            else continue(el + 1, batchBytes + lineBytes)
-                        } else el
-                    };
-                    let lastInBatch = endLine - 1;
-                    let (_, lastEnd) = bufLineRange(buf, lastInBatch);
-                    let sliceStr = bufSlice(buf, bStartByte, lastEnd);
-                    let ib = immBytesFromString(sliceStr);
-                    let (_, hitArr) = match prOpt {
-                        Some(pr) -> scanImmChunkRegexSimd(ib, 0, immBytesLen(ib), pr),
-                        None -> scanImmChunkLiteralSimd(ib, 0, immBytesLen(ib), query, caseSensitive),
-                    };
-                    let hn = immArrayLen(hitArr);
-                    let nextLp = for (k = 0, prev = lastPushed) {
-                        if (k < hn) {
-                            let absLine = ln + immArrayGet(hitArr, k);
-                            let np = if (prev < 0) {
-                                if (absLine >= 0 && absLine < safeTotal) {
-                                    vecPush(out, absLine);
-                                    absLine
-                                } else prev
-                            } else if (lensValidateMonotonicStep(prev, absLine, safeTotal)) {
-                                vecPush(out, absLine);
-                                absLine
-                            } else prev;
-                            continue(k + 1, np)
-                        } else prev
-                    };
-                    continue(endLine, nextLp)
-                } else lastPushed
-            };
-            Ok(out)
-        },
-    }
+        Ok(pr) -> Ok(Some(pr)),
+      }
+    } else Ok(None);
+  match progOpt {
+    Err(e) -> Err(e),
+    Ok(prOpt) -> {
+      let out: Vec Int = vecNew();
+      let _ = for (ln = 0, lastPushed = -1) {
+        if (ln < totalLines) {
+          let (bStartByte, _) = bufLineRange(buf, ln);
+          let endLine = for (el = ln, batchBytes = 0) {
+            if (el < totalLines && batchBytes < 1048576) {
+              let (ls, le) = bufLineRange(buf, el);
+              let lineBytes = le - ls + 1;
+              if (batchBytes > 0 && batchBytes + lineBytes > 2097152) el
+              else continue(el + 1, batchBytes + lineBytes)
+            } else el
+          };
+          let lastInBatch = endLine - 1;
+          let (_, lastEnd) = bufLineRange(buf, lastInBatch);
+          let sliceStr = bufSlice(buf, bStartByte, lastEnd);
+          let ib = immBytesFromString(sliceStr);
+          let (_, hitArr) = match prOpt {
+            Some(pr) -> scanImmChunkRegexSimd(ib, 0, immBytesLen(ib), pr),
+            None -> scanImmChunkLiteralSimd(ib, 0, immBytesLen(ib), query, caseSensitive),
+          };
+          let hn = immArrayLen(hitArr);
+          let nextLp = for (k = 0, prev = lastPushed) {
+            if (k < hn) {
+              let absLine = ln + immArrayGet(hitArr, k);
+              let np = if (prev < 0) {
+                if (absLine >= 0 && absLine < safeTotal) {
+                  vecPush(out, absLine);
+                  absLine
+                } else prev
+              } else if (lensValidateMonotonicStep(prev, absLine, safeTotal)) {
+                vecPush(out, absLine);
+                absLine
+              } else prev;
+              continue(k + 1, np)
+            } else prev
+          };
+          continue(endLine, nextLp)
+        } else lastPushed
+      };
+      Ok(out)
+    },
+  }
 }
 
 // ============================================================================
@@ -1202,27 +1202,27 @@ def lensSearchBufferStreaming(
 // ============================================================================
 
 pub data FilterLensState {
-    enabled: Signal Bool,
-    query: Signal String,
-    useRegex: Signal Bool,
-    caseSensitive: Signal Bool,
-    errorMsg: Signal String,
-    projectedLines: Cell (Vec Int),
-    matchedCount: Signal Int,
-    syncedDocVersion: Cell Int,
-    scanTimeUs: Signal Int,
+  enabled: Signal Bool,
+  query: Signal String,
+  useRegex: Signal Bool,
+  caseSensitive: Signal Bool,
+  errorMsg: Signal String,
+  projectedLines: Cell (Vec Int),
+  matchedCount: Signal Int,
+  syncedDocVersion: Cell Int,
+  scanTimeUs: Signal Int,
 }
 
 pub def filterLensStateNew(): FilterLensState = FilterLensState {
-    enabled: signal(false),
-    query: signal(""),
-    useRegex: signal(false),
-    caseSensitive: signal(false),
-    errorMsg: signal(""),
-    projectedLines: cell vecNew(),
-    matchedCount: signal(0),
-    syncedDocVersion: cell (-1),
-    scanTimeUs: signal(0),
+  enabled: signal(false),
+  query: signal(""),
+  useRegex: signal(false),
+  caseSensitive: signal(false),
+  errorMsg: signal(""),
+  projectedLines: cell vecNew(),
+  matchedCount: signal(0),
+  syncedDocVersion: cell (-1),
+  scanTimeUs: signal(0),
 }
 
 pub def lensIsActive(lens: FilterLensState): Bool = peek(lens.enabled)
@@ -1231,306 +1231,306 @@ pub def lensDisplayLineCount(lens: FilterLensState): Int = vecLen(@(lens.project
 
 /// Map a 0-based Filter Lens display row to its underlying 0-based source document line index.
 pub def lensDispRowToSrcLine(lens: FilterLensState, dispRow: Int, totalLines: Int): Int = {
-    let lines = @(lens.projectedLines);
-    let cnt = vecLen(lines);
-    if (cnt == 0) 0
-    else {
-        let clamped = lensClampDispRow(dispRow, cnt);
-        let src = vecAt(lines, clamped);
-        if (src < 0) 0 else if (src >= totalLines) (if (totalLines > 0) totalLines - 1 else 0) else src
-    }
+  let lines = @(lens.projectedLines);
+  let cnt = vecLen(lines);
+  if (cnt == 0) 0
+  else {
+    let clamped = lensClampDispRow(dispRow, cnt);
+    let src = vecAt(lines, clamped);
+    if (src < 0) 0 else if (src >= totalLines) (if (totalLines > 0) totalLines - 1 else 0) else src
+  }
 }
 
 /// Binary search the strictly increasing Projected Line Table for `srcLine` in O(log M).
 pub def lensSrcLineToDispRow(lens: FilterLensState, srcLine: Int): (Bool, Int) = {
-    let lines = @(lens.projectedLines);
-    let n = vecLen(lines);
-    if (n == 0) (false, 0)
-    else {
-        let idx = for (lo = 0, hi = n) {
-            if (lo < hi) {
-                let mid = lo + (hi - lo) / 2;
-                if (vecAt(lines, mid) < srcLine) continue(mid + 1, hi)
-                else continue(lo, mid)
-            } else lo
-        };
-        if (idx < n && vecAt(lines, idx) == srcLine) (true, idx)
-        else (false, lensClampDispRow(idx, n))
-    }
+  let lines = @(lens.projectedLines);
+  let n = vecLen(lines);
+  if (n == 0) (false, 0)
+  else {
+    let idx = for (lo = 0, hi = n) {
+      if (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        if (vecAt(lines, mid) < srcLine) continue(mid + 1, hi)
+        else continue(lo, mid)
+      } else lo
+    };
+    if (idx < n && vecAt(lines, idx) == srcLine) (true, idx)
+    else (false, lensClampDispRow(idx, n))
+  }
 }
 
 /// Bidirectional forward map: `(dispRow, relByte)` -> exact source byte offset in `buf`.
 pub def lensDispPointToSrcByte(lens: FilterLensState, buf: TextBuffer, dispRow: Int, relByte: Int): Int = {
-    let lines = @(lens.projectedLines);
-    let cnt = vecLen(lines);
-    let docLen = bufLen(buf);
-    if (cnt == 0) 0
-    else {
-        let clampedRow = lensClampDispRow(dispRow, cnt);
-        let srcLine = vecAt(lines, clampedRow);
-        let (ls, le) = bufLineRange(buf, srcLine);
-        lensMapDispColToSrcByte(ls, le, relByte, docLen)
-    }
+  let lines = @(lens.projectedLines);
+  let cnt = vecLen(lines);
+  let docLen = bufLen(buf);
+  if (cnt == 0) 0
+  else {
+    let clampedRow = lensClampDispRow(dispRow, cnt);
+    let srcLine = vecAt(lines, clampedRow);
+    let (ls, le) = bufLineRange(buf, srcLine);
+    lensMapDispColToSrcByte(ls, le, relByte, docLen)
+  }
 }
 
 /// Bidirectional inverse map: `srcByte` -> `(exactRowHit, dispRow, relByte)` in Filter Lens display space.
 pub def lensSrcByteToDispPoint(lens: FilterLensState, buf: TextBuffer, srcByte: Int): (Bool, Int, Int) = {
-    let srcLine = bufByteToLine(buf, srcByte);
-    let (hit, dispRow) = lensSrcLineToDispRow(lens, srcLine);
-    let (ls, le) = bufLineRange(buf, srcLine);
-    let rel = lensMapSrcByteToDispCol(srcByte, ls, le);
-    (hit, dispRow, rel)
+  let srcLine = bufByteToLine(buf, srcByte);
+  let (hit, dispRow) = lensSrcLineToDispRow(lens, srcLine);
+  let (ls, le) = bufLineRange(buf, srcLine);
+  let rel = lensMapSrcByteToDispCol(srcByte, ls, le);
+  (hit, dispRow, rel)
 }
 
 /// Execute (or re-execute) the Filter Lens search over `buf` and activate the projected view.
 pub def lensApplyFilter(
-    lens: FilterLensState,
-    buf: TextBuffer,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  lens: FilterLensState,
+  buf: TextBuffer,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Result Int String = {
-    let _ = setEq(lens.query, query);
-    let _ = setEq(lens.useRegex, useRegex);
-    let _ = setEq(lens.caseSensitive, caseSensitive);
-    if (strLen(query) == 0) {
-        lens.projectedLines <- vecNew();
-        let _ = setEq(lens.matchedCount, 0);
+  let _ = setEq(lens.query, query);
+  let _ = setEq(lens.useRegex, useRegex);
+  let _ = setEq(lens.caseSensitive, caseSensitive);
+  if (strLen(query) == 0) {
+    lens.projectedLines <- vecNew();
+    let _ = setEq(lens.matchedCount, 0);
+    let _ = setEq(lens.errorMsg, "");
+    let _ = setEq(lens.enabled, false);
+    lens.syncedDocVersion <- bufVersion(buf);
+    Ok(0)
+  } else {
+    let t0 = monotonicNanos();
+    match lensSearchBuffer(buf, query, useRegex, caseSensitive) {
+      Err(msg) -> {
+        let _ = setEq(lens.errorMsg, msg);
+        Err(msg)
+      },
+      Ok(lines) -> {
+        let elapsedUs = (monotonicNanos() - t0) / 1000;
+        let cnt = vecLen(lines);
+        lens.projectedLines <- lines;
+        let _ = setEq(lens.matchedCount, cnt);
         let _ = setEq(lens.errorMsg, "");
-        let _ = setEq(lens.enabled, false);
+        let _ = setEq(lens.scanTimeUs, elapsedUs);
+        let _ = setEq(lens.enabled, true);
         lens.syncedDocVersion <- bufVersion(buf);
-        Ok(0)
-    } else {
-        let t0 = monotonicNanos();
-        match lensSearchBuffer(buf, query, useRegex, caseSensitive) {
-            Err(msg) -> {
-                let _ = setEq(lens.errorMsg, msg);
-                Err(msg)
-            },
-            Ok(lines) -> {
-                let elapsedUs = (monotonicNanos() - t0) / 1000;
-                let cnt = vecLen(lines);
-                lens.projectedLines <- lines;
-                let _ = setEq(lens.matchedCount, cnt);
-                let _ = setEq(lens.errorMsg, "");
-                let _ = setEq(lens.scanTimeUs, elapsedUs);
-                let _ = setEq(lens.enabled, true);
-                lens.syncedDocVersion <- bufVersion(buf);
-                Ok(cnt)
-            },
-        }
+        Ok(cnt)
+      },
     }
+  }
 }
 
 /// Exit Filter Lens mode while keeping all edits intact inside `buf`'s SumTree (with full Undo).
 pub def lensExit(lens: FilterLensState): Void = {
-    let _ = setEq(lens.enabled, false);
-    let _ = setEq(lens.errorMsg, "")
+  let _ = setEq(lens.enabled, false);
+  let _ = setEq(lens.errorMsg, "")
 }
 
 /// Incrementally synchronize `lens.projectedLines` after edits or `tail -f` appends on `buf`.
 pub def lensSyncAfterBufferEdits(lens: FilterLensState, buf: TextBuffer): Void = {
-    if (!lensIsActive(lens)) ()
-    else {
-        let curVer = bufVersion(buf);
-        let prevVer = @(lens.syncedDocVersion);
-        if (curVer == prevVer) ()
-        else match bufEditDeltasSince(buf, prevVer) {
-            None -> {
-                let _ = lensApplyFilter(lens, buf, peek(lens.query), peek(lens.useRegex), peek(lens.caseSensitive));
-                ()
-            },
-            Some(deltas) -> {
-                let totalLines = bufLineCount(buf);
-                let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
-                let q = peek(lens.query);
-                let isRx = peek(lens.useRegex);
-                let cs = peek(lens.caseSensitive);
-                let rxOpt: Option RegexProg = if (isRx) {
-                    match regexCompile(q, cs) { Ok(pr) -> Some(pr), Err(_) -> None }
-                } else None;
+  if (!lensIsActive(lens)) ()
+  else {
+    let curVer = bufVersion(buf);
+    let prevVer = @(lens.syncedDocVersion);
+    if (curVer == prevVer) ()
+    else match bufEditDeltasSince(buf, prevVer) {
+      None -> {
+        let _ = lensApplyFilter(lens, buf, peek(lens.query), peek(lens.useRegex), peek(lens.caseSensitive));
+        ()
+      },
+      Some(deltas) -> {
+        let totalLines = bufLineCount(buf);
+        let safeTotal = if (totalLines < 1) 1 else if (totalLines > 1073741824) 1073741824 else totalLines;
+        let q = peek(lens.query);
+        let isRx = peek(lens.useRegex);
+        let cs = peek(lens.caseSensitive);
+        let rxOpt: Option RegexProg = if (isRx) {
+          match regexCompile(q, cs) { Ok(pr) -> Some(pr), Err(_) -> None }
+        } else None;
 
-                for d in deltas {
-                    let isEofTailAppend = d.startByte == d.oldEndByte && d.newEndByte > d.oldEndByte && d.newEndLine > d.oldEndLine;
-                    if (d.oldEndLine == d.newEndLine && !isEofTailAppend) {
-                        ()
-                    } else if (isEofTailAppend) {
-                        let lines = @(lens.projectedLines);
-                        let initLast = if (vecLen(lines) > 0) vecAt(lines, vecLen(lines) - 1) else -1;
-                        let lim = if (d.newEndLine < totalLines) d.newEndLine else totalLines - 1;
-                        let (startB, _) = bufLineRange(buf, d.startLine);
-                        let (_, endB) = bufLineRange(buf, lim);
-                        if (endB > startB && endB - startB <= 4194304) {
-                            // Fast hardware SIMD scan over the entire appended tail range in ONE pass!
-                            let tailSlice = bufSlice(buf, startB, endB);
-                            let ib = immBytesFromString(tailSlice);
-                            let (_, hitArr) = match rxOpt {
-                                Some(pr) -> scanImmChunkRegexSimd(ib, 0, immBytesLen(ib), pr),
-                                None -> scanImmChunkLiteralSimd(ib, 0, immBytesLen(ib), q, cs),
-                            };
-                            let hn = immArrayLen(hitArr);
-                            let _ = for (k = 0, lastPushed = initLast) {
-                                if (k < hn) {
-                                    let absLine = d.startLine + immArrayGet(hitArr, k);
-                                    let nextLast = if (lastPushed < 0) {
-                                        if (absLine >= 0 && absLine < safeTotal) { vecPush(lines, absLine); absLine } else lastPushed
-                                    } else if (lensValidateMonotonicStep(lastPushed, absLine, safeTotal)) {
-                                        vecPush(lines, absLine);
-                                        absLine
-                                    } else lastPushed;
-                                    continue(k + 1, nextLast)
-                                } else lastPushed
-                            };
-                            ()
-                        } else {
-                            let _ = for (ln = d.startLine, lastPushed = initLast) {
-                                if (ln <= lim) {
-                                    let (ls, le) = bufLineRange(buf, ln);
-                                    let txt = if (le - ls > 16384) bufSlice(buf, ls, ls + 16384) else bufSlice(buf, ls, le);
-                                    let hit = match rxOpt {
-                                        Some(pr) -> regexMatchLineStr(pr, txt),
-                                        None -> lineContainsLiteral(txt, q, cs),
-                                    };
-                                    let nextLast = if (hit) {
-                                        if (lastPushed < 0) {
-                                            if (ln >= 0 && ln < safeTotal) { vecPush(lines, ln); ln } else lastPushed
-                                        } else if (lensValidateMonotonicStep(lastPushed, ln, safeTotal)) {
-                                            vecPush(lines, ln);
-                                            ln
-                                        } else lastPushed
-                                    } else lastPushed;
-                                    continue(ln + 1, nextLast)
-                                } else lastPushed
-                            };
-                            ()
-                        }
-                    } else {
-                        let oldLines = @(lens.projectedLines);
-                        let n = vecLen(oldLines);
-                        let nextLines: Vec Int = vecWithCap(n + 4);
-                        let eStart = if (d.startLine < 0) 0 else d.startLine;
-                        let eOldEnd = if (d.oldEndLine < eStart) eStart else d.oldEndLine;
-                        let eNewEnd = if (d.newEndLine < eStart) eStart else if (d.newEndLine >= safeTotal) safeTotal - 1 else d.newEndLine;
-                        let pushMono = (prev: Int, cand: Int) -> {
-                            if (prev < 0) {
-                                if (cand >= 0 && cand < safeTotal) { vecPush(nextLines, cand); cand } else prev
-                            } else if (lensValidateMonotonicStep(prev, cand, safeTotal)) {
-                                vecPush(nextLines, cand);
-                                cand
-                            } else prev
-                        };
-                        let _ = for (i = 0, lastPushed = -1) {
-                            if (i < n) {
-                                let orig = vecAt(oldLines, i);
-                                let adj = lensAdjustLineAfterEdit(orig, eStart, eOldEnd, eNewEnd, safeTotal);
-                                let lp1 = pushMono(lastPushed, adj);
-                                let lp2 = if (orig >= eStart && orig <= eOldEnd && eNewEnd > eStart) {
-                                    for (extra = eStart + 1, lp = lp1) {
-                                        if (extra <= eNewEnd && extra - eStart <= 64) {
-                                            continue(extra + 1, pushMono(lp, extra))
-                                        } else lp
-                                    }
-                                } else lp1;
-                                continue(i + 1, lp2)
-                            } else lastPushed
-                        };
-                        lens.projectedLines <- nextLines
-                    }
-                };
-                lens.syncedDocVersion <- curVer;
-                let _ = setEq(lens.matchedCount, vecLen(@(lens.projectedLines)))
-            },
-        }
+        for d in deltas {
+          let isEofTailAppend = d.startByte == d.oldEndByte && d.newEndByte > d.oldEndByte && d.newEndLine > d.oldEndLine;
+          if (d.oldEndLine == d.newEndLine && !isEofTailAppend) {
+            ()
+          } else if (isEofTailAppend) {
+            let lines = @(lens.projectedLines);
+            let initLast = if (vecLen(lines) > 0) vecAt(lines, vecLen(lines) - 1) else -1;
+            let lim = if (d.newEndLine < totalLines) d.newEndLine else totalLines - 1;
+            let (startB, _) = bufLineRange(buf, d.startLine);
+            let (_, endB) = bufLineRange(buf, lim);
+            if (endB > startB && endB - startB <= 4194304) {
+              // Fast hardware SIMD scan over the entire appended tail range in ONE pass!
+              let tailSlice = bufSlice(buf, startB, endB);
+              let ib = immBytesFromString(tailSlice);
+              let (_, hitArr) = match rxOpt {
+                Some(pr) -> scanImmChunkRegexSimd(ib, 0, immBytesLen(ib), pr),
+                None -> scanImmChunkLiteralSimd(ib, 0, immBytesLen(ib), q, cs),
+              };
+              let hn = immArrayLen(hitArr);
+              let _ = for (k = 0, lastPushed = initLast) {
+                if (k < hn) {
+                  let absLine = d.startLine + immArrayGet(hitArr, k);
+                  let nextLast = if (lastPushed < 0) {
+                    if (absLine >= 0 && absLine < safeTotal) { vecPush(lines, absLine); absLine } else lastPushed
+                  } else if (lensValidateMonotonicStep(lastPushed, absLine, safeTotal)) {
+                    vecPush(lines, absLine);
+                    absLine
+                  } else lastPushed;
+                  continue(k + 1, nextLast)
+                } else lastPushed
+              };
+              ()
+            } else {
+              let _ = for (ln = d.startLine, lastPushed = initLast) {
+                if (ln <= lim) {
+                  let (ls, le) = bufLineRange(buf, ln);
+                  let txt = if (le - ls > 16384) bufSlice(buf, ls, ls + 16384) else bufSlice(buf, ls, le);
+                  let hit = match rxOpt {
+                    Some(pr) -> regexMatchLineStr(pr, txt),
+                    None -> lineContainsLiteral(txt, q, cs),
+                  };
+                  let nextLast = if (hit) {
+                    if (lastPushed < 0) {
+                      if (ln >= 0 && ln < safeTotal) { vecPush(lines, ln); ln } else lastPushed
+                    } else if (lensValidateMonotonicStep(lastPushed, ln, safeTotal)) {
+                      vecPush(lines, ln);
+                      ln
+                    } else lastPushed
+                  } else lastPushed;
+                  continue(ln + 1, nextLast)
+                } else lastPushed
+              };
+              ()
+            }
+          } else {
+            let oldLines = @(lens.projectedLines);
+            let n = vecLen(oldLines);
+            let nextLines: Vec Int = vecWithCap(n + 4);
+            let eStart = if (d.startLine < 0) 0 else d.startLine;
+            let eOldEnd = if (d.oldEndLine < eStart) eStart else d.oldEndLine;
+            let eNewEnd = if (d.newEndLine < eStart) eStart else if (d.newEndLine >= safeTotal) safeTotal - 1 else d.newEndLine;
+            let pushMono = (prev: Int, cand: Int) -> {
+              if (prev < 0) {
+                if (cand >= 0 && cand < safeTotal) { vecPush(nextLines, cand); cand } else prev
+              } else if (lensValidateMonotonicStep(prev, cand, safeTotal)) {
+                vecPush(nextLines, cand);
+                cand
+              } else prev
+            };
+            let _ = for (i = 0, lastPushed = -1) {
+              if (i < n) {
+                let orig = vecAt(oldLines, i);
+                let adj = lensAdjustLineAfterEdit(orig, eStart, eOldEnd, eNewEnd, safeTotal);
+                let lp1 = pushMono(lastPushed, adj);
+                let lp2 = if (orig >= eStart && orig <= eOldEnd && eNewEnd > eStart) {
+                  for (extra = eStart + 1, lp = lp1) {
+                    if (extra <= eNewEnd && extra - eStart <= 64) {
+                      continue(extra + 1, pushMono(lp, extra))
+                    } else lp
+                  }
+                } else lp1;
+                continue(i + 1, lp2)
+              } else lastPushed
+            };
+            lens.projectedLines <- nextLines
+          }
+        };
+        lens.syncedDocVersion <- curVer;
+        let _ = setEq(lens.matchedCount, vecLen(@(lens.projectedLines)))
+      },
     }
+  }
 }
 
 /// Find all match byte ranges `(absStart, absEnd)` strictly inside the currently projected Filter Lens lines.
 pub def lensFindMatchesInProjected(
-    lens: FilterLensState,
-    buf: TextBuffer,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  lens: FilterLensState,
+  buf: TextBuffer,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Vec (Int, Int) = {
-    let out: Vec (Int, Int) = vecNew();
-    if (strLen(query) == 0) out
-    else {
-        let progOpt: Option RegexProg = if (useRegex) {
-            match regexCompile(query, caseSensitive) { Ok(pr) -> Some(pr), Err(_) -> None }
-        } else None;
-        let lines = @(lens.projectedLines);
-        let n = vecLen(lines);
-        for (i = 0) {
-            if (i < n) {
-                let srcLine = vecAt(lines, i);
-                let (ls, le) = bufLineRange(buf, srcLine);
-                let txt = bufSlice(buf, ls, le);
-                let relHits = match progOpt {
-                    Some(pr) -> regexFindAllInLine(pr, txt),
-                    None -> lineFindAllLiteral(txt, query, caseSensitive),
-                };
-                let hn = vecLen(relHits);
-                for (j = 0) {
-                    if (j < hn) {
-                        match vecGet(relHits, j) {
-                            Some((rs, re)) -> vecPush(out, (ls + rs, ls + re)),
-                            None -> (),
-                        };
-                        continue(j + 1)
-                    }
-                };
-                continue(i + 1)
-            }
+  let out: Vec (Int, Int) = vecNew();
+  if (strLen(query) == 0) out
+  else {
+    let progOpt: Option RegexProg = if (useRegex) {
+      match regexCompile(query, caseSensitive) { Ok(pr) -> Some(pr), Err(_) -> None }
+    } else None;
+    let lines = @(lens.projectedLines);
+    let n = vecLen(lines);
+    for (i = 0) {
+      if (i < n) {
+        let srcLine = vecAt(lines, i);
+        let (ls, le) = bufLineRange(buf, srcLine);
+        let txt = bufSlice(buf, ls, le);
+        let relHits = match progOpt {
+          Some(pr) -> regexFindAllInLine(pr, txt),
+          None -> lineFindAllLiteral(txt, query, caseSensitive),
         };
-        out
-    }
+        let hn = vecLen(relHits);
+        for (j = 0) {
+          if (j < hn) {
+            match vecGet(relHits, j) {
+              Some((rs, re)) -> vecPush(out, (ls + rs, ls + re)),
+              None -> (),
+            };
+            continue(j + 1)
+          }
+        };
+        continue(i + 1)
+      }
+    };
+    out
+  }
 }
 
 /// Multi-Select EVERY match inside the projected Filter Lens lines simultaneously!
 pub def lensSelectAllMatches(
-    lens: FilterLensState,
-    buf: TextBuffer,
-    query: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  lens: FilterLensState,
+  buf: TextBuffer,
+  query: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Int = {
-    let hits = lensFindMatchesInProjected(lens, buf, query, useRegex, caseSensitive);
-    let cnt = vecLen(hits);
-    if (cnt == 0) 0
-    else {
-        let sels: Vec Selection = vecWithCap(cnt);
-        for (i = 0) {
-            if (i < cnt) {
-                match vecGet(hits, i) {
-                    Some((s, e)) -> vecPush(sels, Selection { anchor: s, cursor: e }),
-                    None -> (),
-                };
-                continue(i + 1)
-            }
+  let hits = lensFindMatchesInProjected(lens, buf, query, useRegex, caseSensitive);
+  let cnt = vecLen(hits);
+  if (cnt == 0) 0
+  else {
+    let sels: Vec Selection = vecWithCap(cnt);
+    for (i = 0) {
+      if (i < cnt) {
+        match vecGet(hits, i) {
+          Some((s, e)) -> vecPush(sels, Selection { anchor: s, cursor: e }),
+          None -> (),
         };
-        bufSetSelectionsVec(buf, sels);
-        cnt
-    }
+        continue(i + 1)
+      }
+    };
+    bufSetSelectionsVec(buf, sels);
+    cnt
+  }
 }
 
 /// Batch-replace EVERY match strictly inside the projected Filter Lens lines in ONE vectorized
 /// SumTree rebuild and ONE atomic structural-sharing Undo entry!
 pub def lensReplaceAllInProjected(
-    lens: FilterLensState,
-    buf: TextBuffer,
-    query: String,
-    replacement: String,
-    useRegex: Bool,
-    caseSensitive: Bool
+  lens: FilterLensState,
+  buf: TextBuffer,
+  query: String,
+  replacement: String,
+  useRegex: Bool,
+  caseSensitive: Bool
 ): Int = {
-    let hits = lensFindMatchesInProjected(lens, buf, query, useRegex, caseSensitive);
-    let cnt = vecLen(hits);
-    if (cnt == 0) 0
-    else {
-        let n = bufReplaceRangesVectorized(buf, hits, replacement);
-        lensSyncAfterBufferEdits(lens, buf);
-        n
-    }
+  let hits = lensFindMatchesInProjected(lens, buf, query, useRegex, caseSensitive);
+  let cnt = vecLen(hits);
+  if (cnt == 0) 0
+  else {
+    let n = bufReplaceRangesVectorized(buf, hits, replacement);
+    lensSyncAfterBufferEdits(lens, buf);
+    n
+  }
 }
 
 // ============================================================================
@@ -1538,183 +1538,183 @@ pub def lensReplaceAllInProjected(
 // ============================================================================
 
 pub data TailFollowState {
-    enabled: Signal Bool,
-    followTail: Signal Bool,
-    path: Cell String,
-    fd: Cell (Option ReadFd),
-    tailedSize: Cell Int,
-    appendedTotal: Signal Int,
-    rotations: Cell Int,
+  enabled: Signal Bool,
+  followTail: Signal Bool,
+  path: Cell String,
+  fd: Cell (Option ReadFd),
+  tailedSize: Cell Int,
+  appendedTotal: Signal Int,
+  rotations: Cell Int,
 }
 
 pub def tailFollowStateNew(): TailFollowState = TailFollowState {
-    enabled: signal(false),
-    followTail: signal(true),
-    path: cell "",
-    fd: cell None,
-    tailedSize: cell 0,
-    appendedTotal: signal(0),
-    rotations: cell 0,
+  enabled: signal(false),
+  followTail: signal(true),
+  path: cell "",
+  fd: cell None,
+  tailedSize: cell 0,
+  appendedTotal: signal(0),
+  rotations: cell 0,
 }
 
 pub def tailIsActive(t: TailFollowState): Bool = peek(t.enabled)
 
 pub def tailStart(t: TailFollowState, path: String, buf: TextBuffer): Result Void String = {
-    if (strLen(path) == 0) Err("cannot tail an unsaved scratch buffer")
-    else match readFdOpen(path) {
-        Err(e) -> Err(e),
-        Ok(rfd) -> {
-            t.path <- path;
-            t.fd <- Some(rfd);
-            t.tailedSize <- bufLen(buf);
-            let _ = setEq(t.enabled, true);
-            let _ = setEq(t.followTail, true);
-            Ok(())
-        },
-    }
+  if (strLen(path) == 0) Err("cannot tail an unsaved scratch buffer")
+  else match readFdOpen(path) {
+    Err(e) -> Err(e),
+    Ok(rfd) -> {
+      t.path <- path;
+      t.fd <- Some(rfd);
+      t.tailedSize <- bufLen(buf);
+      let _ = setEq(t.enabled, true);
+      let _ = setEq(t.followTail, true);
+      Ok(())
+    },
+  }
 }
 
 pub def tailStop(t: TailFollowState): Void = {
-    t.fd <- None;
-    let _ = setEq(t.enabled, false)
+  t.fd <- None;
+  let _ = setEq(t.enabled, false)
 }
 
 pub def tailSetFollow(t: TailFollowState, follow: Bool): Void = {
-    let _ = setEq(t.followTail, follow)
+  let _ = setEq(t.followTail, follow)
 }
 
 pub data TailPollResult {
-    eventKind: Int,
-    bytesDelta: Int,
-    nextScrollY: Int,
+  eventKind: Int,
+  bytesDelta: Int,
+  nextScrollY: Int,
 } : Eq
 
 /// Perform one non-blocking `tail -f` tick.
 pub def tailPollTick(
-    t: TailFollowState,
-    buf: TextBuffer,
-    lens: FilterLensState,
-    curScrollY: Int,
-    lineHeightPx: Int,
-    viewportH: Int
+  t: TailFollowState,
+  buf: TextBuffer,
+  lens: FilterLensState,
+  curScrollY: Int,
+  lineHeightPx: Int,
+  viewportH: Int
 ): TailPollResult = {
-    let safeScrollY = if (curScrollY < 0) 0 else if (curScrollY > 1073741824) 1073741824 else curScrollY;
-    let safeVpH = if (viewportH < 0) 0 else if (viewportH > 1073741824) 1073741824 else viewportH;
-    let lh = if (lineHeightPx < 1) 21 else lineHeightPx;
-    if (!tailIsActive(t)) {
-        TailPollResult { eventKind: 0, bytesDelta: 0, nextScrollY: safeScrollY }
-    } else {
-        let p = @(t.path);
-        let prevSize = @(t.tailedSize);
-        let curSize = match fileSize(p) { Some(sz) -> sz, None -> prevSize };
-        let trickleBuf = bytesWithCap(65536);
+  let safeScrollY = if (curScrollY < 0) 0 else if (curScrollY > 1073741824) 1073741824 else curScrollY;
+  let safeVpH = if (viewportH < 0) 0 else if (viewportH > 1073741824) 1073741824 else viewportH;
+  let lh = if (lineHeightPx < 1) 21 else lineHeightPx;
+  if (!tailIsActive(t)) {
+    TailPollResult { eventKind: 0, bytesDelta: 0, nextScrollY: safeScrollY }
+  } else {
+    let p = @(t.path);
+    let prevSize = @(t.tailedSize);
+    let curSize = match fileSize(p) { Some(sz) -> sz, None -> prevSize };
+    let trickleBuf = bytesWithCap(65536);
 
-        let probeBytes = if (curSize > prevSize) {
-            match @(t.fd) {
-                Some(rfd) -> {
-                    let delta = curSize - prevSize;
-                    let want = if (delta < 65536) delta else 1;
-                    match readFdReadAt(rfd, prevSize, trickleBuf, want) {
-                        Ok(nRead) -> nRead,
-                        Err(_) -> 0,
-                    }
-                },
-                None -> 0,
+    let probeBytes = if (curSize > prevSize) {
+      match @(t.fd) {
+        Some(rfd) -> {
+          let delta = curSize - prevSize;
+          let want = if (delta < 65536) delta else 1;
+          match readFdReadAt(rfd, prevSize, trickleBuf, want) {
+            Ok(nRead) -> nRead,
+            Err(_) -> 0,
+          }
+        },
+        None -> 0,
+      }
+    } else 0;
+
+    let kind = tailClassifyGrowth(
+      if (prevSize < 0) 0 else prevSize,
+      if (curSize < 0) 0 else curSize,
+      if (probeBytes < 0) 0 else probeBytes
+    );
+
+    let deltaBytes = if (kind == 1) {
+      let delta = curSize - prevSize;
+      let added = if (delta < 65536 && probeBytes == delta) {
+        bufAppendTailBytes(buf, trickleBuf)
+      } else if (delta < 65536) {
+        let acc = bytesWithCap(delta);
+        if (bytesLen(trickleBuf) > 0) { bytesPushStr(acc, bytesToString(trickleBuf)) };
+        match @(t.fd) {
+          Some(rfd) -> {
+            let tmp = bytesWithCap(16384);
+            for (off = prevSize + bytesLen(acc)) {
+              if (off < curSize) {
+                match readFdReadAt(rfd, off, tmp, curSize - off) {
+                  Ok(nr) if (nr > 0) -> {
+                    bytesPushStr(acc, bytesToString(tmp));
+                    continue(off + nr)
+                  },
+                  _ -> (),
+                }
+              }
             }
-        } else 0;
-
-        let kind = tailClassifyGrowth(
-            if (prevSize < 0) 0 else prevSize,
-            if (curSize < 0) 0 else curSize,
-            if (probeBytes < 0) 0 else probeBytes
-        );
-
-        let deltaBytes = if (kind == 1) {
-            let delta = curSize - prevSize;
-            let added = if (delta < 65536 && probeBytes == delta) {
-                bufAppendTailBytes(buf, trickleBuf)
-            } else if (delta < 65536) {
-                let acc = bytesWithCap(delta);
-                if (bytesLen(trickleBuf) > 0) { bytesPushStr(acc, bytesToString(trickleBuf)) };
-                match @(t.fd) {
-                    Some(rfd) -> {
-                        let tmp = bytesWithCap(16384);
-                        for (off = prevSize + bytesLen(acc)) {
-                            if (off < curSize) {
-                                match readFdReadAt(rfd, off, tmp, curSize - off) {
-                                    Ok(nr) if (nr > 0) -> {
-                                        bytesPushStr(acc, bytesToString(tmp));
-                                        continue(off + nr)
-                                    },
-                                    _ -> (),
-                                }
-                            }
-                        }
-                    },
-                    None -> (),
-                };
-                bufAppendTailBytes(buf, acc)
-            } else {
-                match mmapBytes(p) {
-                    Ok(ib) -> {
-                        let mLen = immBytesLen(ib);
-                        if (mLen > prevSize) bufAppendTailImm(buf, immBytesSlice(ib, prevSize, mLen))
-                        else 0
-                    },
-                    Err(_) -> 0,
-                }
-            };
-            if (added > 0) {
-                t.tailedSize <- prevSize + added;
-                let _ = setEq(t.appendedTotal, peek(t.appendedTotal) + added);
-                lensSyncAfterBufferEdits(lens, buf)
-            };
-            added
-        } else if (kind == 2 || kind == 3) {
-            match readFdOpen(p) {
-                Ok(newFd) -> { t.fd <- Some(newFd) },
-                Err(_) -> (),
-            };
-            let reloaded = if (curSize < 65536) {
-                match readFileBytes(p) {
-                    Ok(bs) -> {
-                        let ib = bytesFreeze(bs);
-                        bufResetFromTailImm(buf, ib);
-                        immBytesLen(ib)
-                    },
-                    Err(_) -> 0,
-                }
-            } else match mmapBytes(p) {
-                Ok(ib) -> {
-                    bufResetFromTailImm(buf, ib);
-                    immBytesLen(ib)
-                },
-                Err(_) -> match readFileBytes(p) {
-                    Ok(bs) -> {
-                        let ib = bytesFreeze(bs);
-                        bufResetFromTailImm(buf, ib);
-                        immBytesLen(ib)
-                    },
-                    Err(_) -> 0,
-                },
-            };
-            t.tailedSize <- reloaded;
-            t.rotations <- @(t.rotations) + 1;
-            if (lensIsActive(lens)) {
-                let _ = lensApplyFilter(lens, buf, peek(lens.query), peek(lens.useRegex), peek(lens.caseSensitive));
-                ()
-            };
-            reloaded
-        } else 0;
-
-        let visibleLines = if (lensIsActive(lens)) lensDisplayLineCount(lens) else bufLineCount(buf);
-        let rawTotalH = visibleLines * lh + 100;
-        let totalH = if (rawTotalH < 0) 0 else if (rawTotalH > 1073741824) 1073741824 else rawTotalH;
-        let nextY = tailComputeScrollY(safeScrollY, totalH, safeVpH, peek(t.followTail));
-        TailPollResult {
-            eventKind: kind,
-            bytesDelta: deltaBytes,
-            nextScrollY: nextY,
+          },
+          None -> (),
+        };
+        bufAppendTailBytes(buf, acc)
+      } else {
+        match mmapBytes(p) {
+          Ok(ib) -> {
+            let mLen = immBytesLen(ib);
+            if (mLen > prevSize) bufAppendTailImm(buf, immBytesSlice(ib, prevSize, mLen))
+            else 0
+          },
+          Err(_) -> 0,
         }
+      };
+      if (added > 0) {
+        t.tailedSize <- prevSize + added;
+        let _ = setEq(t.appendedTotal, peek(t.appendedTotal) + added);
+        lensSyncAfterBufferEdits(lens, buf)
+      };
+      added
+    } else if (kind == 2 || kind == 3) {
+      match readFdOpen(p) {
+        Ok(newFd) -> { t.fd <- Some(newFd) },
+        Err(_) -> (),
+      };
+      let reloaded = if (curSize < 65536) {
+        match readFileBytes(p) {
+          Ok(bs) -> {
+            let ib = bytesFreeze(bs);
+            bufResetFromTailImm(buf, ib);
+            immBytesLen(ib)
+          },
+          Err(_) -> 0,
+        }
+      } else match mmapBytes(p) {
+        Ok(ib) -> {
+          bufResetFromTailImm(buf, ib);
+          immBytesLen(ib)
+        },
+        Err(_) -> match readFileBytes(p) {
+          Ok(bs) -> {
+            let ib = bytesFreeze(bs);
+            bufResetFromTailImm(buf, ib);
+            immBytesLen(ib)
+          },
+          Err(_) -> 0,
+        },
+      };
+      t.tailedSize <- reloaded;
+      t.rotations <- @(t.rotations) + 1;
+      if (lensIsActive(lens)) {
+        let _ = lensApplyFilter(lens, buf, peek(lens.query), peek(lens.useRegex), peek(lens.caseSensitive));
+        ()
+      };
+      reloaded
+    } else 0;
+
+    let visibleLines = if (lensIsActive(lens)) lensDisplayLineCount(lens) else bufLineCount(buf);
+    let rawTotalH = visibleLines * lh + 100;
+    let totalH = if (rawTotalH < 0) 0 else if (rawTotalH > 1073741824) 1073741824 else rawTotalH;
+    let nextY = tailComputeScrollY(safeScrollY, totalH, safeVpH, peek(t.followTail));
+    TailPollResult {
+      eventKind: kind,
+      bytesDelta: deltaBytes,
+      nextScrollY: nextY,
     }
+  }
 }

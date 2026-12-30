@@ -19,80 +19,80 @@ use std.result.{Result, Ok, Err}
 use std.vec.{Vec, vecNew, vecWithCap, vecLen, vecGet, vecAt, vecPush, vecSet}
 use std.map.{Map, mapNew, mapGet, mapInsert, mapEntries}
 use std.bytes.{
-    Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet, bytesSet,
-    bytesPushByte, bytesPushStr, bytesPushSlice, bytesPushImmSlice, bytesToString,
-    immBytesLen, immBytesGet, immBytesFromString
+  Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet, bytesSet,
+  bytesPushByte, bytesPushStr, bytesPushSlice, bytesPushImmSlice, bytesToString,
+  immBytesLen, immBytesGet, immBytesFromString
 }
 use std.bits.{prefixXor, trailingZeros}
 use std.simd.{
-    U8x16, u8x16FromBytes, splat, (==~),
-    simdU8x16Swizzle, simdU8x16Shr4, simdU8x16LoNib,
-    simdU8x16Bitmask, simdU8x16NonZeroMask,
-    simdLoadImmBytes4x16, simdLoadBytes4x16
+  U8x16, u8x16FromBytes, splat, (==~),
+  simdU8x16Swizzle, simdU8x16Shr4, simdU8x16LoNib,
+  simdU8x16Bitmask, simdU8x16NonZeroMask,
+  simdLoadImmBytes4x16, simdLoadBytes4x16
 }
 use std.str.{intToStr, strTrim, strContains}
 use carafe.signal.{Signal, signal, get, set, peek}
 use tamp_io.{
-    mmapFileCopyIntoBytes,
-    streamSaveOpen, streamSaveWriteBytes, streamSaveCommit, streamSaveAbort
+  mmapFileCopyIntoBytes,
+  streamSaveOpen, streamSaveWriteBytes, streamSaveCommit, streamSaveAbort
 }
 use tamp.sumtree.{PieceSource, SrcOrig, SrcAdd, SrcTail}
 use tamp.sumtree_kernel.packLexerState
 use tamp.buffer.{
-    TextBuffer, OrigBacking, OrigStr, OrigMmap, bufLen, bufVersion, bufSlice,
-    bufIsUnmodifiedOrig, bufForEachPiece, bufMarkSaved, bufTailSegment
+  TextBuffer, OrigBacking, OrigStr, OrigMmap, bufLen, bufVersion, bufSlice,
+  bufIsUnmodifiedOrig, bufForEachPiece, bufMarkSaved, bufTailSegment
 }
 use tamp.json_tape_kernel.{
-    tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
-    tapeNextSiblingIdx, tapeSkipSubtreeBound, tapeClampDepth, tapeDepthStep,
-    tapeSparseBlockIndex, tapeVirtualLineContribution,
-    tapeFoldHiddenLines, tapeDisplayToUnfoldedVLine,
-    virtualColToSourceByte, sourceByteToVirtualCol
+  tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
+  tapeNextSiblingIdx, tapeSkipSubtreeBound, tapeClampDepth, tapeDepthStep,
+  tapeSparseBlockIndex, tapeVirtualLineContribution,
+  tapeFoldHiddenLines, tapeDisplayToUnfoldedVLine,
+  virtualColToSourceByte, sourceByteToVirtualCol
 }
 use tamp.highlight.{LineHighlightCache, hlCacheSeedByteCheckpoints}
 
 // Canonical Tape Entry Tag constants (matching `src/json_tape_kernel.sdr`)
-pub def tagObjOpen(): Int  = 0
+pub def tagObjOpen(): Int = 0
 pub def tagObjClose(): Int = 1
-pub def tagArrOpen(): Int  = 2
+pub def tagArrOpen(): Int = 2
 pub def tagArrClose(): Int = 3
-pub def tagKey(): Int      = 4
-pub def tagString(): Int   = 5
-pub def tagNumber(): Int   = 6
-pub def tagTrue(): Int     = 7
-pub def tagFalse(): Int    = 8
-pub def tagNull(): Int     = 9
+pub def tagKey(): Int = 4
+pub def tagString(): Int = 5
+pub def tagNumber(): Int = 6
+pub def tagTrue(): Int = 7
+pub def tagFalse(): Int = 8
+pub def tagNull(): Int = 9
 
 pub data TapeError {
-    code: Int,
-    offset: Int,
-    message: String,
+  code: Int,
+  offset: Int,
+  message: String,
 } : Eq
 
 pub data JsonTape {
-    entries: Vec Int,
-    blkVLines: Vec Int,
-    blkDepth: Vec Int,
-    cp4kStates: Vec Int,
-    totalVLines: Int,
-    sourceLen: Int,
-    maxDepth: Int,
-    docVersion: Int,
-    isUnmodifiedOrig: Bool,
+  entries: Vec Int,
+  blkVLines: Vec Int,
+  blkDepth: Vec Int,
+  cp4kStates: Vec Int,
+  totalVLines: Int,
+  sourceLen: Int,
+  maxDepth: Int,
+  docVersion: Int,
+  isUnmodifiedOrig: Bool,
 }
 
 def tapeErrMessage(code: Int): String =
-    if (code == 1) "out of memory building JSON tape"
-    else if (code == 2) "empty JSON document"
-    else if (code == 3) "unexpected JSON token or syntax"
-    else if (code == 4) "unclosed JSON string literal"
-    else if (code == 5) "unclosed JSON object or array"
-    else if (code == 6) "mismatched closing brace or bracket"
-    else if (code == 7) "maximum JSON nesting depth (4096) exceeded"
-    else if (code == 8) "invalid JSON primitive token"
-    else if (code == 9) "unexpected trailing data after root JSON value"
-    else if (code == 10) "JSON document exceeds 4 GB / 134M-entry tape limit"
-    else "invalid JSON syntax"
+  if (code == 1) "out of memory building JSON tape"
+  else if (code == 2) "empty JSON document"
+  else if (code == 3) "unexpected JSON token or syntax"
+  else if (code == 4) "unclosed JSON string literal"
+  else if (code == 5) "unclosed JSON object or array"
+  else if (code == 6) "mismatched closing brace or bracket"
+  else if (code == 7) "maximum JSON nesting depth (4096) exceeded"
+  else if (code == 8) "invalid JSON primitive token"
+  else if (code == 9) "unexpected trailing data after root JSON value"
+  else if (code == 10) "JSON document exceeds 4 GB / 134M-entry tape limit"
+  else "invalid JSON syntax"
 
 // ============================================================================
 // 1. 100% Pure-Sidra Hardware SIMD Stage-1 + Stage-2 JSON Structural Tape Builder
@@ -102,864 +102,864 @@ def tapeErrMessage(code: Int): String =
 /// Uses full-adder carry-out identity `(((a & b) | ((a | b) & (~s))) >>> 63) & 1` for
 /// overflow-free unsigned 64-bit carry detection in signed Sidra `Int`.
 def computeEscapedMask64(bs: Int, prevEscCell: Cell Int): Int = {
-    let prevEsc = @prevEscCell;
-    if (bs == 0) {
-        prevEscCell <- 0;
-        prevEsc
-    } else {
-        let evenBits = 6148914691236517205; // 0x5555555555555555
-        let bsEff = bs & (~prevEsc);
-        let starts = bsEff & (~(bsEff << 1));
-        let evenStarts = starts & evenBits;
-        let oddStarts = starts & (~evenBits);
-        let sEven = bsEff + evenStarts;
-        let sOdd = bsEff + oddStarts;
-        let carryOdd = (((bsEff & oddStarts) | ((bsEff | oddStarts) & (~sOdd))) >>> 63) & 1;
-        prevEscCell <- carryOdd;
-        (((bsEff ^ sEven) & (~evenBits)) | ((bsEff ^ sOdd) & evenBits)) | prevEsc
-    }
+  let prevEsc = @prevEscCell;
+  if (bs == 0) {
+    prevEscCell <- 0;
+    prevEsc
+  } else {
+    let evenBits = 6148914691236517205; // 0x5555555555555555
+    let bsEff = bs & (~prevEsc);
+    let starts = bsEff & (~(bsEff << 1));
+    let evenStarts = starts & evenBits;
+    let oddStarts = starts & (~evenBits);
+    let sEven = bsEff + evenStarts;
+    let sOdd = bsEff + oddStarts;
+    let carryOdd = (((bsEff & oddStarts) | ((bsEff | oddStarts) & (~sOdd))) >>> 63) & 1;
+    prevEscCell <- carryOdd;
+    (((bsEff ^ sEven) & (~evenBits)) | ((bsEff ^ sOdd) & evenBits)) | prevEsc
+  }
 }
 
 data TapeBuildState {
-    entries: Vec Int,
-    blkVLines: Vec Int,
-    blkDepth: Vec Int,
-    cp4kStates: Vec Int,
-    totalVLines: Cell Int,
-    maxDepthSeen: Cell Int,
-    errCode: Cell Int,
-    errOffset: Cell Int,
+  entries: Vec Int,
+  blkVLines: Vec Int,
+  blkDepth: Vec Int,
+  cp4kStates: Vec Int,
+  totalVLines: Cell Int,
+  maxDepthSeen: Cell Int,
+  errCode: Cell Int,
+  errOffset: Cell Int,
 
-    // Pre-allocated Stage-2 container stack (4096 max depth, ZERO heap allocs during scan!)
-    // stackMeta[d] = isObj | (state << 1)
-    //   Obj states: 0=empty, 1=got_key, 2=got_colon, 3=got_val, 4=got_comma
-    //   Arr states: 0=empty, 3=got_val, 4=got_comma
-    stackOpen: MutArray Int,
-    stackMeta: MutArray Int,
-    depth: Cell Int,
-    rootState: Cell Int,
-    expectKey: Cell Int,
+  // Pre-allocated Stage-2 container stack (4096 max depth, ZERO heap allocs during scan!)
+  // stackMeta[d] = isObj | (state << 1)
+  //   Obj states: 0=empty, 1=got_key, 2=got_colon, 3=got_val, 4=got_comma
+  //   Arr states: 0=empty, 3=got_val, 4=got_comma
+  stackOpen: MutArray Int,
+  stackMeta: MutArray Int,
+  depth: Cell Int,
+  rootState: Cell Int,
+  expectKey: Cell Int,
 
-    // 64-byte SIMD carry state
-    prevEscaped: Cell Int,
-    prevInString: Cell Int,
-    prevWasNonStruct: Cell Int,
+  // 64-byte SIMD carry state
+  prevEscaped: Cell Int,
+  prevInString: Cell Int,
+  prevWasNonStruct: Cell Int,
 
-    // Cross-block / cross-piece active token state
-    inStrTok: Cell Int,
-    strStartOff: Cell Int,
-    strIsKey: Cell Int,
-    inPrim: Cell Int,
-    primStartOff: Cell Int,
-    primFirstByte: Cell Int,
+  // Cross-block / cross-piece active token state
+  inStrTok: Cell Int,
+  strStartOff: Cell Int,
+  strIsKey: Cell Int,
+  inPrim: Cell Int,
+  primStartOff: Cell Int,
+  primFirstByte: Cell Int,
 
-    // 64-byte staging tail for arbitrary piece boundaries
-    tail: Bytes,
-    tailLen: Cell Int,
-    processedBytes: Cell Int,
+  // 64-byte staging tail for arbitrary piece boundaries
+  tail: Bytes,
+  tailLen: Cell Int,
+  processedBytes: Cell Int,
 
-    // Hoisted SIMD constant LUTs (allocated once per build!)
-    lutLo: U8x16,
-    lutHi: U8x16,
-    vWsBits: U8x16,
-    vOpBits: U8x16,
+  // Hoisted SIMD constant LUTs (allocated once per build!)
+  lutLo: U8x16,
+  lutHi: U8x16,
+  vWsBits: U8x16,
+  vOpBits: U8x16,
 }
 
 def tapeBuildStateNew(estSourceLen: Int): TapeBuildState = {
-    let estEntries0 = if (estSourceLen > 4096) estSourceLen / 64 else 256;
-    let estEntries = if (estEntries0 < 256) 256 else if (estEntries0 > 67108864) 67108864 else estEntries0;
-    let estBlks = (estEntries >>> 6) + 16;
-    let estCp4k = (if (estSourceLen > 0) (estSourceLen >>> 12) + 4 else 16);
-    let tail = bytesWithCap(64);
-    for (ti = 0) {
-        if (ti < 64) { bytesPushByte(tail, 32); continue(ti + 1) } else ()
-    };
+  let estEntries0 = if (estSourceLen > 4096) estSourceLen / 64 else 256;
+  let estEntries = if (estEntries0 < 256) 256 else if (estEntries0 > 67108864) 67108864 else estEntries0;
+  let estBlks = (estEntries >>> 6) + 16;
+  let estCp4k = (if (estSourceLen > 0) (estSourceLen >>> 12) + 4 else 16);
+  let tail = bytesWithCap(64);
+  for (ti = 0) {
+    if (ti < 64) { bytesPushByte(tail, 32); continue(ti + 1) } else ()
+  };
 
-    // simdjson 4-bit nibble-split LUTs (zero false positives across all 256 byte values!):
-    //   bit 0 (0x01): 0x20 (' ')          -> hi=2, lo=0
-    //   bit 1 (0x02): 0x09,0x0A,0x0D      -> hi=0, lo=9,A,D
-    //   bit 2 (0x04): 0x2C (',')          -> hi=2, lo=C
-    //   bit 3 (0x08): 0x3A (':')          -> hi=3, lo=A
-    //   bit 4 (0x10): 0x5B,0x5D,0x7B,0x7D -> hi=5,7, lo=B,D
-    let lutLo = u8x16FromBytes(1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 10, 16, 4, 18, 0, 0);
-    let lutHi = u8x16FromBytes(2, 0, 5, 8, 0, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0);
+  // simdjson 4-bit nibble-split LUTs (zero false positives across all 256 byte values!):
+  //   bit 0 (0x01): 0x20 (' ')          -> hi=2, lo=0
+  //   bit 1 (0x02): 0x09,0x0A,0x0D      -> hi=0, lo=9,A,D
+  //   bit 2 (0x04): 0x2C (',')          -> hi=2, lo=C
+  //   bit 3 (0x08): 0x3A (':')          -> hi=3, lo=A
+  //   bit 4 (0x10): 0x5B,0x5D,0x7B,0x7D -> hi=5,7, lo=B,D
+  let lutLo = u8x16FromBytes(1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 10, 16, 4, 18, 0, 0);
+  let lutHi = u8x16FromBytes(2, 0, 5, 8, 0, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    TapeBuildState {
-        entries: vecWithCap(estEntries),
-        blkVLines: vecWithCap(estBlks),
-        blkDepth: vecWithCap(estBlks),
-        cp4kStates: vecWithCap(estCp4k),
-        totalVLines: cell 0,
-        maxDepthSeen: cell 0,
-        errCode: cell 0,
-        errOffset: cell 0,
-        stackOpen: arrayNew(4096, 0),
-        stackMeta: arrayNew(4096, 0),
-        depth: cell 0,
-        rootState: cell 0,
-        expectKey: cell 0,
-        prevEscaped: cell 0,
-        prevInString: cell 0,
-        prevWasNonStruct: cell 0,
-        inStrTok: cell 0,
-        strStartOff: cell 0,
-        strIsKey: cell 0,
-        inPrim: cell 0,
-        primStartOff: cell 0,
-        primFirstByte: cell 0,
-        tail: tail,
-        tailLen: cell 0,
-        processedBytes: cell 0,
-        lutLo: lutLo,
-        lutHi: lutHi,
-        vWsBits: splat(3),
-        vOpBits: splat(28),
-    }
+  TapeBuildState {
+    entries: vecWithCap(estEntries),
+    blkVLines: vecWithCap(estBlks),
+    blkDepth: vecWithCap(estBlks),
+    cp4kStates: vecWithCap(estCp4k),
+    totalVLines: cell 0,
+    maxDepthSeen: cell 0,
+    errCode: cell 0,
+    errOffset: cell 0,
+    stackOpen: arrayNew(4096, 0),
+    stackMeta: arrayNew(4096, 0),
+    depth: cell 0,
+    rootState: cell 0,
+    expectKey: cell 0,
+    prevEscaped: cell 0,
+    prevInString: cell 0,
+    prevWasNonStruct: cell 0,
+    inStrTok: cell 0,
+    strStartOff: cell 0,
+    strIsKey: cell 0,
+    inPrim: cell 0,
+    primStartOff: cell 0,
+    primFirstByte: cell 0,
+    tail: tail,
+    tailLen: cell 0,
+    processedBytes: cell 0,
+    lutLo: lutLo,
+    lutHi: lutHi,
+    vWsBits: splat(3),
+    vOpBits: splat(28),
+  }
 }
 
 def setBuildErr(b: TapeBuildState, code: Int, off: Int): Void = {
-    if (@(b.errCode) == 0) {
-        b.errCode <- code;
-        b.errOffset <- off
-    }
+  if (@(b.errCode) == 0) {
+    b.errCode <- code;
+    b.errOffset <- off
+  }
 }
 
 /// Emit one packed 64-bit Tape entry via verified `tapePackEntry` + sparse 64-entry checkpoint.
 def emitTapeEntry(
-    b: TapeBuildState,
-    tag: Int,
-    byteOff: Int,
-    payload: Int,
-    depthBefore: Int,
-    isEmptyClose: Bool
+  b: TapeBuildState,
+  tag: Int,
+  byteOff: Int,
+  payload: Int,
+  depthBefore: Int,
+  isEmptyClose: Bool
 ): Int = {
-    let idx = vecLen(b.entries);
-    if (idx >= 134217727 || byteOff < 0 || byteOff > 4294967295) {
-        setBuildErr(b, 10, byteOff);
-        -1
-    } else {
-        if ((idx & 63) == 0) {
-            vecPush(b.blkVLines, @(b.totalVLines));
-            vecPush(b.blkDepth, tapeClampDepth(depthBefore, 4096))
-        };
-        let payCapped = if (payload < 0) 0 else if (payload > 134217727) 134217727 else payload;
-        let tg = if (tag < 0) 0 else if (tag > 15) 15 else tag;
-        let packed = tapePackEntry(tg, byteOff, payCapped);
-        vecPush(b.entries, packed);
-        let contrib = tapeVirtualLineContribution(tg, isEmptyClose);
-        if (contrib != 0) {
-            b.totalVLines <- @(b.totalVLines) + contrib
-        };
-        idx
-    }
+  let idx = vecLen(b.entries);
+  if (idx >= 134217727 || byteOff < 0 || byteOff > 4294967295) {
+    setBuildErr(b, 10, byteOff);
+    -1
+  } else {
+    if ((idx & 63) == 0) {
+      vecPush(b.blkVLines, @(b.totalVLines));
+      vecPush(b.blkDepth, tapeClampDepth(depthBefore, 4096))
+    };
+    let payCapped = if (payload < 0) 0 else if (payload > 134217727) 134217727 else payload;
+    let tg = if (tag < 0) 0 else if (tag > 15) 15 else tag;
+    let packed = tapePackEntry(tg, byteOff, payCapped);
+    vecPush(b.entries, packed);
+    let contrib = tapeVirtualLineContribution(tg, isEmptyClose);
+    if (contrib != 0) {
+      b.totalVLines <- @(b.totalVLines) + contrib
+    };
+    idx
+  }
 }
 
 def stage2BeginValue(b: TapeBuildState, off: Int): Bool = {
-    let d = @(b.depth);
-    if (d == 0) {
-        if (@(b.rootState) != 0) {
-            setBuildErr(b, 9, off);
-            false
-        } else {
-            b.rootState <- 1;
-            true
-        }
+  let d = @(b.depth);
+  if (d == 0) {
+    if (@(b.rootState) != 0) {
+      setBuildErr(b, 9, off);
+      false
     } else {
-        let meta = arrayGet(b.stackMeta, d - 1);
-        let isObj = meta & 1;
-        let st = meta >>> 1;
-        if (isObj != 0) {
-            if (st != 2) {
-                setBuildErr(b, 3, off);
-                false
-            } else {
-                arraySet(b.stackMeta, d - 1, 1 | (3 << 1));
-                true
-            }
-        } else {
-            if (st != 0 && st != 4) {
-                setBuildErr(b, 3, off);
-                false
-            } else {
-                arraySet(b.stackMeta, d - 1, 0 | (3 << 1));
-                true
-            }
-        }
+      b.rootState <- 1;
+      true
     }
+  } else {
+    let meta = arrayGet(b.stackMeta, d - 1);
+    let isObj = meta & 1;
+    let st = meta >>> 1;
+    if (isObj != 0) {
+      if (st != 2) {
+        setBuildErr(b, 3, off);
+        false
+      } else {
+        arraySet(b.stackMeta, d - 1, 1 | (3 << 1));
+        true
+      }
+    } else {
+      if (st != 0 && st != 4) {
+        setBuildErr(b, 3, off);
+        false
+      } else {
+        arraySet(b.stackMeta, d - 1, 0 | (3 << 1));
+        true
+      }
+    }
+  }
 }
 
 def stage2EmitPrim(b: TapeBuildState, startOff: Int, endOff: Int, firstByte: Int): Bool = {
-    let plen = endOff - startOff;
-    let tag = if (firstByte == 116) {
-        if (plen == 4) 7 else -1 // 't' -> true
-    } else if (firstByte == 102) {
-        if (plen == 5) 8 else -1 // 'f' -> false
-    } else if (firstByte == 110) {
-        if (plen == 4) 9 else -1 // 'n' -> null
-    } else if (firstByte == 45 || (firstByte >= 48 && firstByte <= 57)) {
-        6 // '-' or '0'..'9' -> number
-    } else -1;
-    if (tag < 0) {
-        setBuildErr(b, 8, startOff);
-        false
-    } else if (!stage2BeginValue(b, startOff)) {
-        false
-    } else {
-        emitTapeEntry(b, tag, startOff, plen, @(b.depth), false) >= 0
-    }
+  let plen = endOff - startOff;
+  let tag = if (firstByte == 116) {
+    if (plen == 4) 7 else -1 // 't' -> true
+  } else if (firstByte == 102) {
+    if (plen == 5) 8 else -1 // 'f' -> false
+  } else if (firstByte == 110) {
+    if (plen == 4) 9 else -1 // 'n' -> null
+  } else if (firstByte == 45 || (firstByte >= 48 && firstByte <= 57)) {
+    6 // '-' or '0'..'9' -> number
+  } else -1;
+  if (tag < 0) {
+    setBuildErr(b, 8, startOff);
+    false
+  } else if (!stage2BeginValue(b, startOff)) {
+    false
+  } else {
+    emitTapeEntry(b, tag, startOff, plen, @(b.depth), false) >= 0
+  }
 }
 
 /// Zero-closure hardware SIMD 64-byte block processor directly over `ImmBytes` (`mmap`).
 /// Eliminates millions of per-block closure allocations on 500MB files!
 def processImmBlock64(
-    b: TapeBuildState,
-    imm: ImmBytes,
-    srcOff: Int,
-    d0: U8x16, d1: U8x16, d2: U8x16, d3: U8x16,
-    validLen: Int
+  b: TapeBuildState,
+  imm: ImmBytes,
+  srcOff: Int,
+  d0: U8x16, d1: U8x16, d2: U8x16, d3: U8x16,
+  validLen: Int
 ): Bool = {
-    if (@(b.errCode) != 0 || validLen <= 0) false
-    else {
-        let baseOff = @(b.processedBytes);
+  if (@(b.errCode) != 0 || validLen <= 0) false
+  else {
+    let baseOff = @(b.processedBytes);
 
-        // Emit exact 4KB JSON `LexerState` checkpoint at every 4096-byte boundary!
-        if ((baseOff & 4095) == 0) {
-            let mode = if (@(b.prevInString) != 0) 1 else 0;
-            let escBit = if (@(b.prevEscaped) != 0 && @(b.prevInString) != 0) 1 else 0;
-            let ekBit = if (@(b.expectKey) != 0) 2 else 0;
-            vecPush(b.cp4kStates, packLexerState(mode, escBit | ekBit, 0))
-        };
+    // Emit exact 4KB JSON `LexerState` checkpoint at every 4096-byte boundary!
+    if ((baseOff & 4095) == 0) {
+      let mode = if (@(b.prevInString) != 0) 1 else 0;
+      let escBit = if (@(b.prevEscaped) != 0 && @(b.prevInString) != 0) 1 else 0;
+      let ekBit = if (@(b.expectKey) != 0) 2 else 0;
+      vecPush(b.cp4kStates, packLexerState(mode, escBit | ekBit, 0))
+    };
 
-        // 1. Hardware SIMD 64-byte classification (`vceqq_u8` + `vqtbl1q_u8` / `vpshufb`)
-        let mQuote0 = simdU8x16Bitmask(d0 ==~ 34)
-            | (simdU8x16Bitmask(d1 ==~ 34) << 16)
-            | (simdU8x16Bitmask(d2 ==~ 34) << 32)
-            | (simdU8x16Bitmask(d3 ==~ 34) << 48);
-        let mBs0 = simdU8x16Bitmask(d0 ==~ 92)
-            | (simdU8x16Bitmask(d1 ==~ 92) << 16)
-            | (simdU8x16Bitmask(d2 ==~ 92) << 32)
-            | (simdU8x16Bitmask(d3 ==~ 92) << 48);
+    // 1. Hardware SIMD 64-byte classification (`vceqq_u8` + `vqtbl1q_u8` / `vpshufb`)
+    let mQuote0 = simdU8x16Bitmask(d0 ==~ 34)
+      | (simdU8x16Bitmask(d1 ==~ 34) << 16)
+      | (simdU8x16Bitmask(d2 ==~ 34) << 32)
+      | (simdU8x16Bitmask(d3 ==~ 34) << 48);
+    let mBs0 = simdU8x16Bitmask(d0 ==~ 92)
+      | (simdU8x16Bitmask(d1 ==~ 92) << 16)
+      | (simdU8x16Bitmask(d2 ==~ 92) << 32)
+      | (simdU8x16Bitmask(d3 ==~ 92) << 48);
 
-        let lutLo = b.lutLo;
-        let lutHi = b.lutHi;
-        let c0 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d0)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d0));
-        let c1 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d1)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d1));
-        let c2 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d2)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d2));
-        let c3 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d3)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d3));
+    let lutLo = b.lutLo;
+    let lutHi = b.lutHi;
+    let c0 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d0)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d0));
+    let c1 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d1)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d1));
+    let c2 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d2)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d2));
+    let c3 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d3)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d3));
 
-        let vWs = b.vWsBits;
-        let vOp = b.vOpBits;
-        let mWs0 = simdU8x16NonZeroMask(c0 & vWs)
-            | (simdU8x16NonZeroMask(c1 & vWs) << 16)
-            | (simdU8x16NonZeroMask(c2 & vWs) << 32)
-            | (simdU8x16NonZeroMask(c3 & vWs) << 48);
-        let mOp0 = simdU8x16NonZeroMask(c0 & vOp)
-            | (simdU8x16NonZeroMask(c1 & vOp) << 16)
-            | (simdU8x16NonZeroMask(c2 & vOp) << 32)
-            | (simdU8x16NonZeroMask(c3 & vOp) << 48);
+    let vWs = b.vWsBits;
+    let vOp = b.vOpBits;
+    let mWs0 = simdU8x16NonZeroMask(c0 & vWs)
+      | (simdU8x16NonZeroMask(c1 & vWs) << 16)
+      | (simdU8x16NonZeroMask(c2 & vWs) << 32)
+      | (simdU8x16NonZeroMask(c3 & vWs) << 48);
+    let mOp0 = simdU8x16NonZeroMask(c0 & vOp)
+      | (simdU8x16NonZeroMask(c1 & vOp) << 16)
+      | (simdU8x16NonZeroMask(c2 & vOp) << 32)
+      | (simdU8x16NonZeroMask(c3 & vOp) << 48);
 
-        let vmask = if (validLen == 64) -1 else (1 << validLen) - 1;
-        let mQuote = mQuote0 & vmask;
-        let mBs = mBs0 & vmask;
-        let mWs = mWs0 & vmask;
-        let mOp = mOp0 & vmask;
+    let vmask = if (validLen == 64) -1 else (1 << validLen) - 1;
+    let mQuote = mQuote0 & vmask;
+    let mBs = mBs0 & vmask;
+    let mWs = mWs0 & vmask;
+    let mOp = mOp0 & vmask;
 
-        // 2. Branchless backslash escape mask + `std.bits.prefixXor` string interior mask
-        let escaped = computeEscapedMask64(mBs, b.prevEscaped) & vmask;
-        let unescQ = mQuote & (~escaped);
-        let rawStrMask = prefixXor(unescQ);
-        let strMaskFull = if (@(b.prevInString) != 0) (~rawStrMask) else rawStrMask;
-        b.prevInString <- (strMaskFull >>> (validLen - 1)) & 1;
-        let strMask = strMaskFull & vmask;
+    // 2. Branchless backslash escape mask + `std.bits.prefixXor` string interior mask
+    let escaped = computeEscapedMask64(mBs, b.prevEscaped) & vmask;
+    let unescQ = mQuote & (~escaped);
+    let rawStrMask = prefixXor(unescQ);
+    let strMaskFull = if (@(b.prevInString) != 0) (~rawStrMask) else rawStrMask;
+    b.prevInString <- (strMaskFull >>> (validLen - 1)) & 1;
+    let strMask = strMaskFull & vmask;
 
-        let openQ = unescQ & strMask;
-        let closeQ = unescQ & (~strMask);
-        let outside = (~(strMask | unescQ)) & vmask;
-        let ops = mOp & outside;
-        let nonSt = outside & (~(mOp | mWs));
+    let openQ = unescQ & strMask;
+    let closeQ = unescQ & (~strMask);
+    let outside = (~(strMask | unescQ)) & vmask;
+    let ops = mOp & outside;
+    let nonSt = outside & (~(mOp | mWs));
 
-        // 3. Finish any primitive continuing from previous 64B block
-        let ok = cell true;
-        if (@(b.inPrim) != 0) {
-            let nonPrim = (~nonSt) & vmask;
-            if (nonPrim != 0) {
-                let endPos = trailingZeros(nonPrim);
-                b.inPrim <- 0;
-                if (!stage2EmitPrim(b, @(b.primStartOff), baseOff + endPos, @(b.primFirstByte))) {
-                    ok <- false
-                }
+    // 3. Finish any primitive continuing from previous 64B block
+    let ok = cell true;
+    if (@(b.inPrim) != 0) {
+      let nonPrim = (~nonSt) & vmask;
+      if (nonPrim != 0) {
+        let endPos = trailingZeros(nonPrim);
+        b.inPrim <- 0;
+        if (!stage2EmitPrim(b, @(b.primStartOff), baseOff + endPos, @(b.primFirstByte))) {
+          ok <- false
+        }
+      }
+    };
+
+    let primStarts = nonSt & (~((nonSt << 1) | @(b.prevWasNonStruct)));
+    b.prevWasNonStruct <- (nonSt >>> (validLen - 1)) & 1;
+
+    // 4. Stage-2 structural event loop (zero closure, direct `immBytesGet`!)
+    let eventsOk = for (events = openQ | closeQ | ops | primStarts, ok = @ok) {
+      if (events != 0 && ok) {
+        let pos = trailingZeros(events);
+        let bit = 1 << pos;
+        let restEv = events & (events - 1);
+        let off = baseOff + pos;
+
+        let stepOk = if ((bit & openQ) != 0) {
+          b.inStrTok <- 1;
+          b.strStartOff <- off;
+          let d = @(b.depth);
+          if (d > 0) {
+            let meta = arrayGet(b.stackMeta, d - 1);
+            let isObj = meta & 1;
+            let st = meta >>> 1;
+            if (isObj != 0 && (st == 0 || st == 4)) {
+              b.strIsKey <- 1;
+              arraySet(b.stackMeta, d - 1, 1 | (1 << 1));
+              true
+            } else {
+              b.strIsKey <- 0;
+              stage2BeginValue(b, off)
             }
-        };
-
-        let primStarts = nonSt & (~((nonSt << 1) | @(b.prevWasNonStruct)));
-        b.prevWasNonStruct <- (nonSt >>> (validLen - 1)) & 1;
-
-        // 4. Stage-2 structural event loop (zero closure, direct `immBytesGet`!)
-        let eventsOk = for (events = openQ | closeQ | ops | primStarts, ok = @ok) {
-            if (events != 0 && ok) {
-                let pos = trailingZeros(events);
-                let bit = 1 << pos;
-                let restEv = events & (events - 1);
-                let off = baseOff + pos;
-
-                let stepOk = if ((bit & openQ) != 0) {
-                    b.inStrTok <- 1;
-                    b.strStartOff <- off;
-                    let d = @(b.depth);
-                    if (d > 0) {
-                        let meta = arrayGet(b.stackMeta, d - 1);
-                        let isObj = meta & 1;
-                        let st = meta >>> 1;
-                        if (isObj != 0 && (st == 0 || st == 4)) {
-                            b.strIsKey <- 1;
-                            arraySet(b.stackMeta, d - 1, 1 | (1 << 1));
-                            true
-                        } else {
-                            b.strIsKey <- 0;
-                            stage2BeginValue(b, off)
-                        }
-                    } else {
-                        b.strIsKey <- 0;
-                        stage2BeginValue(b, off)
-                    }
-                } else if ((bit & closeQ) != 0) {
-                    if (@(b.inStrTok) == 0) {
-                        setBuildErr(b, 3, off);
-                        false
-                    } else {
-                        b.inStrTok <- 0;
-                        let slen = (off + 1) - @(b.strStartOff);
-                        let tag = if (@(b.strIsKey) != 0) 4 else 5;
-                        emitTapeEntry(b, tag, @(b.strStartOff), slen, @(b.depth), false) >= 0
-                    }
-                } else if ((bit & ops) != 0) {
-                    let ch = immBytesGet(imm, srcOff + pos);
-                    if (ch == 123) {
-                        let d = @(b.depth);
-                        if (!stage2BeginValue(b, off)) {
-                            false
-                        } else if (d >= 4096) {
-                            setBuildErr(b, 7, off);
-                            false
-                        } else {
-                            let idx = emitTapeEntry(b, 0, off, 0, d, false);
-                            if (idx < 0) {
-                                false
-                            } else {
-                                arraySet(b.stackOpen, d, idx);
-                                arraySet(b.stackMeta, d, 1);
-                                let nd = d + 1;
-                                b.depth <- nd;
-                                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
-                                b.expectKey <- 1;
-                                true
-                            }
-                        }
-                    } else if (ch == 91) {
-                        let d = @(b.depth);
-                        if (!stage2BeginValue(b, off)) {
-                            false
-                        } else if (d >= 4096) {
-                            setBuildErr(b, 7, off);
-                            false
-                        } else {
-                            let idx = emitTapeEntry(b, 2, off, 0, d, false);
-                            if (idx < 0) {
-                                false
-                            } else {
-                                arraySet(b.stackOpen, d, idx);
-                                arraySet(b.stackMeta, d, 0);
-                                let nd = d + 1;
-                                b.depth <- nd;
-                                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
-                                b.expectKey <- 0;
-                                true
-                            }
-                        }
-                    } else if (ch == 125) {
-                        let d = @(b.depth);
-                        if (d <= 0) {
-                            setBuildErr(b, 6, off);
-                            false
-                        } else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            let isObj = meta & 1;
-                            let st = meta >>> 1;
-                            if (isObj == 0) {
-                                setBuildErr(b, 6, off);
-                                false
-                            } else if (st != 0 && st != 3) {
-                                setBuildErr(b, 3, off);
-                                false
-                            } else {
-                                let openIdx = arrayGet(b.stackOpen, d - 1);
-                                let isEmpty = st == 0;
-                                let closeIdx = emitTapeEntry(b, 1, off, openIdx, d, isEmpty);
-                                if (closeIdx < 0) {
-                                    false
-                                } else {
-                                    let openE = vecAt(b.entries, openIdx);
-                                    let openOff = tapeEntryOffset(openE);
-                                    vecSet(b.entries, openIdx, tapePackEntry(0, openOff, closeIdx));
-                                    b.depth <- d - 1;
-                                    b.expectKey <- 0;
-                                    true
-                                }
-                            }
-                        }
-                    } else if (ch == 93) {
-                        let d = @(b.depth);
-                        if (d <= 0) {
-                            setBuildErr(b, 6, off);
-                            false
-                        } else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            let isObj = meta & 1;
-                            let st = meta >>> 1;
-                            if (isObj != 0) {
-                                setBuildErr(b, 6, off);
-                                false
-                            } else if (st != 0 && st != 3) {
-                                setBuildErr(b, 3, off);
-                                false
-                            } else {
-                                let openIdx = arrayGet(b.stackOpen, d - 1);
-                                let isEmpty = st == 0;
-                                let closeIdx = emitTapeEntry(b, 3, off, openIdx, d, isEmpty);
-                                if (closeIdx < 0) {
-                                    false
-                                } else {
-                                    let openE = vecAt(b.entries, openIdx);
-                                    let openOff = tapeEntryOffset(openE);
-                                    vecSet(b.entries, openIdx, tapePackEntry(2, openOff, closeIdx));
-                                    b.depth <- d - 1;
-                                    b.expectKey <- 0;
-                                    true
-                                }
-                            }
-                        }
-                    } else if (ch == 58) {
-                        let d = @(b.depth);
-                        if (d <= 0) {
-                            setBuildErr(b, 3, off);
-                            false
-                        } else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            if ((meta & 1) == 0 || (meta >>> 1) != 1) {
-                                setBuildErr(b, 3, off);
-                                false
-                            } else {
-                                arraySet(b.stackMeta, d - 1, 1 | (2 << 1));
-                                b.expectKey <- 0;
-                                true
-                            }
-                        }
-                    } else if (ch == 44) {
-                        let d = @(b.depth);
-                        if (d <= 0) {
-                            setBuildErr(b, 3, off);
-                            false
-                        } else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            if ((meta >>> 1) != 3) {
-                                setBuildErr(b, 3, off);
-                                false
-                            } else {
-                                let isObj = meta & 1;
-                                arraySet(b.stackMeta, d - 1, isObj | (4 << 1));
-                                b.expectKey <- isObj;
-                                true
-                            }
-                        }
-                    } else true
+          } else {
+            b.strIsKey <- 0;
+            stage2BeginValue(b, off)
+          }
+        } else if ((bit & closeQ) != 0) {
+          if (@(b.inStrTok) == 0) {
+            setBuildErr(b, 3, off);
+            false
+          } else {
+            b.inStrTok <- 0;
+            let slen = (off + 1) - @(b.strStartOff);
+            let tag = if (@(b.strIsKey) != 0) 4 else 5;
+            emitTapeEntry(b, tag, @(b.strStartOff), slen, @(b.depth), false) >= 0
+          }
+        } else if ((bit & ops) != 0) {
+          let ch = immBytesGet(imm, srcOff + pos);
+          if (ch == 123) {
+            let d = @(b.depth);
+            if (!stage2BeginValue(b, off)) {
+              false
+            } else if (d >= 4096) {
+              setBuildErr(b, 7, off);
+              false
+            } else {
+              let idx = emitTapeEntry(b, 0, off, 0, d, false);
+              if (idx < 0) {
+                false
+              } else {
+                arraySet(b.stackOpen, d, idx);
+                arraySet(b.stackMeta, d, 1);
+                let nd = d + 1;
+                b.depth <- nd;
+                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
+                b.expectKey <- 1;
+                true
+              }
+            }
+          } else if (ch == 91) {
+            let d = @(b.depth);
+            if (!stage2BeginValue(b, off)) {
+              false
+            } else if (d >= 4096) {
+              setBuildErr(b, 7, off);
+              false
+            } else {
+              let idx = emitTapeEntry(b, 2, off, 0, d, false);
+              if (idx < 0) {
+                false
+              } else {
+                arraySet(b.stackOpen, d, idx);
+                arraySet(b.stackMeta, d, 0);
+                let nd = d + 1;
+                b.depth <- nd;
+                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
+                b.expectKey <- 0;
+                true
+              }
+            }
+          } else if (ch == 125) {
+            let d = @(b.depth);
+            if (d <= 0) {
+              setBuildErr(b, 6, off);
+              false
+            } else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              let isObj = meta & 1;
+              let st = meta >>> 1;
+              if (isObj == 0) {
+                setBuildErr(b, 6, off);
+                false
+              } else if (st != 0 && st != 3) {
+                setBuildErr(b, 3, off);
+                false
+              } else {
+                let openIdx = arrayGet(b.stackOpen, d - 1);
+                let isEmpty = st == 0;
+                let closeIdx = emitTapeEntry(b, 1, off, openIdx, d, isEmpty);
+                if (closeIdx < 0) {
+                  false
                 } else {
-                    let after = ((~nonSt) & vmask) >>> pos;
-                    if (after != 0) {
-                        let relEnd = pos + trailingZeros(after);
-                        stage2EmitPrim(b, off, baseOff + relEnd, immBytesGet(imm, srcOff + pos))
-                    } else {
-                        b.inPrim <- 1;
-                        b.primStartOff <- off;
-                        b.primFirstByte <- immBytesGet(imm, srcOff + pos);
-                        true
-                    }
-                };
-                continue(restEv, stepOk)
-            } else ok
-        };
-
-        if (eventsOk) {
-            b.processedBytes <- baseOff + validLen;
+                  let openE = vecAt(b.entries, openIdx);
+                  let openOff = tapeEntryOffset(openE);
+                  vecSet(b.entries, openIdx, tapePackEntry(0, openOff, closeIdx));
+                  b.depth <- d - 1;
+                  b.expectKey <- 0;
+                  true
+                }
+              }
+            }
+          } else if (ch == 93) {
+            let d = @(b.depth);
+            if (d <= 0) {
+              setBuildErr(b, 6, off);
+              false
+            } else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              let isObj = meta & 1;
+              let st = meta >>> 1;
+              if (isObj != 0) {
+                setBuildErr(b, 6, off);
+                false
+              } else if (st != 0 && st != 3) {
+                setBuildErr(b, 3, off);
+                false
+              } else {
+                let openIdx = arrayGet(b.stackOpen, d - 1);
+                let isEmpty = st == 0;
+                let closeIdx = emitTapeEntry(b, 3, off, openIdx, d, isEmpty);
+                if (closeIdx < 0) {
+                  false
+                } else {
+                  let openE = vecAt(b.entries, openIdx);
+                  let openOff = tapeEntryOffset(openE);
+                  vecSet(b.entries, openIdx, tapePackEntry(2, openOff, closeIdx));
+                  b.depth <- d - 1;
+                  b.expectKey <- 0;
+                  true
+                }
+              }
+            }
+          } else if (ch == 58) {
+            let d = @(b.depth);
+            if (d <= 0) {
+              setBuildErr(b, 3, off);
+              false
+            } else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              if ((meta & 1) == 0 || (meta >>> 1) != 1) {
+                setBuildErr(b, 3, off);
+                false
+              } else {
+                arraySet(b.stackMeta, d - 1, 1 | (2 << 1));
+                b.expectKey <- 0;
+                true
+              }
+            }
+          } else if (ch == 44) {
+            let d = @(b.depth);
+            if (d <= 0) {
+              setBuildErr(b, 3, off);
+              false
+            } else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              if ((meta >>> 1) != 3) {
+                setBuildErr(b, 3, off);
+                false
+              } else {
+                let isObj = meta & 1;
+                arraySet(b.stackMeta, d - 1, isObj | (4 << 1));
+                b.expectKey <- isObj;
+                true
+              }
+            }
+          } else true
+        } else {
+          let after = ((~nonSt) & vmask) >>> pos;
+          if (after != 0) {
+            let relEnd = pos + trailingZeros(after);
+            stage2EmitPrim(b, off, baseOff + relEnd, immBytesGet(imm, srcOff + pos))
+          } else {
+            b.inPrim <- 1;
+            b.primStartOff <- off;
+            b.primFirstByte <- immBytesGet(imm, srcOff + pos);
             true
-        } else false
-    }
+          }
+        };
+        continue(restEv, stepOk)
+      } else ok
+    };
+
+    if (eventsOk) {
+      b.processedBytes <- baseOff + validLen;
+      true
+    } else false
+  }
 }
 
 /// Process 64 bytes classified by hardware `U8x16` SIMD vectors over mutable `Bytes`.
 def processBytesBlock64(
-    b: TapeBuildState,
-    src: Bytes,
-    srcOff: Int,
-    d0: U8x16, d1: U8x16, d2: U8x16, d3: U8x16,
-    validLen: Int
+  b: TapeBuildState,
+  src: Bytes,
+  srcOff: Int,
+  d0: U8x16, d1: U8x16, d2: U8x16, d3: U8x16,
+  validLen: Int
 ): Bool = {
-    if (@(b.errCode) != 0 || validLen <= 0) false
-    else {
-        let baseOff = @(b.processedBytes);
-        if ((baseOff & 4095) == 0) {
-            let mode = if (@(b.prevInString) != 0) 1 else 0;
-            let escBit = if (@(b.prevEscaped) != 0 && @(b.prevInString) != 0) 1 else 0;
-            let ekBit = if (@(b.expectKey) != 0) 2 else 0;
-            vecPush(b.cp4kStates, packLexerState(mode, escBit | ekBit, 0))
-        };
-        let mQuote0 = simdU8x16Bitmask(d0 ==~ 34)
-            | (simdU8x16Bitmask(d1 ==~ 34) << 16)
-            | (simdU8x16Bitmask(d2 ==~ 34) << 32)
-            | (simdU8x16Bitmask(d3 ==~ 34) << 48);
-        let mBs0 = simdU8x16Bitmask(d0 ==~ 92)
-            | (simdU8x16Bitmask(d1 ==~ 92) << 16)
-            | (simdU8x16Bitmask(d2 ==~ 92) << 32)
-            | (simdU8x16Bitmask(d3 ==~ 92) << 48);
-        let lutLo = b.lutLo;
-        let lutHi = b.lutHi;
-        let c0 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d0)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d0));
-        let c1 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d1)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d1));
-        let c2 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d2)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d2));
-        let c3 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d3)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d3));
-        let vWs = b.vWsBits;
-        let vOp = b.vOpBits;
-        let mWs0 = simdU8x16NonZeroMask(c0 & vWs)
-            | (simdU8x16NonZeroMask(c1 & vWs) << 16)
-            | (simdU8x16NonZeroMask(c2 & vWs) << 32)
-            | (simdU8x16NonZeroMask(c3 & vWs) << 48);
-        let mOp0 = simdU8x16NonZeroMask(c0 & vOp)
-            | (simdU8x16NonZeroMask(c1 & vOp) << 16)
-            | (simdU8x16NonZeroMask(c2 & vOp) << 32)
-            | (simdU8x16NonZeroMask(c3 & vOp) << 48);
-        let vmask = if (validLen == 64) -1 else (1 << validLen) - 1;
-        let mQuote = mQuote0 & vmask;
-        let mBs = mBs0 & vmask;
-        let mWs = mWs0 & vmask;
-        let mOp = mOp0 & vmask;
-        let escaped = computeEscapedMask64(mBs, b.prevEscaped) & vmask;
-        let unescQ = mQuote & (~escaped);
-        let rawStrMask = prefixXor(unescQ);
-        let strMaskFull = if (@(b.prevInString) != 0) (~rawStrMask) else rawStrMask;
-        b.prevInString <- (strMaskFull >>> (validLen - 1)) & 1;
-        let strMask = strMaskFull & vmask;
-        let openQ = unescQ & strMask;
-        let closeQ = unescQ & (~strMask);
-        let outside = (~(strMask | unescQ)) & vmask;
-        let ops = mOp & outside;
-        let nonSt = outside & (~(mOp | mWs));
-        let ok = cell true;
-        if (@(b.inPrim) != 0) {
-            let nonPrim = (~nonSt) & vmask;
-            if (nonPrim != 0) {
-                let endPos = trailingZeros(nonPrim);
-                b.inPrim <- 0;
-                if (!stage2EmitPrim(b, @(b.primStartOff), baseOff + endPos, @(b.primFirstByte))) { ok <- false }
+  if (@(b.errCode) != 0 || validLen <= 0) false
+  else {
+    let baseOff = @(b.processedBytes);
+    if ((baseOff & 4095) == 0) {
+      let mode = if (@(b.prevInString) != 0) 1 else 0;
+      let escBit = if (@(b.prevEscaped) != 0 && @(b.prevInString) != 0) 1 else 0;
+      let ekBit = if (@(b.expectKey) != 0) 2 else 0;
+      vecPush(b.cp4kStates, packLexerState(mode, escBit | ekBit, 0))
+    };
+    let mQuote0 = simdU8x16Bitmask(d0 ==~ 34)
+      | (simdU8x16Bitmask(d1 ==~ 34) << 16)
+      | (simdU8x16Bitmask(d2 ==~ 34) << 32)
+      | (simdU8x16Bitmask(d3 ==~ 34) << 48);
+    let mBs0 = simdU8x16Bitmask(d0 ==~ 92)
+      | (simdU8x16Bitmask(d1 ==~ 92) << 16)
+      | (simdU8x16Bitmask(d2 ==~ 92) << 32)
+      | (simdU8x16Bitmask(d3 ==~ 92) << 48);
+    let lutLo = b.lutLo;
+    let lutHi = b.lutHi;
+    let c0 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d0)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d0));
+    let c1 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d1)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d1));
+    let c2 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d2)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d2));
+    let c3 = simdU8x16Swizzle(lutLo, simdU8x16LoNib(d3)) & simdU8x16Swizzle(lutHi, simdU8x16Shr4(d3));
+    let vWs = b.vWsBits;
+    let vOp = b.vOpBits;
+    let mWs0 = simdU8x16NonZeroMask(c0 & vWs)
+      | (simdU8x16NonZeroMask(c1 & vWs) << 16)
+      | (simdU8x16NonZeroMask(c2 & vWs) << 32)
+      | (simdU8x16NonZeroMask(c3 & vWs) << 48);
+    let mOp0 = simdU8x16NonZeroMask(c0 & vOp)
+      | (simdU8x16NonZeroMask(c1 & vOp) << 16)
+      | (simdU8x16NonZeroMask(c2 & vOp) << 32)
+      | (simdU8x16NonZeroMask(c3 & vOp) << 48);
+    let vmask = if (validLen == 64) -1 else (1 << validLen) - 1;
+    let mQuote = mQuote0 & vmask;
+    let mBs = mBs0 & vmask;
+    let mWs = mWs0 & vmask;
+    let mOp = mOp0 & vmask;
+    let escaped = computeEscapedMask64(mBs, b.prevEscaped) & vmask;
+    let unescQ = mQuote & (~escaped);
+    let rawStrMask = prefixXor(unescQ);
+    let strMaskFull = if (@(b.prevInString) != 0) (~rawStrMask) else rawStrMask;
+    b.prevInString <- (strMaskFull >>> (validLen - 1)) & 1;
+    let strMask = strMaskFull & vmask;
+    let openQ = unescQ & strMask;
+    let closeQ = unescQ & (~strMask);
+    let outside = (~(strMask | unescQ)) & vmask;
+    let ops = mOp & outside;
+    let nonSt = outside & (~(mOp | mWs));
+    let ok = cell true;
+    if (@(b.inPrim) != 0) {
+      let nonPrim = (~nonSt) & vmask;
+      if (nonPrim != 0) {
+        let endPos = trailingZeros(nonPrim);
+        b.inPrim <- 0;
+        if (!stage2EmitPrim(b, @(b.primStartOff), baseOff + endPos, @(b.primFirstByte))) { ok <- false }
+      }
+    };
+    let primStarts = nonSt & (~((nonSt << 1) | @(b.prevWasNonStruct)));
+    b.prevWasNonStruct <- (nonSt >>> (validLen - 1)) & 1;
+    let eventsOk = for (events = openQ | closeQ | ops | primStarts, ok = @ok) {
+      if (events != 0 && ok) {
+        let pos = trailingZeros(events);
+        let bit = 1 << pos;
+        let restEv = events & (events - 1);
+        let off = baseOff + pos;
+        let stepOk = if ((bit & openQ) != 0) {
+          b.inStrTok <- 1;
+          b.strStartOff <- off;
+          let d = @(b.depth);
+          if (d > 0) {
+            let meta = arrayGet(b.stackMeta, d - 1);
+            if ((meta & 1) != 0 && ((meta >>> 1) == 0 || (meta >>> 1) == 4)) {
+              b.strIsKey <- 1;
+              arraySet(b.stackMeta, d - 1, 1 | (1 << 1));
+              true
+            } else {
+              b.strIsKey <- 0;
+              stage2BeginValue(b, off)
             }
+          } else {
+            b.strIsKey <- 0;
+            stage2BeginValue(b, off)
+          }
+        } else if ((bit & closeQ) != 0) {
+          if (@(b.inStrTok) == 0) { setBuildErr(b, 3, off); false }
+          else {
+            b.inStrTok <- 0;
+            let slen = (off + 1) - @(b.strStartOff);
+            let tag = if (@(b.strIsKey) != 0) 4 else 5;
+            emitTapeEntry(b, tag, @(b.strStartOff), slen, @(b.depth), false) >= 0
+          }
+        } else if ((bit & ops) != 0) {
+          let ch = bytesGet(src, srcOff + pos);
+          if (ch == 123) {
+            let d = @(b.depth);
+            if (!stage2BeginValue(b, off)) false
+            else if (d >= 4096) { setBuildErr(b, 7, off); false }
+            else {
+              let idx = emitTapeEntry(b, 0, off, 0, d, false);
+              if (idx < 0) false
+              else {
+                arraySet(b.stackOpen, d, idx);
+                arraySet(b.stackMeta, d, 1);
+                let nd = d + 1;
+                b.depth <- nd;
+                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
+                b.expectKey <- 1;
+                true
+              }
+            }
+          } else if (ch == 91) {
+            let d = @(b.depth);
+            if (!stage2BeginValue(b, off)) false
+            else if (d >= 4096) { setBuildErr(b, 7, off); false }
+            else {
+              let idx = emitTapeEntry(b, 2, off, 0, d, false);
+              if (idx < 0) false
+              else {
+                arraySet(b.stackOpen, d, idx);
+                arraySet(b.stackMeta, d, 0);
+                let nd = d + 1;
+                b.depth <- nd;
+                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
+                b.expectKey <- 0;
+                true
+              }
+            }
+          } else if (ch == 125) {
+            let d = @(b.depth);
+            if (d <= 0) { setBuildErr(b, 6, off); false }
+            else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              let st = meta >>> 1;
+              if ((meta & 1) == 0) { setBuildErr(b, 6, off); false }
+              else if (st != 0 && st != 3) { setBuildErr(b, 3, off); false }
+              else {
+                let openIdx = arrayGet(b.stackOpen, d - 1);
+                let closeIdx = emitTapeEntry(b, 1, off, openIdx, d, st == 0);
+                if (closeIdx < 0) false
+                else {
+                  let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
+                  vecSet(b.entries, openIdx, tapePackEntry(0, openOff, closeIdx));
+                  b.depth <- d - 1;
+                  b.expectKey <- 0;
+                  true
+                }
+              }
+            }
+          } else if (ch == 93) {
+            let d = @(b.depth);
+            if (d <= 0) { setBuildErr(b, 6, off); false }
+            else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              let st = meta >>> 1;
+              if ((meta & 1) != 0) { setBuildErr(b, 6, off); false }
+              else if (st != 0 && st != 3) { setBuildErr(b, 3, off); false }
+              else {
+                let openIdx = arrayGet(b.stackOpen, d - 1);
+                let closeIdx = emitTapeEntry(b, 3, off, openIdx, d, st == 0);
+                if (closeIdx < 0) false
+                else {
+                  let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
+                  vecSet(b.entries, openIdx, tapePackEntry(2, openOff, closeIdx));
+                  b.depth <- d - 1;
+                  b.expectKey <- 0;
+                  true
+                }
+              }
+            }
+          } else if (ch == 58) {
+            let d = @(b.depth);
+            if (d <= 0) { setBuildErr(b, 3, off); false }
+            else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              if ((meta & 1) == 0 || (meta >>> 1) != 1) { setBuildErr(b, 3, off); false }
+              else { arraySet(b.stackMeta, d - 1, 1 | (2 << 1)); b.expectKey <- 0; true }
+            }
+          } else if (ch == 44) {
+            let d = @(b.depth);
+            if (d <= 0) { setBuildErr(b, 3, off); false }
+            else {
+              let meta = arrayGet(b.stackMeta, d - 1);
+              if ((meta >>> 1) != 3) { setBuildErr(b, 3, off); false }
+              else {
+                let isObj = meta & 1;
+                arraySet(b.stackMeta, d - 1, isObj | (4 << 1));
+                b.expectKey <- isObj;
+                true
+              }
+            }
+          } else true
+        } else {
+          let after = ((~nonSt) & vmask) >>> pos;
+          if (after != 0) {
+            let relEnd = pos + trailingZeros(after);
+            stage2EmitPrim(b, off, baseOff + relEnd, bytesGet(src, srcOff + pos))
+          } else {
+            b.inPrim <- 1;
+            b.primStartOff <- off;
+            b.primFirstByte <- bytesGet(src, srcOff + pos);
+            true
+          }
         };
-        let primStarts = nonSt & (~((nonSt << 1) | @(b.prevWasNonStruct)));
-        b.prevWasNonStruct <- (nonSt >>> (validLen - 1)) & 1;
-        let eventsOk = for (events = openQ | closeQ | ops | primStarts, ok = @ok) {
-            if (events != 0 && ok) {
-                let pos = trailingZeros(events);
-                let bit = 1 << pos;
-                let restEv = events & (events - 1);
-                let off = baseOff + pos;
-                let stepOk = if ((bit & openQ) != 0) {
-                    b.inStrTok <- 1;
-                    b.strStartOff <- off;
-                    let d = @(b.depth);
-                    if (d > 0) {
-                        let meta = arrayGet(b.stackMeta, d - 1);
-                        if ((meta & 1) != 0 && ((meta >>> 1) == 0 || (meta >>> 1) == 4)) {
-                            b.strIsKey <- 1;
-                            arraySet(b.stackMeta, d - 1, 1 | (1 << 1));
-                            true
-                        } else {
-                            b.strIsKey <- 0;
-                            stage2BeginValue(b, off)
-                        }
-                    } else {
-                        b.strIsKey <- 0;
-                        stage2BeginValue(b, off)
-                    }
-                } else if ((bit & closeQ) != 0) {
-                    if (@(b.inStrTok) == 0) { setBuildErr(b, 3, off); false }
-                    else {
-                        b.inStrTok <- 0;
-                        let slen = (off + 1) - @(b.strStartOff);
-                        let tag = if (@(b.strIsKey) != 0) 4 else 5;
-                        emitTapeEntry(b, tag, @(b.strStartOff), slen, @(b.depth), false) >= 0
-                    }
-                } else if ((bit & ops) != 0) {
-                    let ch = bytesGet(src, srcOff + pos);
-                    if (ch == 123) {
-                        let d = @(b.depth);
-                        if (!stage2BeginValue(b, off)) false
-                        else if (d >= 4096) { setBuildErr(b, 7, off); false }
-                        else {
-                            let idx = emitTapeEntry(b, 0, off, 0, d, false);
-                            if (idx < 0) false
-                            else {
-                                arraySet(b.stackOpen, d, idx);
-                                arraySet(b.stackMeta, d, 1);
-                                let nd = d + 1;
-                                b.depth <- nd;
-                                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
-                                b.expectKey <- 1;
-                                true
-                            }
-                        }
-                    } else if (ch == 91) {
-                        let d = @(b.depth);
-                        if (!stage2BeginValue(b, off)) false
-                        else if (d >= 4096) { setBuildErr(b, 7, off); false }
-                        else {
-                            let idx = emitTapeEntry(b, 2, off, 0, d, false);
-                            if (idx < 0) false
-                            else {
-                                arraySet(b.stackOpen, d, idx);
-                                arraySet(b.stackMeta, d, 0);
-                                let nd = d + 1;
-                                b.depth <- nd;
-                                if (nd > @(b.maxDepthSeen)) { b.maxDepthSeen <- nd };
-                                b.expectKey <- 0;
-                                true
-                            }
-                        }
-                    } else if (ch == 125) {
-                        let d = @(b.depth);
-                        if (d <= 0) { setBuildErr(b, 6, off); false }
-                        else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            let st = meta >>> 1;
-                            if ((meta & 1) == 0) { setBuildErr(b, 6, off); false }
-                            else if (st != 0 && st != 3) { setBuildErr(b, 3, off); false }
-                            else {
-                                let openIdx = arrayGet(b.stackOpen, d - 1);
-                                let closeIdx = emitTapeEntry(b, 1, off, openIdx, d, st == 0);
-                                if (closeIdx < 0) false
-                                else {
-                                    let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
-                                    vecSet(b.entries, openIdx, tapePackEntry(0, openOff, closeIdx));
-                                    b.depth <- d - 1;
-                                    b.expectKey <- 0;
-                                    true
-                                }
-                            }
-                        }
-                    } else if (ch == 93) {
-                        let d = @(b.depth);
-                        if (d <= 0) { setBuildErr(b, 6, off); false }
-                        else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            let st = meta >>> 1;
-                            if ((meta & 1) != 0) { setBuildErr(b, 6, off); false }
-                            else if (st != 0 && st != 3) { setBuildErr(b, 3, off); false }
-                            else {
-                                let openIdx = arrayGet(b.stackOpen, d - 1);
-                                let closeIdx = emitTapeEntry(b, 3, off, openIdx, d, st == 0);
-                                if (closeIdx < 0) false
-                                else {
-                                    let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
-                                    vecSet(b.entries, openIdx, tapePackEntry(2, openOff, closeIdx));
-                                    b.depth <- d - 1;
-                                    b.expectKey <- 0;
-                                    true
-                                }
-                            }
-                        }
-                    } else if (ch == 58) {
-                        let d = @(b.depth);
-                        if (d <= 0) { setBuildErr(b, 3, off); false }
-                        else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            if ((meta & 1) == 0 || (meta >>> 1) != 1) { setBuildErr(b, 3, off); false }
-                            else { arraySet(b.stackMeta, d - 1, 1 | (2 << 1)); b.expectKey <- 0; true }
-                        }
-                    } else if (ch == 44) {
-                        let d = @(b.depth);
-                        if (d <= 0) { setBuildErr(b, 3, off); false }
-                        else {
-                            let meta = arrayGet(b.stackMeta, d - 1);
-                            if ((meta >>> 1) != 3) { setBuildErr(b, 3, off); false }
-                            else {
-                                let isObj = meta & 1;
-                                arraySet(b.stackMeta, d - 1, isObj | (4 << 1));
-                                b.expectKey <- isObj;
-                                true
-                            }
-                        }
-                    } else true
-                } else {
-                    let after = ((~nonSt) & vmask) >>> pos;
-                    if (after != 0) {
-                        let relEnd = pos + trailingZeros(after);
-                        stage2EmitPrim(b, off, baseOff + relEnd, bytesGet(src, srcOff + pos))
-                    } else {
-                        b.inPrim <- 1;
-                        b.primStartOff <- off;
-                        b.primFirstByte <- bytesGet(src, srcOff + pos);
-                        true
-                    }
-                };
-                continue(restEv, stepOk)
-            } else ok
-        };
-        if (eventsOk) { b.processedBytes <- baseOff + validLen; true } else false
-    }
+        continue(restEv, stepOk)
+      } else ok
+    };
+    if (eventsOk) { b.processedBytes <- baseOff + validLen; true } else false
+  }
 }
 
 /// Zero-copy hardware SIMD feed directly over `ImmBytes[startOff .. startOff + count)`.
 def feedImmBytesRange(b: TapeBuildState, imm: ImmBytes, startOff: Int, count: Int): Bool = {
-    if (count <= 0) true
-    else {
-        let endOff = startOff + count;
-        let pos = cell startOff;
-        let ok = cell true;
+  if (count <= 0) true
+  else {
+    let endOff = startOff + count;
+    let pos = cell startOff;
+    let ok = cell true;
 
-        let tl = @(b.tailLen);
-        let (pos0, ok0) = if (tl > 0) {
-            let need = 64 - tl;
-            let rem = endOff - startOff;
-            let take = if (rem < need) rem else need;
-            for (k = 0) {
-                if (k < take) {
-                    bytesSet(b.tail, tl + k, immBytesGet(imm, startOff + k));
-                    continue(k + 1)
-                } else ()
-            };
-            b.tailLen <- tl + take;
-            let nextPos = startOff + take;
-            if (@(b.tailLen) == 64) {
-                b.tailLen <- 0;
-                let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
-                (nextPos, processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, 64))
-            } else (nextPos, true)
-        } else (startOff, true);
+    let tl = @(b.tailLen);
+    let (pos0, ok0) = if (tl > 0) {
+      let need = 64 - tl;
+      let rem = endOff - startOff;
+      let take = if (rem < need) rem else need;
+      for (k = 0) {
+        if (k < take) {
+          bytesSet(b.tail, tl + k, immBytesGet(imm, startOff + k));
+          continue(k + 1)
+        } else ()
+      };
+      b.tailLen <- tl + take;
+      let nextPos = startOff + take;
+      if (@(b.tailLen) == 64) {
+        b.tailLen <- 0;
+        let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
+        (nextPos, processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, 64))
+      } else (nextPos, true)
+    } else (startOff, true);
 
-        let (pos1, ok1) = for (pos = pos0, ok = ok0) {
-            if (pos + 64 <= endOff && ok) {
-                let (d0, d1, d2, d3) = simdLoadImmBytes4x16(imm, pos);
-                let nok = processImmBlock64(b, imm, pos, d0, d1, d2, d3, 64);
-                continue(pos + 64, nok)
-            } else (pos, ok)
-        };
+    let (pos1, ok1) = for (pos = pos0, ok = ok0) {
+      if (pos + 64 <= endOff && ok) {
+        let (d0, d1, d2, d3) = simdLoadImmBytes4x16(imm, pos);
+        let nok = processImmBlock64(b, imm, pos, d0, d1, d2, d3, 64);
+        continue(pos + 64, nok)
+      } else (pos, ok)
+    };
 
-        if (ok1 && pos1 < endOff) {
-            let rem = endOff - pos1;
-            for (k = 0) {
-                if (k < rem) {
-                    bytesSet(b.tail, k, immBytesGet(imm, pos1 + k));
-                    continue(k + 1)
-                } else ()
-            };
-            b.tailLen <- rem
-        };
-        ok1
-    }
+    if (ok1 && pos1 < endOff) {
+      let rem = endOff - pos1;
+      for (k = 0) {
+        if (k < rem) {
+          bytesSet(b.tail, k, immBytesGet(imm, pos1 + k));
+          continue(k + 1)
+        } else ()
+      };
+      b.tailLen <- rem
+    };
+    ok1
+  }
 }
 
 /// Hardware SIMD feed directly over mutable `Bytes[startOff .. startOff + count)`.
 def feedBytesRange(b: TapeBuildState, src: Bytes, startOff: Int, count: Int): Bool = {
-    if (count <= 0) true
-    else {
-        let endOff = startOff + count;
-        let tl = @(b.tailLen);
-        let (pos0, ok0) = if (tl > 0) {
-            let need = 64 - tl;
-            let rem = endOff - startOff;
-            let take = if (rem < need) rem else need;
-            for (k = 0) {
-                if (k < take) {
-                    bytesSet(b.tail, tl + k, bytesGet(src, startOff + k));
-                    continue(k + 1)
-                } else ()
-            };
-            b.tailLen <- tl + take;
-            let nextPos = startOff + take;
-            if (@(b.tailLen) == 64) {
-                b.tailLen <- 0;
-                let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
-                (nextPos, processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, 64))
-            } else (nextPos, true)
-        } else (startOff, true);
+  if (count <= 0) true
+  else {
+    let endOff = startOff + count;
+    let tl = @(b.tailLen);
+    let (pos0, ok0) = if (tl > 0) {
+      let need = 64 - tl;
+      let rem = endOff - startOff;
+      let take = if (rem < need) rem else need;
+      for (k = 0) {
+        if (k < take) {
+          bytesSet(b.tail, tl + k, bytesGet(src, startOff + k));
+          continue(k + 1)
+        } else ()
+      };
+      b.tailLen <- tl + take;
+      let nextPos = startOff + take;
+      if (@(b.tailLen) == 64) {
+        b.tailLen <- 0;
+        let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
+        (nextPos, processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, 64))
+      } else (nextPos, true)
+    } else (startOff, true);
 
-        let (pos1, ok1) = for (pos = pos0, ok = ok0) {
-            if (pos + 64 <= endOff && ok) {
-                let (d0, d1, d2, d3) = simdLoadBytes4x16(src, pos);
-                let nok = processBytesBlock64(b, src, pos, d0, d1, d2, d3, 64);
-                continue(pos + 64, nok)
-            } else (pos, ok)
-        };
+    let (pos1, ok1) = for (pos = pos0, ok = ok0) {
+      if (pos + 64 <= endOff && ok) {
+        let (d0, d1, d2, d3) = simdLoadBytes4x16(src, pos);
+        let nok = processBytesBlock64(b, src, pos, d0, d1, d2, d3, 64);
+        continue(pos + 64, nok)
+      } else (pos, ok)
+    };
 
-        if (ok1 && pos1 < endOff) {
-            let rem = endOff - pos1;
-            for (k = 0) {
-                if (k < rem) {
-                    bytesSet(b.tail, k, bytesGet(src, pos1 + k));
-                    continue(k + 1)
-                } else ()
-            };
-            b.tailLen <- rem
-        };
-        ok1
-    }
+    if (ok1 && pos1 < endOff) {
+      let rem = endOff - pos1;
+      for (k = 0) {
+        if (k < rem) {
+          bytesSet(b.tail, k, bytesGet(src, pos1 + k));
+          continue(k + 1)
+        } else ()
+      };
+      b.tailLen <- rem
+    };
+    ok1
+  }
 }
 
 def finishTapeBuild(b: TapeBuildState, ver: Int, unmodified: Bool): Result JsonTape TapeError = {
-    if (@(b.errCode) == 0 && @(b.tailLen) > 0) {
-        let tl = @(b.tailLen);
-        for (k = tl) {
-            if (k < 64) { bytesSet(b.tail, k, 32); continue(k + 1) } else ()
-        };
-        let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
-        let _ = processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, tl);
-        b.tailLen <- 0
+  if (@(b.errCode) == 0 && @(b.tailLen) > 0) {
+    let tl = @(b.tailLen);
+    for (k = tl) {
+      if (k < 64) { bytesSet(b.tail, k, 32); continue(k + 1) } else ()
     };
+    let (t0, t1, t2, t3) = simdLoadBytes4x16(b.tail, 0);
+    let _ = processBytesBlock64(b, b.tail, 0, t0, t1, t2, t3, tl);
+    b.tailLen <- 0
+  };
 
-    if (@(b.errCode) == 0 && @(b.inPrim) != 0) {
-        b.inPrim <- 0;
-        let _ = stage2EmitPrim(b, @(b.primStartOff), @(b.processedBytes), @(b.primFirstByte));
-        ()
-    };
+  if (@(b.errCode) == 0 && @(b.inPrim) != 0) {
+    b.inPrim <- 0;
+    let _ = stage2EmitPrim(b, @(b.primStartOff), @(b.processedBytes), @(b.primFirstByte));
+    ()
+  };
 
-    if (@(b.errCode) == 0) {
-        if (@(b.prevInString) != 0 || @(b.inStrTok) != 0) {
-            setBuildErr(b, 4, @(b.strStartOff))
-        } else if (@(b.depth) > 0) {
-            let openIdx = arrayGet(b.stackOpen, @(b.depth) - 1);
-            let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
-            setBuildErr(b, 5, openOff)
-        } else if (@(b.rootState) == 0 || vecLen(b.entries) == 0) {
-            setBuildErr(b, 2, 0)
-        }
-    };
-
-    let ec = @(b.errCode);
-    if (ec != 0) {
-        Err(TapeError {
-            code: ec,
-            offset: @(b.errOffset),
-            message: tapeErrMessage(ec),
-        })
-    } else {
-        Ok(JsonTape {
-            entries: b.entries,
-            blkVLines: b.blkVLines,
-            blkDepth: b.blkDepth,
-            cp4kStates: b.cp4kStates,
-            totalVLines: @(b.totalVLines),
-            sourceLen: @(b.processedBytes),
-            maxDepth: @(b.maxDepthSeen),
-            docVersion: ver,
-            isUnmodifiedOrig: unmodified,
-        })
+  if (@(b.errCode) == 0) {
+    if (@(b.prevInString) != 0 || @(b.inStrTok) != 0) {
+      setBuildErr(b, 4, @(b.strStartOff))
+    } else if (@(b.depth) > 0) {
+      let openIdx = arrayGet(b.stackOpen, @(b.depth) - 1);
+      let openOff = tapeEntryOffset(vecAt(b.entries, openIdx));
+      setBuildErr(b, 5, openOff)
+    } else if (@(b.rootState) == 0 || vecLen(b.entries) == 0) {
+      setBuildErr(b, 2, 0)
     }
+  };
+
+  let ec = @(b.errCode);
+  if (ec != 0) {
+    Err(TapeError {
+      code: ec,
+      offset: @(b.errOffset),
+      message: tapeErrMessage(ec),
+    })
+  } else {
+    Ok(JsonTape {
+      entries: b.entries,
+      blkVLines: b.blkVLines,
+      blkDepth: b.blkDepth,
+      cp4kStates: b.cp4kStates,
+      totalVLines: @(b.totalVLines),
+      sourceLen: @(b.processedBytes),
+      maxDepth: @(b.maxDepthSeen),
+      docVersion: ver,
+      isUnmodifiedOrig: unmodified,
+    })
+  }
 }
 
 /// Build a 100% pure-Sidra hardware SIMD Structural Tape directly from `TextBuffer`:
@@ -967,97 +967,97 @@ def finishTapeBuild(b: TapeBuildState, ver: Int, unmodified: Bool): Result JsonT
 /// - Unmodified `OrigStr` -> zero-copy `immBytesFromString` + `simdLoadImmBytes4x16`!
 /// - Edited SumTree buffer -> streaming piece-by-piece SIMD scan (never materializes full doc)!
 pub def buildJsonTapeFromBuffer(buf: TextBuffer): Result JsonTape TapeError = {
-    let ver = bufVersion(buf);
-    let totalLen = bufLen(buf);
-    let unmodified = bufIsUnmodifiedOrig(buf);
-    let b = tapeBuildStateNew(totalLen);
+  let ver = bufVersion(buf);
+  let totalLen = bufLen(buf);
+  let unmodified = bufIsUnmodifiedOrig(buf);
+  let b = tapeBuildStateNew(totalLen);
 
-    if (unmodified) {
-        match buf.origImm {
-            Some(imm) -> {
-                let _ = feedImmBytesRange(b, imm, 0, immBytesLen(imm));
-                finishTapeBuild(b, ver, true)
-            },
-            None -> match buf.orig {
-                OrigStr(s) -> {
-                    let imm = immBytesFromString(s);
-                    let _ = feedImmBytesRange(b, imm, 0, immBytesLen(imm));
-                    finishTapeBuild(b, ver, true)
-                },
-                OrigMmap(mf) -> {
-                    let scratch = bytesWithCap(65536);
-                    for (off = 0, ok = true) {
-                        if (off < totalLen && ok) {
-                            let rem = totalLen - off;
-                            let take = if (rem > 65536) 65536 else rem;
-                            bytesClear(scratch);
-                            mmapFileCopyIntoBytes(mf, off, take, scratch);
-                            let nok = feedBytesRange(b, scratch, 0, bytesLen(scratch));
-                            continue(off + take, nok)
-                        } else ()
-                    };
-                    finishTapeBuild(b, ver, true)
-                },
-            },
-        }
-    } else {
-        // Streaming piece-by-piece SIMD scan over edited SumTree (zero full-doc copy!)
-        let scratch = bytesWithCap(65536);
-        let origStrImm: Option ImmBytes = match buf.orig {
-            OrigStr(s) -> Some(immBytesFromString(s)),
-            OrigMmap(_) -> buf.origImm,
-        };
-        let _ = bufForEachPiece(buf, (p, _) -> match p.src {
-            SrcOrig -> match origStrImm {
-                Some(imm) -> feedImmBytesRange(b, imm, p.start, p.length),
-                None -> match buf.orig {
-                    OrigMmap(mf) -> {
-                        let pEnd = p.start + p.length;
-                        for (pOff = p.start, ok = true) {
-                            if (pOff < pEnd && ok) {
-                                let rem = pEnd - pOff;
-                                let take = if (rem > 65536) 65536 else rem;
-                                bytesClear(scratch);
-                                mmapFileCopyIntoBytes(mf, pOff, take, scratch);
-                                let nok = feedBytesRange(b, scratch, 0, bytesLen(scratch));
-                                continue(pOff + take, nok)
-                            } else ok
-                        }
-                    },
-                    OrigStr(s) -> {
-                        let imm = immBytesFromString(s);
-                        feedImmBytesRange(b, imm, p.start, p.length)
-                    },
-                },
-            },
-            SrcAdd -> feedBytesRange(b, buf.addBuf, p.start, p.length),
-            SrcTail(segIdx) -> match bufTailSegment(buf, segIdx) {
-                Some(ib) -> feedImmBytesRange(b, ib, p.start, p.length),
-                None -> true,
-            },
-        });
-        finishTapeBuild(b, ver, false)
+  if (unmodified) {
+    match buf.origImm {
+      Some(imm) -> {
+        let _ = feedImmBytesRange(b, imm, 0, immBytesLen(imm));
+        finishTapeBuild(b, ver, true)
+      },
+      None -> match buf.orig {
+        OrigStr(s) -> {
+          let imm = immBytesFromString(s);
+          let _ = feedImmBytesRange(b, imm, 0, immBytesLen(imm));
+          finishTapeBuild(b, ver, true)
+        },
+        OrigMmap(mf) -> {
+          let scratch = bytesWithCap(65536);
+          for (off = 0, ok = true) {
+            if (off < totalLen && ok) {
+              let rem = totalLen - off;
+              let take = if (rem > 65536) 65536 else rem;
+              bytesClear(scratch);
+              mmapFileCopyIntoBytes(mf, off, take, scratch);
+              let nok = feedBytesRange(b, scratch, 0, bytesLen(scratch));
+              continue(off + take, nok)
+            } else ()
+          };
+          finishTapeBuild(b, ver, true)
+        },
+      },
     }
+  } else {
+    // Streaming piece-by-piece SIMD scan over edited SumTree (zero full-doc copy!)
+    let scratch = bytesWithCap(65536);
+    let origStrImm: Option ImmBytes = match buf.orig {
+      OrigStr(s) -> Some(immBytesFromString(s)),
+      OrigMmap(_) -> buf.origImm,
+    };
+    let _ = bufForEachPiece(buf, (p, _) -> match p.src {
+      SrcOrig -> match origStrImm {
+        Some(imm) -> feedImmBytesRange(b, imm, p.start, p.length),
+        None -> match buf.orig {
+          OrigMmap(mf) -> {
+            let pEnd = p.start + p.length;
+            for (pOff = p.start, ok = true) {
+              if (pOff < pEnd && ok) {
+                let rem = pEnd - pOff;
+                let take = if (rem > 65536) 65536 else rem;
+                bytesClear(scratch);
+                mmapFileCopyIntoBytes(mf, pOff, take, scratch);
+                let nok = feedBytesRange(b, scratch, 0, bytesLen(scratch));
+                continue(pOff + take, nok)
+              } else ok
+            }
+          },
+          OrigStr(s) -> {
+            let imm = immBytesFromString(s);
+            feedImmBytesRange(b, imm, p.start, p.length)
+          },
+        },
+      },
+      SrcAdd -> feedBytesRange(b, buf.addBuf, p.start, p.length),
+      SrcTail(segIdx) -> match bufTailSegment(buf, segIdx) {
+        Some(ib) -> feedImmBytesRange(b, ib, p.start, p.length),
+        None -> true,
+      },
+    });
+    finishTapeBuild(b, ver, false)
+  }
 }
 
 /// Seed `LineHighlightCache` with the 4KB JSON `LexerState` Checkpoints produced during the
 /// pure-Sidra SIMD Tape scan (for single-line mega JSON files, makes Raw mode 4KB highlighting instant!).
 pub def seedHighlightCheckpointsFromTape(
-    cache: LineHighlightCache,
-    tape: JsonTape,
-    lang: String
+  cache: LineHighlightCache,
+  tape: JsonTape,
+  lang: String
 ): Void = {
-    let n = vecLen(tape.cp4kStates);
-    if (lang == "json" && n > 0) {
-        hlCacheSeedByteCheckpoints(
-            cache,
-            tape.docVersion,
-            lang,
-            0,
-            n,
-            blk -> vecAt(tape.cp4kStates, blk)
-        )
-    }
+  let n = vecLen(tape.cp4kStates);
+  if (lang == "json" && n > 0) {
+    hlCacheSeedByteCheckpoints(
+      cache,
+      tape.docVersion,
+      lang,
+      0,
+      n,
+      blk -> vecAt(tape.cp4kStates, blk)
+    )
+  }
 }
 
 // ============================================================================
@@ -1068,23 +1068,23 @@ pub def tapeLen(t: JsonTape): Int = vecLen(t.entries)
 pub def tapeTotalVLines(t: JsonTape): Int = t.totalVLines
 pub def tapeMaxDepth(t: JsonTape): Int = tapeClampDepth(t.maxDepth, 4096)
 pub def tapeMemBytes(t: JsonTape): Int =
-    vecLen(t.entries) * 8 + vecLen(t.blkVLines) * 16 + vecLen(t.cp4kStates) * 8
+  vecLen(t.entries) * 8 + vecLen(t.blkVLines) * 16 + vecLen(t.cp4kStates) * 8
 pub def tapeCp4kCount(t: JsonTape): Int = vecLen(t.cp4kStates)
 pub def tapeCp4kStateAt(t: JsonTape, blk: Int): Int =
-    if (blk >= 0 && blk < vecLen(t.cp4kStates)) vecAt(t.cp4kStates, blk) else 0
+  if (blk >= 0 && blk < vecLen(t.cp4kStates)) vecAt(t.cp4kStates, blk) else 0
 
 pub def tapeRawEntryAt(t: JsonTape, idx: Int): Int =
-    if (idx >= 0 && idx < vecLen(t.entries)) {
-        let e = vecAt(t.entries, idx);
-        if (e < 0) 0 else e
-    } else 0
+  if (idx >= 0 && idx < vecLen(t.entries)) {
+    let e = vecAt(t.entries, idx);
+    if (e < 0) 0 else e
+  } else 0
 
 /// Re-pack an entry through verified `tapePackEntry` (validates exact bitfield bounds).
 pub def tapeNormalizeEntry(tag: Int, byteOff: Int, payload: Int): Int = {
-    let tg = if (tag < 0) 0 else if (tag > 15) 15 else tag;
-    let bo = if (byteOff < 0) 0 else if (byteOff > 4294967295) 4294967295 else byteOff;
-    let pl = if (payload < 0) 0 else if (payload > 134217727) 134217727 else payload;
-    tapePackEntry(tg, bo, pl)
+  let tg = if (tag < 0) 0 else if (tag > 15) 15 else tag;
+  let bo = if (byteOff < 0) 0 else if (byteOff > 4294967295) 4294967295 else byteOff;
+  let pl = if (payload < 0) 0 else if (payload > 134217727) 134217727 else payload;
+  tapePackEntry(tg, bo, pl)
 }
 
 pub def tapeTagAt(t: JsonTape, idx: Int): Int = tapeEntryTag(tapeRawEntryAt(t, idx))
@@ -1096,526 +1096,526 @@ pub def tapeIsContainerCloseTag(tag: Int): Bool = tag == 1 || tag == 3
 
 /// O(1) skip an entire JSON Object or Array subtree via verified `tapeSkipSubtreeBound`.
 pub def tapeSkipSubtree(t: JsonTape, openIdx: Int): Int = {
-    let n = tapeLen(t);
-    if (openIdx < 0 || openIdx >= n) n
-    else {
-        let e = tapeRawEntryAt(t, openIdx);
-        let tag = tapeEntryTag(e);
-        let pay = tapeEntryPayload(e);
-        if (tapeIsContainerOpenTag(tag) && pay > openIdx && pay < n && n <= 134217727) {
-            tapeSkipSubtreeBound(openIdx, pay, n)
-        } else {
-            openIdx + 1
-        }
+  let n = tapeLen(t);
+  if (openIdx < 0 || openIdx >= n) n
+  else {
+    let e = tapeRawEntryAt(t, openIdx);
+    let tag = tapeEntryTag(e);
+    let pay = tapeEntryPayload(e);
+    if (tapeIsContainerOpenTag(tag) && pay > openIdx && pay < n && n <= 134217727) {
+      tapeSkipSubtreeBound(openIdx, pay, n)
+    } else {
+      openIdx + 1
     }
+  }
 }
 
 /// Advance from child value `valIdx` inside a container `[openIdx .. closeIdx]` to the next
 /// sibling entry in strictly O(1) using verified `tapeNextSiblingIdx`.
 pub def tapeAdvanceSibling(t: JsonTape, valIdx: Int, closeIdx: Int): Int = {
-    let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
-    if (valIdx < 0 || valIdx >= lim) lim
-    else {
-        let e = tapeRawEntryAt(t, valIdx);
-        tapeNextSiblingIdx(valIdx, tapeEntryTag(e), tapeEntryPayload(e), lim)
-    }
+  let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
+  if (valIdx < 0 || valIdx >= lim) lim
+  else {
+    let e = tapeRawEntryAt(t, valIdx);
+    tapeNextSiblingIdx(valIdx, tapeEntryTag(e), tapeEntryPayload(e), lim)
+  }
 }
 
 /// O(log(N/64)) map unfolded virtual line `vline` -> `(tapeIdx, displayDepth)` in pure Sidra.
 pub def tapeVLineToEntry(t: JsonTape, vline: Int): (Int, Int) = {
-    let n = tapeLen(t);
-    let blkCnt = vecLen(t.blkVLines);
-    if (n <= 0 || blkCnt <= 0 || vline < 0 || vline >= t.totalVLines) (-1, 0)
-    else {
-        let bIdx = for (lo = 0, hi = blkCnt - 1, blk = 0) {
-            if (lo <= hi) {
-                let mid = lo + ((hi - lo) >>> 1);
-                if (vecAt(t.blkVLines, mid) <= vline) continue(mid + 1, hi, mid)
-                else continue(lo, mid - 1, blk)
-            } else blk
-        };
-        let startVl = vecAt(t.blkVLines, bIdx);
-        let startD = tapeClampDepth(vecAt(t.blkDepth, bIdx), 4096);
-        for (idx = bIdx << 6, curVl = startVl, d = startD) {
-            if (idx < n) {
-                let e = vecAt(t.entries, idx);
-                let tag = tapeEntryTag(e);
-                let pay = tapeEntryPayload(e);
-                let emptyCl = (tag == 1 || tag == 3) && (pay + 1 == idx);
-                let dispD = if (tag == 1 || tag == 3) tapeDepthStep(d, -1, 4096) else d;
-                let contrib = tapeVirtualLineContribution(tag, emptyCl);
-                if (contrib == 1 && curVl == vline) {
-                    (idx, dispD)
-                } else {
-                    let nextD = if (tag == 0 || tag == 2) tapeDepthStep(dispD, 1, 4096) else dispD;
-                    continue(idx + 1, curVl + contrib, nextD)
-                }
-            } else (n - 1, 0)
+  let n = tapeLen(t);
+  let blkCnt = vecLen(t.blkVLines);
+  if (n <= 0 || blkCnt <= 0 || vline < 0 || vline >= t.totalVLines) (-1, 0)
+  else {
+    let bIdx = for (lo = 0, hi = blkCnt - 1, blk = 0) {
+      if (lo <= hi) {
+        let mid = lo + ((hi - lo) >>> 1);
+        if (vecAt(t.blkVLines, mid) <= vline) continue(mid + 1, hi, mid)
+        else continue(lo, mid - 1, blk)
+      } else blk
+    };
+    let startVl = vecAt(t.blkVLines, bIdx);
+    let startD = tapeClampDepth(vecAt(t.blkDepth, bIdx), 4096);
+    for (idx = bIdx << 6, curVl = startVl, d = startD) {
+      if (idx < n) {
+        let e = vecAt(t.entries, idx);
+        let tag = tapeEntryTag(e);
+        let pay = tapeEntryPayload(e);
+        let emptyCl = (tag == 1 || tag == 3) && (pay + 1 == idx);
+        let dispD = if (tag == 1 || tag == 3) tapeDepthStep(d, -1, 4096) else d;
+        let contrib = tapeVirtualLineContribution(tag, emptyCl);
+        if (contrib == 1 && curVl == vline) {
+          (idx, dispD)
+        } else {
+          let nextD = if (tag == 0 || tag == 2) tapeDepthStep(dispD, 1, 4096) else dispD;
+          continue(idx + 1, curVl + contrib, nextD)
         }
+      } else (n - 1, 0)
     }
+  }
 }
 
 /// O(1) map `targetIdx` -> `(unfoldedVLine, displayDepth)` using verified `tapeSparseBlockIndex`.
 pub def tapeEntryToVLine(t: JsonTape, targetIdx: Int): (Int, Int) = {
-    let n = tapeLen(t);
-    let blkCnt = vecLen(t.blkVLines);
-    if (n <= 0 || blkCnt <= 0) (0, 0)
-    else {
-        let clamped0 = if (targetIdx < 0) 0 else if (targetIdx >= n) n - 1 else targetIdx;
-        let clamped = if (clamped0 > 134217727) 134217727 else clamped0;
-        let (blk0, blkStart) = tapeSparseBlockIndex(clamped);
-        let blk = if (blk0 >= blkCnt) blkCnt - 1 else blk0;
-        let startVl = vecAt(t.blkVLines, blk);
-        let startD = tapeClampDepth(vecAt(t.blkDepth, blk), 4096);
-        let (curVl, d) = for (idx = blkStart, vl = startVl, dp = startD) {
-            if (idx < clamped && idx < n) {
-                let e = vecAt(t.entries, idx);
-                let tag = tapeEntryTag(e);
-                let pay = tapeEntryPayload(e);
-                let emptyCl = (tag == 1 || tag == 3) && (pay + 1 == idx);
-                let d1 = if (tag == 1 || tag == 3) tapeDepthStep(dp, -1, 4096) else dp;
-                let nvl = vl + tapeVirtualLineContribution(tag, emptyCl);
-                let d2 = if (tag == 0 || tag == 2) tapeDepthStep(d1, 1, 4096) else d1;
-                continue(idx + 1, nvl, d2)
-            } else (vl, dp)
-        };
-        let te = vecAt(t.entries, clamped);
-        let ttag = tapeEntryTag(te);
-        let tpay = tapeEntryPayload(te);
-        if (ttag == 1 || ttag == 3) {
-            let nd = tapeDepthStep(d, -1, 4096);
-            let nvl = if (tpay + 1 == clamped && curVl > 0) curVl - 1 else curVl;
-            (nvl, nd)
-        } else (curVl, d)
-    }
+  let n = tapeLen(t);
+  let blkCnt = vecLen(t.blkVLines);
+  if (n <= 0 || blkCnt <= 0) (0, 0)
+  else {
+    let clamped0 = if (targetIdx < 0) 0 else if (targetIdx >= n) n - 1 else targetIdx;
+    let clamped = if (clamped0 > 134217727) 134217727 else clamped0;
+    let (blk0, blkStart) = tapeSparseBlockIndex(clamped);
+    let blk = if (blk0 >= blkCnt) blkCnt - 1 else blk0;
+    let startVl = vecAt(t.blkVLines, blk);
+    let startD = tapeClampDepth(vecAt(t.blkDepth, blk), 4096);
+    let (curVl, d) = for (idx = blkStart, vl = startVl, dp = startD) {
+      if (idx < clamped && idx < n) {
+        let e = vecAt(t.entries, idx);
+        let tag = tapeEntryTag(e);
+        let pay = tapeEntryPayload(e);
+        let emptyCl = (tag == 1 || tag == 3) && (pay + 1 == idx);
+        let d1 = if (tag == 1 || tag == 3) tapeDepthStep(dp, -1, 4096) else dp;
+        let nvl = vl + tapeVirtualLineContribution(tag, emptyCl);
+        let d2 = if (tag == 0 || tag == 2) tapeDepthStep(d1, 1, 4096) else d1;
+        continue(idx + 1, nvl, d2)
+      } else (vl, dp)
+    };
+    let te = vecAt(t.entries, clamped);
+    let ttag = tapeEntryTag(te);
+    let tpay = tapeEntryPayload(te);
+    if (ttag == 1 || ttag == 3) {
+      let nd = tapeDepthStep(d, -1, 4096);
+      let nvl = if (tpay + 1 == clamped && curVl > 0) curVl - 1 else curVl;
+      (nvl, nd)
+    } else (curVl, d)
+  }
 }
 
 /// O(log N) binary search mapping source byte offset `byteOff` -> nearest Tape entry index.
 pub def tapeByteToEntry(t: JsonTape, byteOff: Int): Int = {
-    let n = tapeLen(t);
-    if (n <= 0 || byteOff <= 0) 0
-    else {
-        for (lo = 0, hi = n - 1, best = 0) {
-            if (lo <= hi) {
-                let mid = lo + ((hi - lo) >>> 1);
-                let off = tapeEntryOffset(vecAt(t.entries, mid));
-                if (off <= byteOff) continue(mid + 1, hi, mid)
-                else continue(lo, mid - 1, best)
-            } else best
-        }
+  let n = tapeLen(t);
+  if (n <= 0 || byteOff <= 0) 0
+  else {
+    for (lo = 0, hi = n - 1, best = 0) {
+      if (lo <= hi) {
+        let mid = lo + ((hi - lo) >>> 1);
+        let off = tapeEntryOffset(vecAt(t.entries, mid));
+        if (off <= byteOff) continue(mid + 1, hi, mid)
+        else continue(lo, mid - 1, best)
+      } else best
     }
+  }
 }
 
 /// Count direct children of an Object/Array container at `containerIdx` in O(direct children)
 /// using verified `tapeNextSiblingIdx` O(1) subtree skip.
 pub def tapeCountChildren(t: JsonTape, containerIdx: Int): Int = {
-    let n = tapeLen(t);
-    if (containerIdx < 0 || containerIdx >= n) 0
+  let n = tapeLen(t);
+  if (containerIdx < 0 || containerIdx >= n) 0
+  else {
+    let ce = vecAt(t.entries, containerIdx);
+    let tag = tapeEntryTag(ce);
+    if (tag != 0 && tag != 2) 0
     else {
-        let ce = vecAt(t.entries, containerIdx);
-        let tag = tapeEntryTag(ce);
-        if (tag != 0 && tag != 2) 0
-        else {
-            let closeIdx = tapeEntryPayload(ce);
-            if (closeIdx <= containerIdx || closeIdx >= n) 0
-            else {
-                let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
-                let isObj = tag == 0;
-                for (c = containerIdx + 1, cnt = 0) {
-                    if (c < lim) {
-                        let vIdx = if (isObj) c + 1 else c;
-                        if (vIdx >= lim) cnt
-                        else continue(tapeAdvanceSibling(t, vIdx, lim), cnt + 1)
-                    } else cnt
-                }
-            }
+      let closeIdx = tapeEntryPayload(ce);
+      if (closeIdx <= containerIdx || closeIdx >= n) 0
+      else {
+        let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
+        let isObj = tag == 0;
+        for (c = containerIdx + 1, cnt = 0) {
+          if (c < lim) {
+            let vIdx = if (isObj) c + 1 else c;
+            if (vIdx >= lim) cnt
+            else continue(tapeAdvanceSibling(t, vIdx, lim), cnt + 1)
+          } else cnt
         }
+      }
     }
+  }
 }
 
 /// Collect up to `maxChildren` direct child value Tape indices starting at `startChild`.
 pub def tapeCollectChildrenVec(
-    t: JsonTape,
-    containerIdx: Int,
-    startChild: Int,
-    maxChildren: Int
+  t: JsonTape,
+  containerIdx: Int,
+  startChild: Int,
+  maxChildren: Int
 ): Vec Int = {
-    let out: Vec Int = vecNew();
-    let n = tapeLen(t);
-    if (maxChildren <= 0 || startChild < 0 || containerIdx < 0 || containerIdx >= n) out
+  let out: Vec Int = vecNew();
+  let n = tapeLen(t);
+  if (maxChildren <= 0 || startChild < 0 || containerIdx < 0 || containerIdx >= n) out
+  else {
+    let ce = vecAt(t.entries, containerIdx);
+    let tag = tapeEntryTag(ce);
+    if (tag != 0 && tag != 2) out
     else {
-        let ce = vecAt(t.entries, containerIdx);
-        let tag = tapeEntryTag(ce);
-        if (tag != 0 && tag != 2) out
-        else {
-            let closeIdx = tapeEntryPayload(ce);
-            if (closeIdx <= containerIdx || closeIdx >= n) out
+      let closeIdx = tapeEntryPayload(ce);
+      if (closeIdx <= containerIdx || closeIdx >= n) out
+      else {
+        let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
+        let isObj = tag == 0;
+        for (c = containerIdx + 1, seen = 0) {
+          if (c < lim && vecLen(out) < maxChildren) {
+            let vIdx = if (isObj) c + 1 else c;
+            if (vIdx >= lim) ()
             else {
-                let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
-                let isObj = tag == 0;
-                for (c = containerIdx + 1, seen = 0) {
-                    if (c < lim && vecLen(out) < maxChildren) {
-                        let vIdx = if (isObj) c + 1 else c;
-                        if (vIdx >= lim) ()
-                        else {
-                            if (seen >= startChild) { vecPush(out, vIdx) };
-                            continue(tapeAdvanceSibling(t, vIdx, lim), seen + 1)
-                        }
-                    } else ()
-                };
-                out
+              if (seen >= startChild) { vecPush(out, vIdx) };
+              continue(tapeAdvanceSibling(t, vIdx, lim), seen + 1)
             }
-        }
+          } else ()
+        };
+        out
+      }
     }
+  }
 }
 
 /// Pure-Sidra O(direct children) child key lookup inside Object `objIdx` using verified `tapeNextSiblingIdx`.
 pub def tapeFindObjectKey(t: JsonTape, buf: TextBuffer, objIdx: Int, wantedKey: String): Option Int = {
-    let n = tapeLen(t);
-    if (objIdx < 0 || objIdx >= n || tapeTagAt(t, objIdx) != 0) None
-    else {
-        let closeIdx = tapePayloadAt(t, objIdx);
-        let lim = if (closeIdx > n) n else if (closeIdx > 134217727) 134217727 else closeIdx;
-        for (c = objIdx + 1) {
-            if (c < lim) {
-                if (tapeTagAt(t, c) == 4 && c + 1 < lim) {
-                    let kStr = tapeReadUnquotedString(t, buf, c, 512);
-                    let vIdx = c + 1;
-                    if (kStr == wantedKey) Some(vIdx)
-                    else continue(tapeAdvanceSibling(t, vIdx, lim))
-                } else None
-            } else None
-        }
+  let n = tapeLen(t);
+  if (objIdx < 0 || objIdx >= n || tapeTagAt(t, objIdx) != 0) None
+  else {
+    let closeIdx = tapePayloadAt(t, objIdx);
+    let lim = if (closeIdx > n) n else if (closeIdx > 134217727) 134217727 else closeIdx;
+    for (c = objIdx + 1) {
+      if (c < lim) {
+        if (tapeTagAt(t, c) == 4 && c + 1 < lim) {
+          let kStr = tapeReadUnquotedString(t, buf, c, 512);
+          let vIdx = c + 1;
+          if (kStr == wantedKey) Some(vIdx)
+          else continue(tapeAdvanceSibling(t, vIdx, lim))
+        } else None
+      } else None
     }
+  }
 }
 
 /// Slice raw source bytes of Tape token `idx` capped at `maxBytes` (zero mega-string bloat).
 pub def tapeSliceTokenCapped(t: JsonTape, buf: TextBuffer, idx: Int, maxBytes: Int): String = {
-    let n = tapeLen(t);
-    if (idx < 0 || idx >= n || maxBytes <= 0) ""
-    else {
-        let e = vecAt(t.entries, idx);
-        let tag = tapeEntryTag(e);
-        let off = tapeEntryOffset(e);
-        let pay = tapeEntryPayload(e);
-        let rawLen = if (tag == 0 || tag == 1 || tag == 2 || tag == 3) 1 else pay;
-        let take = if (rawLen > maxBytes) maxBytes else rawLen;
-        let docLen = bufLen(buf);
-        let end = if (off + take > docLen) docLen else off + take;
-        if (end > off) bufSlice(buf, off, end) else ""
-    }
+  let n = tapeLen(t);
+  if (idx < 0 || idx >= n || maxBytes <= 0) ""
+  else {
+    let e = vecAt(t.entries, idx);
+    let tag = tapeEntryTag(e);
+    let off = tapeEntryOffset(e);
+    let pay = tapeEntryPayload(e);
+    let rawLen = if (tag == 0 || tag == 1 || tag == 2 || tag == 3) 1 else pay;
+    let take = if (rawLen > maxBytes) maxBytes else rawLen;
+    let docLen = bufLen(buf);
+    let end = if (off + take > docLen) docLen else off + take;
+    if (end > off) bufSlice(buf, off, end) else ""
+  }
 }
 
 /// Read a JSON `KEY` or `STRING` token without surrounding quotes (capped at `maxBytes`).
 pub def tapeReadUnquotedString(t: JsonTape, buf: TextBuffer, idx: Int, maxBytes: Int): String = {
-    let n = tapeLen(t);
-    if (idx < 0 || idx >= n || maxBytes <= 0) ""
+  let n = tapeLen(t);
+  if (idx < 0 || idx >= n || maxBytes <= 0) ""
+  else {
+    let e = vecAt(t.entries, idx);
+    let off = tapeEntryOffset(e);
+    let pay = tapeEntryPayload(e);
+    if (pay <= 2) ""
     else {
-        let e = vecAt(t.entries, idx);
-        let off = tapeEntryOffset(e);
-        let pay = tapeEntryPayload(e);
-        if (pay <= 2) ""
-        else {
-            let innerLen = pay - 2;
-            let take = if (innerLen > maxBytes) maxBytes else innerLen;
-            let start = off + 1;
-            let docLen = bufLen(buf);
-            let end = if (start + take > docLen) docLen else start + take;
-            if (end > start) bufSlice(buf, start, end) else ""
-        }
+      let innerLen = pay - 2;
+      let take = if (innerLen > maxBytes) maxBytes else innerLen;
+      let start = off + 1;
+      let docLen = bufLen(buf);
+      let end = if (start + take > docLen) docLen else start + take;
+      if (end > start) bufSlice(buf, start, end) else ""
     }
+  }
 }
 
 /// Reconstruct the exact ancestor chain `[(valIdx, arrOrdOrNeg1), ...]` from root down to `targetIdx`
 /// in 100% pure Sidra using O(1) subtree skip.
 pub def tapeAncestorChain(t: JsonTape, targetIdx: Int): Vec (Int, Int) = {
-    let out: Vec (Int, Int) = vecNew();
-    let n = tapeLen(t);
-    if (n <= 0 || targetIdx < 0 || targetIdx >= n) out
-    else {
-        vecPush(out, (0, -1));
-        for (cur = 0) {
-            if (cur != targetIdx && vecLen(out) < 256) {
-                let ce = vecAt(t.entries, cur);
-                let tag = tapeEntryTag(ce);
-                if (tag != 0 && tag != 2) ()
+  let out: Vec (Int, Int) = vecNew();
+  let n = tapeLen(t);
+  if (n <= 0 || targetIdx < 0 || targetIdx >= n) out
+  else {
+    vecPush(out, (0, -1));
+    for (cur = 0) {
+      if (cur != targetIdx && vecLen(out) < 256) {
+        let ce = vecAt(t.entries, cur);
+        let tag = tapeEntryTag(ce);
+        if (tag != 0 && tag != 2) ()
+        else {
+          let closeIdx = tapeEntryPayload(ce);
+          if (targetIdx > closeIdx || closeIdx >= n) ()
+          else {
+            let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
+            let isObj = tag == 0;
+            let nextCur = for (c = cur + 1, ord = 0) {
+              if (c < lim) {
+                let kIdx = if (isObj) c else -1;
+                let vIdx = if (isObj) c + 1 else c;
+                if (vIdx >= lim) -1
                 else {
-                    let closeIdx = tapeEntryPayload(ce);
-                    if (targetIdx > closeIdx || closeIdx >= n) ()
-                    else {
-                        let lim = if (closeIdx > 134217727) 134217727 else closeIdx;
-                        let isObj = tag == 0;
-                        let nextCur = for (c = cur + 1, ord = 0) {
-                            if (c < lim) {
-                                let kIdx = if (isObj) c else -1;
-                                let vIdx = if (isObj) c + 1 else c;
-                                if (vIdx >= lim) -1
-                                else {
-                                    let ve = vecAt(t.entries, vIdx);
-                                    let vtag = tapeEntryTag(ve);
-                                    let endIdx = if (vtag == 0 || vtag == 2) tapeEntryPayload(ve) else vIdx;
-                                    if (targetIdx == kIdx || (targetIdx >= vIdx && targetIdx <= endIdx)) {
-                                        vecPush(out, (vIdx, if (isObj) -1 else ord));
-                                        vIdx
-                                    } else {
-                                        continue(tapeAdvanceSibling(t, vIdx, lim), ord + 1)
-                                    }
-                                }
-                            } else -1
-                        };
-                        if (nextCur >= 0) continue(nextCur) else ()
-                    }
+                  let ve = vecAt(t.entries, vIdx);
+                  let vtag = tapeEntryTag(ve);
+                  let endIdx = if (vtag == 0 || vtag == 2) tapeEntryPayload(ve) else vIdx;
+                  if (targetIdx == kIdx || (targetIdx >= vIdx && targetIdx <= endIdx)) {
+                    vecPush(out, (vIdx, if (isObj) -1 else ord));
+                    vIdx
+                  } else {
+                    continue(tapeAdvanceSibling(t, vIdx, lim), ord + 1)
+                  }
                 }
-            } else ()
-        };
-        out
-    }
+              } else -1
+            };
+            if (nextCur >= 0) continue(nextCur) else ()
+          }
+        }
+      } else ()
+    };
+    out
+  }
 }
 
 def toLowerAscii(s: String): String = {
-    let n = strLen(s);
-    let b = bytesNew();
-    for (i = 0) {
-        if (i < n) {
-            let ch = strByteAt(s, i) & 255;
-            bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
-            continue(i + 1)
-        } else ()
-    };
-    bytesToString(b)
+  let n = strLen(s);
+  let b = bytesNew();
+  for (i = 0) {
+    if (i < n) {
+      let ch = strByteAt(s, i) & 255;
+      bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
+      continue(i + 1)
+    } else ()
+  };
+  bytesToString(b)
 }
 
 def immAsciiContainsCi(
-    imm: ImmBytes,
-    off: Int,
-    hlen: Int,
-    qLow: String,
-    qLen: Int,
-    qFirst: Int
+  imm: ImmBytes,
+  off: Int,
+  hlen: Int,
+  qLow: String,
+  qLen: Int,
+  qFirst: Int
 ): Bool = {
-    if (qLen <= 0) true
-    else if (hlen < qLen) false
-    else {
-        let lim = hlen - qLen;
-        for (i = 0) {
-            if (i <= lim) {
-                let b0 = immBytesGet(imm, off + i);
-                let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
-                if (lb0 == qFirst) {
-                    let eq = for (j = 1) {
-                        if (j < qLen) {
-                            let bj = immBytesGet(imm, off + i + j);
-                            let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
-                            if (lbj != (strByteAt(qLow, j) & 255)) false
-                            else continue(j + 1)
-                        } else true
-                    };
-                    if (eq) true else continue(i + 1)
-                } else continue(i + 1)
-            } else false
-        }
+  if (qLen <= 0) true
+  else if (hlen < qLen) false
+  else {
+    let lim = hlen - qLen;
+    for (i = 0) {
+      if (i <= lim) {
+        let b0 = immBytesGet(imm, off + i);
+        let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
+        if (lb0 == qFirst) {
+          let eq = for (j = 1) {
+            if (j < qLen) {
+              let bj = immBytesGet(imm, off + i + j);
+              let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
+              if (lbj != (strByteAt(qLow, j) & 255)) false
+              else continue(j + 1)
+            } else true
+          };
+          if (eq) true else continue(i + 1)
+        } else continue(i + 1)
+      } else false
     }
+  }
 }
 
 def strAsciiContainsCi(
-    src: String,
-    off: Int,
-    hlen: Int,
-    qLow: String,
-    qLen: Int,
-    qFirst: Int
+  src: String,
+  off: Int,
+  hlen: Int,
+  qLow: String,
+  qLen: Int,
+  qFirst: Int
 ): Bool = {
-    if (qLen <= 0) true
-    else if (hlen < qLen) false
-    else {
-        let lim = hlen - qLen;
-        for (i = 0) {
-            if (i <= lim) {
-                let b0 = strByteAt(src, off + i) & 255;
-                let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
-                if (lb0 == qFirst) {
-                    let eq = for (j = 1) {
-                        if (j < qLen) {
-                            let bj = strByteAt(src, off + i + j) & 255;
-                            let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
-                            if (lbj != (strByteAt(qLow, j) & 255)) false
-                            else continue(j + 1)
-                        } else true
-                    };
-                    if (eq) true else continue(i + 1)
-                } else continue(i + 1)
-            } else false
-        }
+  if (qLen <= 0) true
+  else if (hlen < qLen) false
+  else {
+    let lim = hlen - qLen;
+    for (i = 0) {
+      if (i <= lim) {
+        let b0 = strByteAt(src, off + i) & 255;
+        let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
+        if (lb0 == qFirst) {
+          let eq = for (j = 1) {
+            if (j < qLen) {
+              let bj = strByteAt(src, off + i + j) & 255;
+              let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
+              if (lbj != (strByteAt(qLow, j) & 255)) false
+              else continue(j + 1)
+            } else true
+          };
+          if (eq) true else continue(i + 1)
+        } else continue(i + 1)
+      } else false
     }
+  }
 }
 
 /// 100% Pure-Sidra hardware SIMD (`U8x16` 64-byte) Key/Value search directly over `ImmBytes` (`mmap`)
 /// + O(log N) `tapeByteToEntry` resolution! Scans 500MB at multi-GB/s with ZERO AST & ZERO allocs!
 def tapeSearchImmSimd(
-    t: JsonTape,
-    imm: ImmBytes,
-    qLow: String,
-    qLen: Int,
-    qFirst: Int,
-    maxHits: Int
+  t: JsonTape,
+  imm: ImmBytes,
+  qLow: String,
+  qLen: Int,
+  qFirst: Int,
+  maxHits: Int
 ): Vec Int = {
-    let out: Vec Int = vecNew();
-    let immLen = immBytesLen(imm);
-    let n = tapeLen(t);
-    if (immLen < qLen || n <= 0 || qLen <= 0) out
-    else {
-        let isAlpha = qFirst >= 97 && qFirst <= 122;
-        let qUpper = if (isAlpha) qFirst - 32 else qFirst;
-        let vLow: U8x16 = splat(qFirst);
-        let vUp: U8x16 = splat(qUpper);
-        let qLast = strByteAt(qLow, qLen - 1) & 255;
-        let lastEmit = cell (-1);
-        let lim = immLen - qLen;
+  let out: Vec Int = vecNew();
+  let immLen = immBytesLen(imm);
+  let n = tapeLen(t);
+  if (immLen < qLen || n <= 0 || qLen <= 0) out
+  else {
+    let isAlpha = qFirst >= 97 && qFirst <= 122;
+    let qUpper = if (isAlpha) qFirst - 32 else qFirst;
+    let vLow: U8x16 = splat(qFirst);
+    let vUp: U8x16 = splat(qUpper);
+    let qLast = strByteAt(qLow, qLen - 1) & 255;
+    let lastEmit = cell (-1);
+    let lim = immLen - qLen;
 
-        let checkHitAt = (mOff: Int) -> {
-            let lbLast0 = immBytesGet(imm, mOff + qLen - 1);
-            let lbLast = if (lbLast0 >= 65 && lbLast0 <= 90) lbLast0 + 32 else lbLast0;
-            if (lbLast == qLast) {
-                let eq = for (j = 1) {
-                    if (j + 1 < qLen) {
-                        let bj = immBytesGet(imm, mOff + j);
-                        let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
-                        if (lbj != (strByteAt(qLow, j) & 255)) false
-                        else continue(j + 1)
-                    } else true
-                };
-                if (eq) {
-                    let eIdx = tapeByteToEntry(t, mOff);
-                    let e = vecAt(t.entries, eIdx);
-                    let tag = tapeEntryTag(e);
-                    let off = tapeEntryOffset(e);
-                    let pay = tapeEntryPayload(e);
-                    if (tag >= 4 && mOff >= off && mOff + qLen <= off + pay) {
-                        let vIdx = if (tag == 4 && eIdx + 1 < n) eIdx + 1 else eIdx;
-                        if (vIdx != @lastEmit) {
-                            vecPush(out, vIdx);
-                            lastEmit <- vIdx
-                        }
-                    }
-                }
+    let checkHitAt = (mOff: Int) -> {
+      let lbLast0 = immBytesGet(imm, mOff + qLen - 1);
+      let lbLast = if (lbLast0 >= 65 && lbLast0 <= 90) lbLast0 + 32 else lbLast0;
+      if (lbLast == qLast) {
+        let eq = for (j = 1) {
+          if (j + 1 < qLen) {
+            let bj = immBytesGet(imm, mOff + j);
+            let lbj = if (bj >= 65 && bj <= 90) bj + 32 else bj;
+            if (lbj != (strByteAt(qLow, j) & 255)) false
+            else continue(j + 1)
+          } else true
+        };
+        if (eq) {
+          let eIdx = tapeByteToEntry(t, mOff);
+          let e = vecAt(t.entries, eIdx);
+          let tag = tapeEntryTag(e);
+          let off = tapeEntryOffset(e);
+          let pay = tapeEntryPayload(e);
+          if (tag >= 4 && mOff >= off && mOff + qLen <= off + pay) {
+            let vIdx = if (tag == 4 && eIdx + 1 < n) eIdx + 1 else eIdx;
+            if (vIdx != @lastEmit) {
+              vecPush(out, vIdx);
+              lastEmit <- vIdx
             }
-        };
+          }
+        }
+      }
+    };
 
-        let tailPos = for (pos = 0) {
-            if (pos + 64 <= immLen && vecLen(out) < maxHits) {
-                let (d0, d1, d2, d3) = simdLoadImmBytes4x16(imm, pos);
-                let m0 = if (isAlpha) simdU8x16Bitmask((d0 ==~ vLow) | (d0 ==~ vUp)) else simdU8x16Bitmask(d0 ==~ vLow);
-                let m1 = if (isAlpha) simdU8x16Bitmask((d1 ==~ vLow) | (d1 ==~ vUp)) else simdU8x16Bitmask(d1 ==~ vLow);
-                let m2 = if (isAlpha) simdU8x16Bitmask((d2 ==~ vLow) | (d2 ==~ vUp)) else simdU8x16Bitmask(d2 ==~ vLow);
-                let m3 = if (isAlpha) simdU8x16Bitmask((d3 ==~ vLow) | (d3 ==~ vUp)) else simdU8x16Bitmask(d3 ==~ vLow);
-                for (mask = m0 | (m1 << 16) | (m2 << 32) | (m3 << 48)) {
-                    if (mask != 0 && vecLen(out) < maxHits) {
-                        let bitPos = trailingZeros(mask);
-                        let cand = pos + bitPos;
-                        if (cand <= lim) { checkHitAt(cand) };
-                        continue(mask & (mask - 1))
-                    } else ()
-                };
-                continue(pos + 64)
-            } else pos
+    let tailPos = for (pos = 0) {
+      if (pos + 64 <= immLen && vecLen(out) < maxHits) {
+        let (d0, d1, d2, d3) = simdLoadImmBytes4x16(imm, pos);
+        let m0 = if (isAlpha) simdU8x16Bitmask((d0 ==~ vLow) | (d0 ==~ vUp)) else simdU8x16Bitmask(d0 ==~ vLow);
+        let m1 = if (isAlpha) simdU8x16Bitmask((d1 ==~ vLow) | (d1 ==~ vUp)) else simdU8x16Bitmask(d1 ==~ vLow);
+        let m2 = if (isAlpha) simdU8x16Bitmask((d2 ==~ vLow) | (d2 ==~ vUp)) else simdU8x16Bitmask(d2 ==~ vLow);
+        let m3 = if (isAlpha) simdU8x16Bitmask((d3 ==~ vLow) | (d3 ==~ vUp)) else simdU8x16Bitmask(d3 ==~ vLow);
+        for (mask = m0 | (m1 << 16) | (m2 << 32) | (m3 << 48)) {
+          if (mask != 0 && vecLen(out) < maxHits) {
+            let bitPos = trailingZeros(mask);
+            let cand = pos + bitPos;
+            if (cand <= lim) { checkHitAt(cand) };
+            continue(mask & (mask - 1))
+          } else ()
         };
-        for (pos = tailPos) {
-            if (pos <= lim && vecLen(out) < maxHits) {
-                let b0 = immBytesGet(imm, pos);
-                let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
-                if (lb0 == qFirst) { checkHitAt(pos) };
-                continue(pos + 1)
-            } else ()
-        };
-        out
-    }
+        continue(pos + 64)
+      } else pos
+    };
+    for (pos = tailPos) {
+      if (pos <= lim && vecLen(out) < maxHits) {
+        let b0 = immBytesGet(imm, pos);
+        let lb0 = if (b0 >= 65 && b0 <= 90) b0 + 32 else b0;
+        if (lb0 == qFirst) { checkHitAt(pos) };
+        continue(pos + 1)
+      } else ()
+    };
+    out
+  }
 }
 
 /// 100% Pure-Sidra zero-allocation Key/Value search directly over Tape + backing buffer (zero AST).
 pub def tapeSearchKeysAndValues(
-    t: JsonTape,
-    buf: TextBuffer,
-    query: String,
-    maxHits: Int
+  t: JsonTape,
+  buf: TextBuffer,
+  query: String,
+  maxHits: Int
 ): Vec Int = {
-    let q = strTrim(query);
-    let out: Vec Int = vecNew();
-    if (strLen(q) == 0 || maxHits <= 0) out
-    else {
-        let qLow = toLowerAscii(q);
-        let qLen = strLen(qLow);
-        let qFirst = strByteAt(qLow, 0) & 255;
-        let n = tapeLen(t);
+  let q = strTrim(query);
+  let out: Vec Int = vecNew();
+  if (strLen(q) == 0 || maxHits <= 0) out
+  else {
+    let qLow = toLowerAscii(q);
+    let qLen = strLen(qLow);
+    let qFirst = strByteAt(qLow, 0) & 255;
+    let n = tapeLen(t);
 
-        if (t.isUnmodifiedOrig) {
-            match buf.origImm {
-                Some(imm) -> tapeSearchImmSimd(t, imm, qLow, qLen, qFirst, maxHits),
-                None -> match buf.orig {
-                    OrigStr(s) -> {
-                        let sLen = strLen(s);
-                        for (i = 0, lastEmit = -1) {
-                            if (i < n && vecLen(out) < maxHits) {
-                                let e = vecAt(t.entries, i);
-                                let tag = tapeEntryTag(e);
-                                if (tag >= 4) {
-                                    let off = tapeEntryOffset(e);
-                                    let pay = tapeEntryPayload(e);
-                                    if (off >= 0 && off < sLen) {
-                                        let avail = sLen - off;
-                                        let tlen = if (pay < avail) pay else avail;
-                                        let slen = if (tlen > 4096) 4096 else tlen;
-                                        if (strAsciiContainsCi(s, off, slen, qLow, qLen, qFirst)) {
-                                            let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
-                                            if (vIdx != lastEmit) {
-                                                vecPush(out, vIdx);
-                                                continue(i + 1, vIdx)
-                                            } else continue(i + 1, lastEmit)
-                                        } else continue(i + 1, lastEmit)
-                                    } else continue(i + 1, lastEmit)
-                                } else continue(i + 1, lastEmit)
-                            } else ()
-                        };
-                        out
-                    },
-                    OrigMmap(_) -> {
-                        for (i = 0, lastEmit = -1) {
-                            if (i < n && vecLen(out) < maxHits) {
-                                let tag = tapeTagAt(t, i);
-                                if (tag >= 4) {
-                                    let txt = toLowerAscii(tapeSliceTokenCapped(t, buf, i, 512));
-                                    if (strContains(txt, qLow)) {
-                                        let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
-                                        if (vIdx != lastEmit) {
-                                            vecPush(out, vIdx);
-                                            continue(i + 1, vIdx)
-                                        } else continue(i + 1, lastEmit)
-                                    } else continue(i + 1, lastEmit)
-                                } else continue(i + 1, lastEmit)
-                            } else ()
-                        };
-                        out
-                    },
-                },
-            }
-        } else {
+    if (t.isUnmodifiedOrig) {
+      match buf.origImm {
+        Some(imm) -> tapeSearchImmSimd(t, imm, qLow, qLen, qFirst, maxHits),
+        None -> match buf.orig {
+          OrigStr(s) -> {
+            let sLen = strLen(s);
             for (i = 0, lastEmit = -1) {
-                if (i < n && vecLen(out) < maxHits) {
-                    let tag = tapeTagAt(t, i);
-                    if (tag >= 4) {
-                        let txt = toLowerAscii(tapeSliceTokenCapped(t, buf, i, 512));
-                        if (strContains(txt, qLow)) {
-                            let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
-                            if (vIdx != lastEmit) {
-                                vecPush(out, vIdx);
-                                continue(i + 1, vIdx)
-                            } else continue(i + 1, lastEmit)
-                        } else continue(i + 1, lastEmit)
+              if (i < n && vecLen(out) < maxHits) {
+                let e = vecAt(t.entries, i);
+                let tag = tapeEntryTag(e);
+                if (tag >= 4) {
+                  let off = tapeEntryOffset(e);
+                  let pay = tapeEntryPayload(e);
+                  if (off >= 0 && off < sLen) {
+                    let avail = sLen - off;
+                    let tlen = if (pay < avail) pay else avail;
+                    let slen = if (tlen > 4096) 4096 else tlen;
+                    if (strAsciiContainsCi(s, off, slen, qLow, qLen, qFirst)) {
+                      let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
+                      if (vIdx != lastEmit) {
+                        vecPush(out, vIdx);
+                        continue(i + 1, vIdx)
+                      } else continue(i + 1, lastEmit)
                     } else continue(i + 1, lastEmit)
-                } else ()
+                  } else continue(i + 1, lastEmit)
+                } else continue(i + 1, lastEmit)
+              } else ()
             };
             out
-        }
+          },
+          OrigMmap(_) -> {
+            for (i = 0, lastEmit = -1) {
+              if (i < n && vecLen(out) < maxHits) {
+                let tag = tapeTagAt(t, i);
+                if (tag >= 4) {
+                  let txt = toLowerAscii(tapeSliceTokenCapped(t, buf, i, 512));
+                  if (strContains(txt, qLow)) {
+                    let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
+                    if (vIdx != lastEmit) {
+                      vecPush(out, vIdx);
+                      continue(i + 1, vIdx)
+                    } else continue(i + 1, lastEmit)
+                  } else continue(i + 1, lastEmit)
+                } else continue(i + 1, lastEmit)
+              } else ()
+            };
+            out
+          },
+        },
+      }
+    } else {
+      for (i = 0, lastEmit = -1) {
+        if (i < n && vecLen(out) < maxHits) {
+          let tag = tapeTagAt(t, i);
+          if (tag >= 4) {
+            let txt = toLowerAscii(tapeSliceTokenCapped(t, buf, i, 512));
+            if (strContains(txt, qLow)) {
+              let vIdx = if (tag == 4 && i + 1 < n) i + 1 else i;
+              if (vIdx != lastEmit) {
+                vecPush(out, vIdx);
+                continue(i + 1, vIdx)
+              } else continue(i + 1, lastEmit)
+            } else continue(i + 1, lastEmit)
+          } else continue(i + 1, lastEmit)
+        } else ()
+      };
+      out
     }
+  }
 }
 
 // ============================================================================
@@ -1623,479 +1623,479 @@ pub def tapeSearchKeysAndValues(
 // ============================================================================
 
 pub data FoldSpan {
-    openIdx: Int,
-    closeIdx: Int,
-    openVLine: Int,
-    closeVLine: Int,
-    hiddenLines: Int,
+  openIdx: Int,
+  closeIdx: Int,
+  openVLine: Int,
+  closeVLine: Int,
+  hiddenLines: Int,
 } : Eq
 
 pub data VirtualPrettyLine {
-    displayLine: Int,
-    unfoldedVLine: Int,
-    tapeIdx: Int,
-    keyTapeIdx: Int,
-    depth: Int,
-    tag: Int,
-    isEmptyContainer: Bool,
-    isFoldable: Bool,
-    isFolded: Bool,
-    foldedChildCount: Int,
-    hasTrailingComma: Bool,
-    keyColStart: Int,
-    keySrcStart: Int,
-    keySrcLen: Int,
-    valColStart: Int,
-    valSrcStart: Int,
-    valSrcLen: Int,
-    srcByteStart: Int,
+  displayLine: Int,
+  unfoldedVLine: Int,
+  tapeIdx: Int,
+  keyTapeIdx: Int,
+  depth: Int,
+  tag: Int,
+  isEmptyContainer: Bool,
+  isFoldable: Bool,
+  isFolded: Bool,
+  foldedChildCount: Int,
+  hasTrailingComma: Bool,
+  keyColStart: Int,
+  keySrcStart: Int,
+  keySrcLen: Int,
+  valColStart: Int,
+  valSrcStart: Int,
+  valSrcLen: Int,
+  srcByteStart: Int,
 } : Eq
 
 pub data VirtualPrettyState {
-    enabled: Signal Bool,
-    tapeVersion: Cell Int,
-    tape: Cell (Option JsonTape),
-    lastErr: Cell (Option TapeError),
-    foldedSet: Cell (Map Int Bool),
-    topFolds: Cell (Vec FoldSpan),
-    totalHiddenLines: Cell Int,
-    totalDisplayLines: Cell Int,
+  enabled: Signal Bool,
+  tapeVersion: Cell Int,
+  tape: Cell (Option JsonTape),
+  lastErr: Cell (Option TapeError),
+  foldedSet: Cell (Map Int Bool),
+  topFolds: Cell (Vec FoldSpan),
+  totalHiddenLines: Cell Int,
+  totalDisplayLines: Cell Int,
 }
 
 pub def virtualPrettyStateNew(): VirtualPrettyState = VirtualPrettyState {
-    enabled: signal(false),
-    tapeVersion: cell (-1),
-    tape: cell None,
-    lastErr: cell None,
-    foldedSet: cell mapNew(),
-    topFolds: cell vecNew(),
-    totalHiddenLines: cell 0,
-    totalDisplayLines: cell 0,
+  enabled: signal(false),
+  tapeVersion: cell (-1),
+  tape: cell None,
+  lastErr: cell None,
+  foldedSet: cell mapNew(),
+  topFolds: cell vecNew(),
+  totalHiddenLines: cell 0,
+  totalDisplayLines: cell 0,
 }
 
 pub def vpIsActive(vp: VirtualPrettyState): Bool =
-    peek(vp.enabled) && match @(vp.tape) { Some(_) -> true, None -> false }
+  peek(vp.enabled) && match @(vp.tape) { Some(_) -> true, None -> false }
 
 pub def vpCurrentTape(vp: VirtualPrettyState): Option JsonTape = @(vp.tape)
 pub def vpLastError(vp: VirtualPrettyState): Option TapeError = @(vp.lastErr)
 pub def vpDisplayLineCount(vp: VirtualPrettyState): Int = {
-    let n = @(vp.totalDisplayLines);
-    if (n < 1) 1 else n
+  let n = @(vp.totalDisplayLines);
+  if (n < 1) 1 else n
 }
 pub def vpFoldCount(vp: VirtualPrettyState): Int = vecLen(@(vp.topFolds))
 
 def sortIntVec(raw: Vec Int): Vec Int = {
-    let n = vecLen(raw);
-    if (n <= 1) raw
-    else {
-        let arr = arrayNew(n, 0);
-        for (i = 0) {
-            if (i < n) {
-                arraySet(arr, i, vecAt(raw, i));
-                continue(i + 1)
-            } else ()
+  let n = vecLen(raw);
+  if (n <= 1) raw
+  else {
+    let arr = arrayNew(n, 0);
+    for (i = 0) {
+      if (i < n) {
+        arraySet(arr, i, vecAt(raw, i));
+        continue(i + 1)
+      } else ()
+    };
+    for (k = 1) {
+      if (k < n) {
+        let key = arrayGet(arr, k);
+        let j = for (jj = k - 1) {
+          if (jj >= 0 && arrayGet(arr, jj) > key) {
+            arraySet(arr, jj + 1, arrayGet(arr, jj));
+            continue(jj - 1)
+          } else jj
         };
-        for (k = 1) {
-            if (k < n) {
-                let key = arrayGet(arr, k);
-                let j = for (jj = k - 1) {
-                    if (jj >= 0 && arrayGet(arr, jj) > key) {
-                        arraySet(arr, jj + 1, arrayGet(arr, jj));
-                        continue(jj - 1)
-                    } else jj
-                };
-                arraySet(arr, j + 1, key);
-                continue(k + 1)
-            } else ()
-        };
-        let out: Vec Int = vecWithCap(n);
-        for (m = 0) {
-            if (m < n) { vecPush(out, arrayGet(arr, m)); continue(m + 1) } else ()
-        };
-        out
-    }
+        arraySet(arr, j + 1, key);
+        continue(k + 1)
+      } else ()
+    };
+    let out: Vec Int = vecWithCap(n);
+    for (m = 0) {
+      if (m < n) { vecPush(out, arrayGet(arr, m)); continue(m + 1) } else ()
+    };
+    out
+  }
 }
 
 /// Rebuild sorted non-overlapping top-level fold spans and exact visible display line count.
 pub def vpRebuildFolds(vp: VirtualPrettyState): Void = match @(vp.tape) {
-    None -> {
-        vp.topFolds <- vecNew();
-        vp.totalHiddenLines <- 0;
-        vp.totalDisplayLines <- 0
-    },
-    Some(t) -> {
-        let n = tapeLen(t);
-        let rawOpens: Vec Int = vecNew();
-        for (k, v) in mapEntries(@(vp.foldedSet)) {
-            if (v && k >= 0 && k < n) {
-                let tag = tapeTagAt(t, k);
-                let pay = tapePayloadAt(t, k);
-                if (tapeIsContainerOpenTag(tag) && pay > k + 1 && pay < n) {
-                    vecPush(rawOpens, k)
-                }
-            }
-        };
-        let sorted = sortIntVec(rawOpens);
-        let top: Vec FoldSpan = vecNew();
-        let sn = vecLen(sorted);
-        let hiddenSum = for (i = 0, maxClose = -1, hSum = 0) {
-            if (i < sn) {
-                let openIdx = vecAt(sorted, i);
-                if (openIdx > maxClose) {
-                    let closeIdx = tapePayloadAt(t, openIdx);
-                    let (openVl, _) = tapeEntryToVLine(t, openIdx);
-                    let (closeVl, _) = tapeEntryToVLine(t, closeIdx);
-                    let cl = if (closeVl < openVl) openVl else if (closeVl > 134217727) 134217727 else closeVl;
-                    let op = if (openVl < 0) 0 else if (openVl > cl) cl else openVl;
-                    let hidden = tapeFoldHiddenLines(op, cl);
-                    if (hidden > 0) {
-                        vecPush(top, FoldSpan {
-                            openIdx: openIdx,
-                            closeIdx: closeIdx,
-                            openVLine: op,
-                            closeVLine: cl,
-                            hiddenLines: hidden,
-                        });
-                        continue(i + 1, closeIdx, hSum + hidden)
-                    } else continue(i + 1, maxClose, hSum)
-                } else continue(i + 1, maxClose, hSum)
-            } else hSum
-        };
-        vp.topFolds <- top;
-        vp.totalHiddenLines <- hiddenSum;
-        let tot = tapeTotalVLines(t) - hiddenSum;
-        vp.totalDisplayLines <- if (tot < 1) 1 else tot
-    },
+  None -> {
+    vp.topFolds <- vecNew();
+    vp.totalHiddenLines <- 0;
+    vp.totalDisplayLines <- 0
+  },
+  Some(t) -> {
+    let n = tapeLen(t);
+    let rawOpens: Vec Int = vecNew();
+    for (k, v) in mapEntries(@(vp.foldedSet)) {
+      if (v && k >= 0 && k < n) {
+        let tag = tapeTagAt(t, k);
+        let pay = tapePayloadAt(t, k);
+        if (tapeIsContainerOpenTag(tag) && pay > k + 1 && pay < n) {
+          vecPush(rawOpens, k)
+        }
+      }
+    };
+    let sorted = sortIntVec(rawOpens);
+    let top: Vec FoldSpan = vecNew();
+    let sn = vecLen(sorted);
+    let hiddenSum = for (i = 0, maxClose = -1, hSum = 0) {
+      if (i < sn) {
+        let openIdx = vecAt(sorted, i);
+        if (openIdx > maxClose) {
+          let closeIdx = tapePayloadAt(t, openIdx);
+          let (openVl, _) = tapeEntryToVLine(t, openIdx);
+          let (closeVl, _) = tapeEntryToVLine(t, closeIdx);
+          let cl = if (closeVl < openVl) openVl else if (closeVl > 134217727) 134217727 else closeVl;
+          let op = if (openVl < 0) 0 else if (openVl > cl) cl else openVl;
+          let hidden = tapeFoldHiddenLines(op, cl);
+          if (hidden > 0) {
+            vecPush(top, FoldSpan {
+              openIdx: openIdx,
+              closeIdx: closeIdx,
+              openVLine: op,
+              closeVLine: cl,
+              hiddenLines: hidden,
+            });
+            continue(i + 1, closeIdx, hSum + hidden)
+          } else continue(i + 1, maxClose, hSum)
+        } else continue(i + 1, maxClose, hSum)
+      } else hSum
+    };
+    vp.topFolds <- top;
+    vp.totalHiddenLines <- hiddenSum;
+    let tot = tapeTotalVLines(t) - hiddenSum;
+    vp.totalDisplayLines <- if (tot < 1) 1 else tot
+  },
 }
 
 /// Ensure `vp`'s pure-Sidra SIMD Structural Tape is built & synchronized with `buf` (and seed 4KB checkpoints!).
 pub def vpSyncTape(
-    vp: VirtualPrettyState,
-    buf: TextBuffer,
-    hlCache: LineHighlightCache,
-    lang: String
+  vp: VirtualPrettyState,
+  buf: TextBuffer,
+  hlCache: LineHighlightCache,
+  lang: String
 ): Option JsonTape = {
-    let ver = bufVersion(buf);
-    if (@(vp.tapeVersion) == ver) {
-        @(vp.tape)
-    } else {
-        vp.tapeVersion <- ver;
-        match buildJsonTapeFromBuffer(buf) {
-            Ok(t) -> {
-                let prevHadTape = match @(vp.tape) { Some(_) -> true, None -> false };
-                vp.tape <- Some(t);
-                vp.lastErr <- None;
-                if (!prevHadTape) {
-                    vp.foldedSet <- mapNew()
-                };
-                vpRebuildFolds(vp);
-                seedHighlightCheckpointsFromTape(hlCache, t, lang);
-                Some(t)
-            },
-            Err(e) -> {
-                vp.tape <- None;
-                vp.lastErr <- Some(e);
-                vp.topFolds <- vecNew();
-                vp.totalHiddenLines <- 0;
-                vp.totalDisplayLines <- 0;
-                None
-            },
-        }
+  let ver = bufVersion(buf);
+  if (@(vp.tapeVersion) == ver) {
+    @(vp.tape)
+  } else {
+    vp.tapeVersion <- ver;
+    match buildJsonTapeFromBuffer(buf) {
+      Ok(t) -> {
+        let prevHadTape = match @(vp.tape) { Some(_) -> true, None -> false };
+        vp.tape <- Some(t);
+        vp.lastErr <- None;
+        if (!prevHadTape) {
+          vp.foldedSet <- mapNew()
+        };
+        vpRebuildFolds(vp);
+        seedHighlightCheckpointsFromTape(hlCache, t, lang);
+        Some(t)
+      },
+      Err(e) -> {
+        vp.tape <- None;
+        vp.lastErr <- Some(e);
+        vp.topFolds <- vecNew();
+        vp.totalHiddenLines <- 0;
+        vp.totalDisplayLines <- 0;
+        None
+      },
     }
+  }
 }
 
 /// Toggle code fold on container `openIdx` in O(F log F) without touching source bytes.
 pub def vpToggleFold(vp: VirtualPrettyState, openIdx: Int): Bool = match @(vp.tape) {
-    None -> false,
-    Some(t) -> {
-        let n = tapeLen(t);
-        if (openIdx < 0 || openIdx >= n) false
-        else {
-            let tag = tapeTagAt(t, openIdx);
-            let pay = tapePayloadAt(t, openIdx);
-            if (!(tapeIsContainerOpenTag(tag) && pay > openIdx + 1 && pay < n)) false
-            else {
-                let cur = match mapGet(@(vp.foldedSet), openIdx) { Some(v) -> v, None -> false };
-                mapInsert(@(vp.foldedSet), openIdx, !cur);
-                vpRebuildFolds(vp);
-                true
-            }
-        }
-    },
+  None -> false,
+  Some(t) -> {
+    let n = tapeLen(t);
+    if (openIdx < 0 || openIdx >= n) false
+    else {
+      let tag = tapeTagAt(t, openIdx);
+      let pay = tapePayloadAt(t, openIdx);
+      if (!(tapeIsContainerOpenTag(tag) && pay > openIdx + 1 && pay < n)) false
+      else {
+        let cur = match mapGet(@(vp.foldedSet), openIdx) { Some(v) -> v, None -> false };
+        mapInsert(@(vp.foldedSet), openIdx, !cur);
+        vpRebuildFolds(vp);
+        true
+      }
+    }
+  },
 }
 
 /// Clear all active folds (Unfold All).
 pub def vpUnfoldAll(vp: VirtualPrettyState): Void = {
-    vp.foldedSet <- mapNew();
-    vpRebuildFolds(vp)
+  vp.foldedSet <- mapNew();
+  vpRebuildFolds(vp)
 }
 
 /// Fold all direct child containers of root (`depth == 1` containers) for instant high-level overview.
 pub def vpFoldTopLevelChildren(vp: VirtualPrettyState): Int = match @(vp.tape) {
-    None -> 0,
-    Some(t) -> {
-        let n = tapeLen(t);
-        if (n <= 2 || !tapeIsContainerOpenTag(tapeTagAt(t, 0))) 0
-        else {
-            let kids = tapeCollectChildrenVec(t, 0, 0, 2048);
-            let kn = vecLen(kids);
-            let folded = for (i = 0, acc = 0) {
-                if (i < kn) {
-                    let cIdx = vecAt(kids, i);
-                    let tag = tapeTagAt(t, cIdx);
-                    let pay = tapePayloadAt(t, cIdx);
-                    if (tapeIsContainerOpenTag(tag) && pay > cIdx + 1 && pay < n) {
-                        mapInsert(@(vp.foldedSet), cIdx, true);
-                        continue(i + 1, acc + 1)
-                    } else continue(i + 1, acc)
-                } else acc
-            };
-            vpRebuildFolds(vp);
-            folded
-        }
-    },
+  None -> 0,
+  Some(t) -> {
+    let n = tapeLen(t);
+    if (n <= 2 || !tapeIsContainerOpenTag(tapeTagAt(t, 0))) 0
+    else {
+      let kids = tapeCollectChildrenVec(t, 0, 0, 2048);
+      let kn = vecLen(kids);
+      let folded = for (i = 0, acc = 0) {
+        if (i < kn) {
+          let cIdx = vecAt(kids, i);
+          let tag = tapeTagAt(t, cIdx);
+          let pay = tapePayloadAt(t, cIdx);
+          if (tapeIsContainerOpenTag(tag) && pay > cIdx + 1 && pay < n) {
+            mapInsert(@(vp.foldedSet), cIdx, true);
+            continue(i + 1, acc + 1)
+          } else continue(i + 1, acc)
+        } else acc
+      };
+      vpRebuildFolds(vp);
+      folded
+    }
+  },
 }
 
 /// Auto-unfold any active fold enclosing `targetIdx` so jump-to-source-byte always reveals the node.
 pub def vpUnfoldContaining(vp: VirtualPrettyState, targetIdx: Int): Bool = {
-    let folds = @(vp.topFolds);
-    let fn = vecLen(folds);
-    let changed = for (i = 0, ch = false) {
-        if (i < fn) {
-            let hit = match vecGet(folds, i) {
-                Some(f) if (f.openIdx < targetIdx && targetIdx <= f.closeIdx) -> {
-                    mapInsert(@(vp.foldedSet), f.openIdx, false);
-                    true
-                },
-                _ -> false,
-            };
-            continue(i + 1, ch || hit)
-        } else ch
-    };
-    if (changed) {
-        vpRebuildFolds(vp);
-        let _ = vpUnfoldContaining(vp, targetIdx);
-        true
-    } else false
+  let folds = @(vp.topFolds);
+  let fn = vecLen(folds);
+  let changed = for (i = 0, ch = false) {
+    if (i < fn) {
+      let hit = match vecGet(folds, i) {
+        Some(f) if (f.openIdx < targetIdx && targetIdx <= f.closeIdx) -> {
+          mapInsert(@(vp.foldedSet), f.openIdx, false);
+          true
+        },
+        _ -> false,
+      };
+      continue(i + 1, ch || hit)
+    } else ch
+  };
+  if (changed) {
+    vpRebuildFolds(vp);
+    let _ = vpUnfoldContaining(vp, targetIdx);
+    true
+  } else false
 }
 
 /// Map folded `displayLine` -> unfolded virtual line using verified `tapeDisplayToUnfoldedVLine`.
 pub def vpDisplayToUnfolded(vp: VirtualPrettyState, t: JsonTape, displayLine: Int): Int = {
-    let totalV = tapeTotalVLines(t);
-    if (totalV <= 1) 0
-    else {
-        let totCapped = if (totalV > 134217727) 134217727 else totalV;
-        let dl = if (displayLine < 0) 0 else if (displayLine >= totCapped) totCapped - 1 else displayLine;
-        let folds = @(vp.topFolds);
-        let fn = vecLen(folds);
-        let hiddenBefore = for (i = 0, hb = 0) {
-            if (i < fn) {
-                match vecGet(folds, i) {
-                    Some(f) -> {
-                        if (f.openVLine < dl + hb) continue(i + 1, hb + f.hiddenLines)
-                        else hb
-                    },
-                    None -> hb,
-                }
-            } else hb
-        };
-        let hb = if (hiddenBefore >= totCapped) totCapped - 1 else hiddenBefore;
-        tapeDisplayToUnfoldedVLine(dl, hb, totCapped)
-    }
+  let totalV = tapeTotalVLines(t);
+  if (totalV <= 1) 0
+  else {
+    let totCapped = if (totalV > 134217727) 134217727 else totalV;
+    let dl = if (displayLine < 0) 0 else if (displayLine >= totCapped) totCapped - 1 else displayLine;
+    let folds = @(vp.topFolds);
+    let fn = vecLen(folds);
+    let hiddenBefore = for (i = 0, hb = 0) {
+      if (i < fn) {
+        match vecGet(folds, i) {
+          Some(f) -> {
+            if (f.openVLine < dl + hb) continue(i + 1, hb + f.hiddenLines)
+            else hb
+          },
+          None -> hb,
+        }
+      } else hb
+    };
+    let hb = if (hiddenBefore >= totCapped) totCapped - 1 else hiddenBefore;
+    tapeDisplayToUnfoldedVLine(dl, hb, totCapped)
+  }
 }
 
 /// Map unfolded virtual line -> visible folded `displayLine`.
 pub def vpUnfoldedToDisplay(vp: VirtualPrettyState, unfoldedVLine: Int): Int = {
-    let folds = @(vp.topFolds);
-    let fn = vecLen(folds);
-    let res = for (i = 0, hb = 0) {
-        if (i < fn) {
-            match vecGet(folds, i) {
-                Some(f) -> {
-                    if (unfoldedVLine <= f.openVLine) unfoldedVLine - hb
-                    else if (unfoldedVLine <= f.closeVLine) f.openVLine - hb
-                    else continue(i + 1, hb + f.hiddenLines)
-                },
-                None -> unfoldedVLine - hb,
-            }
-        } else unfoldedVLine - hb
-    };
-    if (res < 0) 0 else res
+  let folds = @(vp.topFolds);
+  let fn = vecLen(folds);
+  let res = for (i = 0, hb = 0) {
+    if (i < fn) {
+      match vecGet(folds, i) {
+        Some(f) -> {
+          if (unfoldedVLine <= f.openVLine) unfoldedVLine - hb
+          else if (unfoldedVLine <= f.closeVLine) f.openVLine - hb
+          else continue(i + 1, hb + f.hiddenLines)
+        },
+        None -> unfoldedVLine - hb,
+      }
+    } else unfoldedVLine - hb
+  };
+  if (res < 0) 0 else res
 }
 
 /// Project one visible `displayLine` into a `VirtualPrettyLine` descriptor in O(log N) with ZERO AST.
 pub def vpProjectDisplayLine(
-    vp: VirtualPrettyState,
-    t: JsonTape,
-    displayLine: Int
+  vp: VirtualPrettyState,
+  t: JsonTape,
+  displayLine: Int
 ): Option VirtualPrettyLine = {
-    let n = tapeLen(t);
-    if (n <= 0 || tapeTotalVLines(t) <= 0) None
+  let n = tapeLen(t);
+  if (n <= 0 || tapeTotalVLines(t) <= 0) None
+  else {
+    let unfolded = vpDisplayToUnfolded(vp, t, displayLine);
+    let (tapeIdx, rawDepth) = tapeVLineToEntry(t, unfolded);
+    if (tapeIdx < 0 || tapeIdx >= n) None
     else {
-        let unfolded = vpDisplayToUnfolded(vp, t, displayLine);
-        let (tapeIdx, rawDepth) = tapeVLineToEntry(t, unfolded);
-        if (tapeIdx < 0 || tapeIdx >= n) None
-        else {
-            let depth = tapeClampDepth(rawDepth, 4096);
-            let e = vecAt(t.entries, tapeIdx);
-            let tag = tapeEntryTag(e);
-            let valOff = tapeEntryOffset(e);
-            let pay = tapeEntryPayload(e);
+      let depth = tapeClampDepth(rawDepth, 4096);
+      let e = vecAt(t.entries, tapeIdx);
+      let tag = tapeEntryTag(e);
+      let valOff = tapeEntryOffset(e);
+      let pay = tapeEntryPayload(e);
 
-            let hasKey = tapeIdx > 0 && tapeTagAt(t, tapeIdx - 1) == 4;
-            let keyIdx = if (hasKey) tapeIdx - 1 else -1;
-            let keySrcStart = if (hasKey) tapeOffsetAt(t, keyIdx) else 0;
-            let keySrcLen = if (hasKey) tapePayloadAt(t, keyIdx) else 0;
+      let hasKey = tapeIdx > 0 && tapeTagAt(t, tapeIdx - 1) == 4;
+      let keyIdx = if (hasKey) tapeIdx - 1 else -1;
+      let keySrcStart = if (hasKey) tapeOffsetAt(t, keyIdx) else 0;
+      let keySrcLen = if (hasKey) tapePayloadAt(t, keyIdx) else 0;
 
-            let isOpen = tapeIsContainerOpenTag(tag);
-            let isEmpty = isOpen && (pay == tapeIdx + 1);
-            let isFoldable = isOpen && !isEmpty && pay > tapeIdx + 1 && pay < n;
-            let isFolded = isFoldable && match mapGet(@(vp.foldedSet), tapeIdx) { Some(v) -> v, None -> false };
-            let foldedCnt = if (isFolded) tapeCountChildren(t, tapeIdx) else -1;
+      let isOpen = tapeIsContainerOpenTag(tag);
+      let isEmpty = isOpen && (pay == tapeIdx + 1);
+      let isFoldable = isOpen && !isEmpty && pay > tapeIdx + 1 && pay < n;
+      let isFolded = isFoldable && match mapGet(@(vp.foldedSet), tapeIdx) { Some(v) -> v, None -> false };
+      let foldedCnt = if (isFolded) tapeCountChildren(t, tapeIdx) else -1;
 
-            let indentCols = depth * 2;
-            let keyColStart = indentCols;
-            let visKeyCols = if (keySrcLen > 16000) 16000 else keySrcLen;
-            let valColStart = if (hasKey) keyColStart + visKeyCols + 2 else indentCols;
-            let valSrcLen = if (isOpen || tapeIsContainerCloseTag(tag)) 1 else pay;
+      let indentCols = depth * 2;
+      let keyColStart = indentCols;
+      let visKeyCols = if (keySrcLen > 16000) 16000 else keySrcLen;
+      let valColStart = if (hasKey) keyColStart + visKeyCols + 2 else indentCols;
+      let valSrcLen = if (isOpen || tapeIsContainerCloseTag(tag)) 1 else pay;
 
-            let afterIdx = if (isOpen) {
-                if (isEmpty || isFolded) tapeSkipSubtree(t, tapeIdx)
-                else n
-            } else {
-                tapeIdx + 1
-            };
-            let hasComma = afterIdx < n && {
-                let nt = tapeTagAt(t, afterIdx);
-                nt != 1 && nt != 3
-            };
+      let afterIdx = if (isOpen) {
+        if (isEmpty || isFolded) tapeSkipSubtree(t, tapeIdx)
+        else n
+      } else {
+        tapeIdx + 1
+      };
+      let hasComma = afterIdx < n && {
+        let nt = tapeTagAt(t, afterIdx);
+        nt != 1 && nt != 3
+      };
 
-            Some(VirtualPrettyLine {
-                displayLine: displayLine,
-                unfoldedVLine: unfolded,
-                tapeIdx: tapeIdx,
-                keyTapeIdx: keyIdx,
-                depth: depth,
-                tag: tag,
-                isEmptyContainer: isEmpty,
-                isFoldable: isFoldable,
-                isFolded: isFolded,
-                foldedChildCount: foldedCnt,
-                hasTrailingComma: hasComma,
-                keyColStart: keyColStart,
-                keySrcStart: keySrcStart,
-                keySrcLen: keySrcLen,
-                valColStart: valColStart,
-                valSrcStart: valOff,
-                valSrcLen: valSrcLen,
-                srcByteStart: if (hasKey) keySrcStart else valOff,
-            })
-        }
+      Some(VirtualPrettyLine {
+        displayLine: displayLine,
+        unfoldedVLine: unfolded,
+        tapeIdx: tapeIdx,
+        keyTapeIdx: keyIdx,
+        depth: depth,
+        tag: tag,
+        isEmptyContainer: isEmpty,
+        isFoldable: isFoldable,
+        isFolded: isFolded,
+        foldedChildCount: foldedCnt,
+        hasTrailingComma: hasComma,
+        keyColStart: keyColStart,
+        keySrcStart: keySrcStart,
+        keySrcLen: keySrcLen,
+        valColStart: valColStart,
+        valSrcStart: valOff,
+        valSrcLen: valSrcLen,
+        srcByteStart: if (hasKey) keySrcStart else valOff,
+      })
     }
+  }
 }
 
 /// Map a virtual pretty-print `(displayLine, col)` onto exact source byte offset via verified
 /// `virtualColToSourceByte`.
 pub def vpDisplayPointToSrcByte(
-    vp: VirtualPrettyState,
-    t: JsonTape,
-    buf: TextBuffer,
-    displayLine: Int,
-    col: Int
+  vp: VirtualPrettyState,
+  t: JsonTape,
+  buf: TextBuffer,
+  displayLine: Int,
+  col: Int
 ): Int = {
-    let docLen = bufLen(buf);
-    let dlCap = if (docLen < 0) 0 else if (docLen > 4294967295) 4294967295 else docLen;
-    match vpProjectDisplayLine(vp, t, displayLine) {
-        None -> 0,
-        Some(ln) -> {
-            let hasKey = ln.keyTapeIdx >= 0 && ln.keySrcStart + ln.keySrcLen <= dlCap
-                && ln.keyColStart <= 16384 && ln.keySrcLen <= 134217727
-                && ln.keyColStart + ln.keySrcLen < ln.valColStart;
-            let kStart = if (hasKey) ln.keySrcStart else 0;
-            let kLen = if (hasKey) ln.keySrcLen else 0;
-            let kCol = if (hasKey) ln.keyColStart else 0;
-            let vStart = if (ln.valSrcStart <= dlCap) ln.valSrcStart else dlCap;
-            let vLen0 = if (ln.valSrcLen > 134217727) 134217727 else ln.valSrcLen;
-            let vLen = if (vStart + vLen0 <= dlCap) vLen0 else dlCap - vStart;
-            let vCol = if (ln.valColStart > 134217727) 134217727 else ln.valColStart;
-            let cClamped = if (col < -134217728) -134217728 else if (col > 4294967295) 4294967295 else col;
-            virtualColToSourceByte(cClamped, hasKey, kCol, kStart, kLen, vCol, vStart, vLen, dlCap)
-        },
-    }
+  let docLen = bufLen(buf);
+  let dlCap = if (docLen < 0) 0 else if (docLen > 4294967295) 4294967295 else docLen;
+  match vpProjectDisplayLine(vp, t, displayLine) {
+    None -> 0,
+    Some(ln) -> {
+      let hasKey = ln.keyTapeIdx >= 0 && ln.keySrcStart + ln.keySrcLen <= dlCap
+        && ln.keyColStart <= 16384 && ln.keySrcLen <= 134217727
+        && ln.keyColStart + ln.keySrcLen < ln.valColStart;
+      let kStart = if (hasKey) ln.keySrcStart else 0;
+      let kLen = if (hasKey) ln.keySrcLen else 0;
+      let kCol = if (hasKey) ln.keyColStart else 0;
+      let vStart = if (ln.valSrcStart <= dlCap) ln.valSrcStart else dlCap;
+      let vLen0 = if (ln.valSrcLen > 134217727) 134217727 else ln.valSrcLen;
+      let vLen = if (vStart + vLen0 <= dlCap) vLen0 else dlCap - vStart;
+      let vCol = if (ln.valColStart > 134217727) 134217727 else ln.valColStart;
+      let cClamped = if (col < -134217728) -134217728 else if (col > 4294967295) 4294967295 else col;
+      virtualColToSourceByte(cClamped, hasKey, kCol, kStart, kLen, vCol, vStart, vLen, dlCap)
+    },
+  }
 }
 
 /// Inverse mapping: map an underlying source byte offset `srcByte` onto exact virtual pretty-print
 /// `(displayLine, col)` via verified `sourceByteToVirtualCol`!
 pub def vpSrcByteToDisplayLineCol(
-    vp: VirtualPrettyState,
-    t: JsonTape,
-    srcByte: Int
+  vp: VirtualPrettyState,
+  t: JsonTape,
+  srcByte: Int
 ): (Int, Int) = {
-    let n = tapeLen(t);
-    if (n <= 0) (0, 0)
-    else {
-        let clampedByte = if (srcByte < 0) 0 else if (srcByte > 4294967295) 4294967295 else srcByte;
-        let idx = tapeByteToEntry(t, clampedByte);
-        let (unfolded, _) = tapeEntryToVLine(t, idx);
-        let dispLine = vpUnfoldedToDisplay(vp, unfolded);
-        match vpProjectDisplayLine(vp, t, dispLine) {
-            None -> (dispLine, 0),
-            Some(ln) -> {
-                let hasKey = ln.keyTapeIdx >= 0
-                    && ln.keyColStart <= 16384 && ln.keySrcLen <= 134217727
-                    && ln.keySrcStart <= 4294967295 && ln.keySrcStart + ln.keySrcLen <= 4294967295
-                    && ln.keyColStart + ln.keySrcLen < ln.valColStart
-                    && ln.keySrcStart + ln.keySrcLen < ln.valSrcStart;
-                let kStart = if (hasKey) ln.keySrcStart else 0;
-                let kLen = if (hasKey) ln.keySrcLen else 0;
-                let kCol = if (hasKey) ln.keyColStart else 0;
-                let vStart = if (ln.valSrcStart <= 4294967295) ln.valSrcStart else 4294967295;
-                let vLen0 = if (ln.valSrcLen > 134217727) 134217727 else ln.valSrcLen;
-                let vLen = if (vStart + vLen0 <= 4294967295) vLen0 else 4294967295 - vStart;
-                let vCol = if (ln.valColStart > 134217727) 134217727 else ln.valColStart;
-                let col = sourceByteToVirtualCol(clampedByte, hasKey, kCol, kStart, kLen, vCol, vStart, vLen);
-                (dispLine, col)
-            },
-        }
+  let n = tapeLen(t);
+  if (n <= 0) (0, 0)
+  else {
+    let clampedByte = if (srcByte < 0) 0 else if (srcByte > 4294967295) 4294967295 else srcByte;
+    let idx = tapeByteToEntry(t, clampedByte);
+    let (unfolded, _) = tapeEntryToVLine(t, idx);
+    let dispLine = vpUnfoldedToDisplay(vp, unfolded);
+    match vpProjectDisplayLine(vp, t, dispLine) {
+      None -> (dispLine, 0),
+      Some(ln) -> {
+        let hasKey = ln.keyTapeIdx >= 0
+          && ln.keyColStart <= 16384 && ln.keySrcLen <= 134217727
+          && ln.keySrcStart <= 4294967295 && ln.keySrcStart + ln.keySrcLen <= 4294967295
+          && ln.keyColStart + ln.keySrcLen < ln.valColStart
+          && ln.keySrcStart + ln.keySrcLen < ln.valSrcStart;
+        let kStart = if (hasKey) ln.keySrcStart else 0;
+        let kLen = if (hasKey) ln.keySrcLen else 0;
+        let kCol = if (hasKey) ln.keyColStart else 0;
+        let vStart = if (ln.valSrcStart <= 4294967295) ln.valSrcStart else 4294967295;
+        let vLen0 = if (ln.valSrcLen > 134217727) 134217727 else ln.valSrcLen;
+        let vLen = if (vStart + vLen0 <= 4294967295) vLen0 else 4294967295 - vStart;
+        let vCol = if (ln.valColStart > 134217727) 134217727 else ln.valColStart;
+        let col = sourceByteToVirtualCol(clampedByte, hasKey, kCol, kStart, kLen, vCol, vStart, vLen);
+        (dispLine, col)
+      },
     }
+  }
 }
 
 /// Render the visible text string for a `VirtualPrettyLine` (capped for mega-strings so zero OOM).
 pub def vpFormatLineText(t: JsonTape, buf: TextBuffer, ln: VirtualPrettyLine, maxValChars: Int): String = {
-    let b = bytesNew();
-    let ind = if (ln.depth > 64) 64 else ln.depth;
-    for (i = 0) {
-        if (i < ind) {
-            bytesPushStr(b, "  ");
-            continue(i + 1)
-        } else ()
-    };
-    if (ln.keyTapeIdx >= 0) {
-        bytesPushStr(b, tapeSliceTokenCapped(t, buf, ln.keyTapeIdx, 256));
-        bytesPushStr(b, ": ")
-    };
-    if (ln.tag == 0) {
-        if (ln.isEmptyContainer) bytesPushStr(b, "{}")
-        else if (ln.isFolded) {
-            bytesPushStr(b, "{ … " + intToStr(ln.foldedChildCount) + (if (ln.foldedChildCount == 1) " key }" else " keys }"))
-        } else bytesPushStr(b, "{")
-    } else if (ln.tag == 2) {
-        if (ln.isEmptyContainer) bytesPushStr(b, "[]")
-        else if (ln.isFolded) {
-            bytesPushStr(b, "[ … " + intToStr(ln.foldedChildCount) + (if (ln.foldedChildCount == 1) " item ]" else " items ]"))
-        } else bytesPushStr(b, "[")
-    } else if (ln.tag == 1) {
-        bytesPushStr(b, "}")
-    } else if (ln.tag == 3) {
-        bytesPushStr(b, "]")
-    } else {
-        let cap = if (maxValChars > 0) maxValChars else 512;
-        let raw = tapeSliceTokenCapped(t, buf, ln.tapeIdx, cap);
-        bytesPushStr(b, raw);
-        if (ln.valSrcLen > cap) { bytesPushStr(b, "…") }
-    };
-    if (ln.hasTrailingComma) { bytesPushStr(b, ",") };
-    bytesToString(b)
+  let b = bytesNew();
+  let ind = if (ln.depth > 64) 64 else ln.depth;
+  for (i = 0) {
+    if (i < ind) {
+      bytesPushStr(b, "  ");
+      continue(i + 1)
+    } else ()
+  };
+  if (ln.keyTapeIdx >= 0) {
+    bytesPushStr(b, tapeSliceTokenCapped(t, buf, ln.keyTapeIdx, 256));
+    bytesPushStr(b, ": ")
+  };
+  if (ln.tag == 0) {
+    if (ln.isEmptyContainer) bytesPushStr(b, "{}")
+    else if (ln.isFolded) {
+      bytesPushStr(b, "{ … " + intToStr(ln.foldedChildCount) + (if (ln.foldedChildCount == 1) " key }" else " keys }"))
+    } else bytesPushStr(b, "{")
+  } else if (ln.tag == 2) {
+    if (ln.isEmptyContainer) bytesPushStr(b, "[]")
+    else if (ln.isFolded) {
+      bytesPushStr(b, "[ … " + intToStr(ln.foldedChildCount) + (if (ln.foldedChildCount == 1) " item ]" else " items ]"))
+    } else bytesPushStr(b, "[")
+  } else if (ln.tag == 1) {
+    bytesPushStr(b, "}")
+  } else if (ln.tag == 3) {
+    bytesPushStr(b, "]")
+  } else {
+    let cap = if (maxValChars > 0) maxValChars else 512;
+    let raw = tapeSliceTokenCapped(t, buf, ln.tapeIdx, cap);
+    bytesPushStr(b, raw);
+    if (ln.valSrcLen > cap) { bytesPushStr(b, "…") }
+  };
+  if (ln.hasTrailingComma) { bytesPushStr(b, ",") };
+  bytesToString(b)
 }
 
 // ============================================================================
@@ -2103,59 +2103,59 @@ pub def vpFormatLineText(t: JsonTape, buf: TextBuffer, ln: VirtualPrettyLine, ma
 // ============================================================================
 
 def flushChunkIfFull(
-    w: tamp_io.StreamSaveWriter,
-    chunk: Bytes,
-    force: Bool,
-    errCell: Cell String
+  w: tamp_io.StreamSaveWriter,
+  chunk: Bytes,
+  force: Bool,
+  errCell: Cell String
 ): Void = {
-    let n = bytesLen(chunk);
-    if (strLen(@errCell) == 0 && n > 0 && (force || n >= 65536)) {
-        match streamSaveWriteBytes(w, chunk, 0, n) {
-            Ok(_) -> bytesClear(chunk),
-            Err(e) -> { errCell <- e },
-        }
+  let n = bytesLen(chunk);
+  if (strLen(@errCell) == 0 && n > 0 && (force || n >= 65536)) {
+    match streamSaveWriteBytes(w, chunk, 0, n) {
+      Ok(_) -> bytesClear(chunk),
+      Err(e) -> { errCell <- e },
     }
+  }
 }
 
 def pushIndentChunk(chunk: Bytes, depth: Int): Void = {
-    let sp32 = "                                ";
-    for (rem = depth * 2) {
-        if (rem > 0) {
-            let take = if (rem > 32) 32 else rem;
-            if (take == 32) bytesPushStr(chunk, sp32)
-            else bytesPushStr(chunk, strSlice(sp32, 0, take));
-            continue(rem - take)
-        } else ()
-    }
+  let sp32 = "                                ";
+  for (rem = depth * 2) {
+    if (rem > 0) {
+      let take = if (rem > 32) 32 else rem;
+      if (take == 32) bytesPushStr(chunk, sp32)
+      else bytesPushStr(chunk, strSlice(sp32, 0, take));
+      continue(rem - take)
+    } else ()
+  }
 }
 
 def pushBufSpanChunked(
-    w: tamp_io.StreamSaveWriter,
-    chunk: Bytes,
-    buf: TextBuffer,
-    immOpt: Option ImmBytes,
-    isUnmod: Bool,
-    start: Int,
-    length: Int,
-    errCell: Cell String
+  w: tamp_io.StreamSaveWriter,
+  chunk: Bytes,
+  buf: TextBuffer,
+  immOpt: Option ImmBytes,
+  isUnmod: Bool,
+  start: Int,
+  length: Int,
+  errCell: Cell String
 ): Void = {
-    let end = start + length;
-    for (pos = start) {
-        if (pos < end && strLen(@errCell) == 0) {
-            let rem = end - pos;
-            let take = if (rem > 65536) 65536 else rem;
-            if (isUnmod) {
-                match immOpt {
-                    Some(imm) -> bytesPushImmSlice(chunk, imm, pos, take),
-                    None -> bytesPushStr(chunk, bufSlice(buf, pos, pos + take)),
-                }
-            } else {
-                bytesPushStr(chunk, bufSlice(buf, pos, pos + take))
-            };
-            flushChunkIfFull(w, chunk, false, errCell);
-            continue(pos + take)
-        } else ()
-    }
+  let end = start + length;
+  for (pos = start) {
+    if (pos < end && strLen(@errCell) == 0) {
+      let rem = end - pos;
+      let take = if (rem > 65536) 65536 else rem;
+      if (isUnmod) {
+        match immOpt {
+          Some(imm) -> bytesPushImmSlice(chunk, imm, pos, take),
+          None -> bytesPushStr(chunk, bufSlice(buf, pos, pos + take)),
+        }
+      } else {
+        bytesPushStr(chunk, bufSlice(buf, pos, pos + take))
+      };
+      flushChunkIfFull(w, chunk, false, errCell);
+      continue(pos + take)
+    } else ()
+  }
 }
 
 /// 100% Pure-Sidra streaming 2-space pretty-formatted JSON atomic save (`64KB` chunk buffer ->
@@ -2163,95 +2163,95 @@ def pushBufSpanChunked(
 /// Note: leaves the in-memory `TextBuffer` untouched; to preserve compressed minified format on disk
 /// after editing a value, call `bufSaveStreamingAtomic(buf, path)`.
 pub def bufSaveFormattedJsonStreamingAtomic(buf: TextBuffer, path: String): Result Void String = {
-    match buildJsonTapeFromBuffer(buf) {
-        Err(te) -> Err("Cannot format invalid JSON (" + te.message + " at byte " + intToStr(te.offset) + ")"),
-        Ok(t) -> match streamSaveOpen(path) {
-            Err(e) -> Err(e),
-            Ok(w) -> {
-                let n = tapeLen(t);
-                let chunk = bytesWithCap(65536 + 1024);
-                let err = cell "";
-                let immOpt = buf.origImm;
-                let isUnmod = t.isUnmodifiedOrig;
-                for (i = 0, depth = 0) {
-                    if (i < n && strLen(@err) == 0) {
-                        let e = vecAt(t.entries, i);
-                        let tag = tapeEntryTag(e);
-                        let pay = tapeEntryPayload(e);
-                        if (tag == 1 || tag == 3) {
-                            let nd = tapeDepthStep(depth, -1, 4096);
-                            let emptyCl = pay + 1 == i;
-                            if (!emptyCl) {
-                                pushIndentChunk(chunk, nd);
-                                bytesPushByte(chunk, if (tag == 1) 125 else 93);
-                                let hasComma = i + 1 < n && {
-                                    let nt = tapeTagAt(t, i + 1);
-                                    nt != 1 && nt != 3
-                                };
-                                if (hasComma) { bytesPushByte(chunk, 44) };
-                                bytesPushByte(chunk, 10);
-                                flushChunkIfFull(w, chunk, false, err)
-                            };
-                            continue(i + 1, nd)
-                        } else {
-                            pushIndentChunk(chunk, depth);
-                            let valIdx = if (tag == 4 && i + 1 < n) {
-                                pushBufSpanChunked(w, chunk, buf, immOpt, isUnmod, tapeEntryOffset(e), pay, err);
-                                bytesPushStr(chunk, ": ");
-                                i + 1
-                            } else i;
-                            if (strLen(@err) == 0) {
-                                let ve = vecAt(t.entries, valIdx);
-                                let vtag = tapeEntryTag(ve);
-                                let voff = tapeEntryOffset(ve);
-                                let vpay = tapeEntryPayload(ve);
-                                if (vtag == 0 || vtag == 2) {
-                                    if (vpay == valIdx + 1) {
-                                        bytesPushStr(chunk, if (vtag == 0) "{}" else "[]");
-                                        let after = vpay + 1;
-                                        let hasComma = after < n && {
-                                            let nt = tapeTagAt(t, after);
-                                            nt != 1 && nt != 3
-                                        };
-                                        if (hasComma) { bytesPushByte(chunk, 44) };
-                                        bytesPushByte(chunk, 10);
-                                        flushChunkIfFull(w, chunk, false, err);
-                                        continue(after, depth)
-                                    } else {
-                                        bytesPushByte(chunk, if (vtag == 0) 123 else 91);
-                                        bytesPushByte(chunk, 10);
-                                        flushChunkIfFull(w, chunk, false, err);
-                                        continue(valIdx + 1, tapeDepthStep(depth, 1, 4096))
-                                    }
-                                } else {
-                                    pushBufSpanChunked(w, chunk, buf, immOpt, isUnmod, voff, vpay, err);
-                                    let hasComma = valIdx + 1 < n && {
-                                        let nt = tapeTagAt(t, valIdx + 1);
-                                        nt != 1 && nt != 3
-                                    };
-                                    if (hasComma) { bytesPushByte(chunk, 44) };
-                                    bytesPushByte(chunk, 10);
-                                    flushChunkIfFull(w, chunk, false, err);
-                                    continue(valIdx + 1, depth)
-                                }
-                            } else ()
-                        }
-                    } else ()
+  match buildJsonTapeFromBuffer(buf) {
+    Err(te) -> Err("Cannot format invalid JSON (" + te.message + " at byte " + intToStr(te.offset) + ")"),
+    Ok(t) -> match streamSaveOpen(path) {
+      Err(e) -> Err(e),
+      Ok(w) -> {
+        let n = tapeLen(t);
+        let chunk = bytesWithCap(65536 + 1024);
+        let err = cell "";
+        let immOpt = buf.origImm;
+        let isUnmod = t.isUnmodifiedOrig;
+        for (i = 0, depth = 0) {
+          if (i < n && strLen(@err) == 0) {
+            let e = vecAt(t.entries, i);
+            let tag = tapeEntryTag(e);
+            let pay = tapeEntryPayload(e);
+            if (tag == 1 || tag == 3) {
+              let nd = tapeDepthStep(depth, -1, 4096);
+              let emptyCl = pay + 1 == i;
+              if (!emptyCl) {
+                pushIndentChunk(chunk, nd);
+                bytesPushByte(chunk, if (tag == 1) 125 else 93);
+                let hasComma = i + 1 < n && {
+                  let nt = tapeTagAt(t, i + 1);
+                  nt != 1 && nt != 3
                 };
-                flushChunkIfFull(w, chunk, true, err);
-                if (strLen(@err) > 0) {
-                    streamSaveAbort(w);
-                    Err(@err)
+                if (hasComma) { bytesPushByte(chunk, 44) };
+                bytesPushByte(chunk, 10);
+                flushChunkIfFull(w, chunk, false, err)
+              };
+              continue(i + 1, nd)
+            } else {
+              pushIndentChunk(chunk, depth);
+              let valIdx = if (tag == 4 && i + 1 < n) {
+                pushBufSpanChunked(w, chunk, buf, immOpt, isUnmod, tapeEntryOffset(e), pay, err);
+                bytesPushStr(chunk, ": ");
+                i + 1
+              } else i;
+              if (strLen(@err) == 0) {
+                let ve = vecAt(t.entries, valIdx);
+                let vtag = tapeEntryTag(ve);
+                let voff = tapeEntryOffset(ve);
+                let vpay = tapeEntryPayload(ve);
+                if (vtag == 0 || vtag == 2) {
+                  if (vpay == valIdx + 1) {
+                    bytesPushStr(chunk, if (vtag == 0) "{}" else "[]");
+                    let after = vpay + 1;
+                    let hasComma = after < n && {
+                      let nt = tapeTagAt(t, after);
+                      nt != 1 && nt != 3
+                    };
+                    if (hasComma) { bytesPushByte(chunk, 44) };
+                    bytesPushByte(chunk, 10);
+                    flushChunkIfFull(w, chunk, false, err);
+                    continue(after, depth)
+                  } else {
+                    bytesPushByte(chunk, if (vtag == 0) 123 else 91);
+                    bytesPushByte(chunk, 10);
+                    flushChunkIfFull(w, chunk, false, err);
+                    continue(valIdx + 1, tapeDepthStep(depth, 1, 4096))
+                  }
                 } else {
-                    match streamSaveCommit(w) {
-                        Err(e) -> Err(e),
-                        Ok(_) -> {
-                            bufMarkSaved(buf);
-                            Ok(())
-                        },
-                    }
+                  pushBufSpanChunked(w, chunk, buf, immOpt, isUnmod, voff, vpay, err);
+                  let hasComma = valIdx + 1 < n && {
+                    let nt = tapeTagAt(t, valIdx + 1);
+                    nt != 1 && nt != 3
+                  };
+                  if (hasComma) { bytesPushByte(chunk, 44) };
+                  bytesPushByte(chunk, 10);
+                  flushChunkIfFull(w, chunk, false, err);
+                  continue(valIdx + 1, depth)
                 }
+              } else ()
+            }
+          } else ()
+        };
+        flushChunkIfFull(w, chunk, true, err);
+        if (strLen(@err) > 0) {
+          streamSaveAbort(w);
+          Err(@err)
+        } else {
+          match streamSaveCommit(w) {
+            Err(e) -> Err(e),
+            Ok(_) -> {
+              bufMarkSaved(buf);
+              Ok(())
             },
-        },
-    }
+          }
+        }
+      },
+    },
+  }
 }

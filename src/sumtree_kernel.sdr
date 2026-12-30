@@ -10,63 +10,63 @@
 /// Combine two valid `TextSummary` triples `(byteLen, newlines, utf16Len)` preserving
 /// non-negativity, `newlines <= byteLen`, and exact additive conservation.
 pub verified def sumCombine(
-    b1: Int, n1: Int, u1: Int,
-    b2: Int, n2: Int, u2: Int
+  b1: Int, n1: Int, u1: Int,
+  b2: Int, n2: Int, u2: Int
 ): (Int, Int, Int)
-    requires b1 >= 0 && n1 >= 0 && n1 <= b1 && u1 >= 0
-        && b2 >= 0 && n2 >= 0 && n2 <= b2 && u2 >= 0
-        && b1 <= 1152921504606846975 && b2 <= 1152921504606846975
-        && u1 <= 1152921504606846975 && u2 <= 1152921504606846975
-    ensures res -> {
-        let (b, n, u) = res;
-        b == b1 + b2 && n == n1 + n2 && u == u1 + u2
-            && b >= 0 && n >= 0 && n <= b && u >= 0
-    }
+  requires b1 >= 0 && n1 >= 0 && n1 <= b1 && u1 >= 0
+  && b2 >= 0 && n2 >= 0 && n2 <= b2 && u2 >= 0
+  && b1 <= 1152921504606846975 && b2 <= 1152921504606846975
+  && u1 <= 1152921504606846975 && u2 <= 1152921504606846975
+  ensures res -> {
+    let (b, n, u) = res;
+    b == b1 + b2 && n == n1 + n2 && u == u1 + u2
+      && b >= 0 && n >= 0 && n <= b && u >= 0
+  }
 = (b1 + b2, n1 + n2, u1 + u2)
 
 /// Compute the right-half `(byteLen, newlines, utf16Len)` after splitting a piece with total
 /// summary `(totB, totN, totU)` and left prefix summary `(leftB, leftN, leftU)`.
 /// Proves non-negativity and exact sum conservation: `left + right == total`.
 pub verified def sumSplitRemainder(
-    totB: Int, totN: Int, totU: Int,
-    leftB: Int, leftN: Int, leftU: Int
+  totB: Int, totN: Int, totU: Int,
+  leftB: Int, leftN: Int, leftU: Int
 ): (Int, Int, Int)
-    requires totB >= 0 && totN >= 0 && totN <= totB && totU >= 0
-        && leftB >= 0 && leftB <= totB
-        && leftN >= 0 && leftN <= totN && leftN <= leftB
-        && (totN - leftN) <= (totB - leftB)
-        && leftU >= 0 && leftU <= totU
-    ensures res -> {
-        let (rb, rn, ru) = res;
-        rb >= 0 && rn >= 0 && rn <= rb && ru >= 0
-            && leftB + rb == totB && leftN + rn == totN && leftU + ru == totU
-    }
+  requires totB >= 0 && totN >= 0 && totN <= totB && totU >= 0
+  && leftB >= 0 && leftB <= totB
+  && leftN >= 0 && leftN <= totN && leftN <= leftB
+  && (totN - leftN) <= (totB - leftB)
+  && leftU >= 0 && leftU <= totU
+  ensures res -> {
+    let (rb, rn, ru) = res;
+    rb >= 0 && rn >= 0 && rn <= rb && ru >= 0
+      && leftB + rb == totB && leftN + rn == totN && leftU + ru == totU
+  }
 = (totB - leftB, totN - leftN, totU - leftU)
 
 /// Pure-ASCII fast-path & general UTF-16 code-unit identity:
 /// `utf16Len = byteLen - contBytes + lead4Bytes`.
 /// Proves non-negativity and exact equality to `byteLen` for pure-ASCII chunks.
 pub verified def utf16CountFromBytes(byteLen: Int, contBytes: Int, lead4Bytes: Int): Int
-    requires byteLen >= 0 && contBytes >= 0 && contBytes <= byteLen
-        && lead4Bytes >= 0 && lead4Bytes <= byteLen
-        && byteLen <= 1152921504606846975
-    ensures u -> u >= 0
-        && u == byteLen - contBytes + lead4Bytes
-        && (contBytes == 0 && lead4Bytes == 0 ==> u == byteLen)
-= byteLen - contBytes + lead4Bytes
+  requires byteLen >= 0 && contBytes >= 0 && contBytes <= byteLen
+  && lead4Bytes >= 0 && lead4Bytes <= byteLen
+  && byteLen <= 1152921504606846975
+  ensures u -> u >= 0
+  && u == byteLen - contBytes + lead4Bytes
+  && (contBytes == 0 && lead4Bytes == 0 ==> u == byteLen)
+  = byteLen - contBytes + lead4Bytes
 
 /// Compute the balanced split midpoint `(leftCount, rightCount)` for an overfull B-Tree node
 /// (`17 <= count <= 32`) with `MIN_CHILDREN = 8`, `MAX_CHILDREN = 16`.
 /// Proves both halves satisfy `[8, 16]` and `leftCount + rightCount == count`.
 pub verified def btreeSplitMid(count: Int): (Int, Int)
-    requires count >= 17 && count <= 32
-    ensures res -> {
-        let (l, r) = res;
-        l >= 8 && l <= 16 && r >= 8 && r <= 16 && l + r == count
-    }
+  requires count >= 17 && count <= 32
+  ensures res -> {
+    let (l, r) = res;
+    l >= 8 && l <= 16 && r >= 8 && r <= 16 && l + r == count
+  }
 = {
-    let mid = count / 2;
-    (mid, count - mid)
+  let mid = count / 2;
+  (mid, count - mid)
 }
 
 /// Choose the next group size for bottom-up O(N) SumTree bulk loading when `remaining >= 1`
@@ -76,11 +76,11 @@ pub verified def btreeSplitMid(count: Int): (Int, Int)
 /// - If `remaining > 16`, takes a slice in `[8, 16]` AND leaves `>= 8`
 ///   remaining so the final sibling is never underfull.
 pub verified def btreeBulkGroupSize(remaining: Int): Int
-    requires remaining >= 1 && remaining <= 1152921504606846975
-    ensures take -> take >= 1 && take <= remaining && take <= 16
-        && (remaining <= 16 ==> take == remaining)
-        && (remaining > 16 ==> (take >= 8 && remaining - take >= 8))
-= if (remaining <= 16) remaining
+  requires remaining >= 1 && remaining <= 1152921504606846975
+  ensures take -> take >= 1 && take <= remaining && take <= 16
+  && (remaining <= 16 ==> take == remaining)
+  && (remaining > 16 ==> (take >= 8 && remaining - take >= 8))
+  = if (remaining <= 16) remaining
   else if (remaining < 24) remaining / 2
   else 16
 
@@ -88,14 +88,14 @@ pub verified def btreeBulkGroupSize(remaining: Int): Int
 /// Checkpoint block index `cpIdx` and block start byte `cpStart = cpIdx * 4096`.
 /// Proves rollback distance `relByte - cpStart` is strictly `< 4096` (`<= 4095`).
 pub verified def checkpointBlockAlign4K(relByte: Int): (Int, Int)
-    requires relByte >= 0 && relByte <= 4611686018427387903
-    ensures res -> {
-        let (idx, start) = res;
-        idx >= 0 && start == idx * 4096 && start <= relByte && relByte - start < 4096
-    }
+  requires relByte >= 0 && relByte <= 4611686018427387903
+  ensures res -> {
+    let (idx, start) = res;
+    idx >= 0 && start == idx * 4096 && start <= relByte && relByte - start < 4096
+  }
 = {
-    let idx = relByte >>> 12;
-    (idx, idx << 12)
+  let idx = relByte >>> 12;
+  (idx, idx << 12)
 }
 
 /// Compute exact three-layer 4KB Checkpoint scan bounds `(cpStart, wStart, wEnd, scanEnd)` for
@@ -105,108 +105,108 @@ pub verified def checkpointBlockAlign4K(relByte: Int): (Int, Int)
 /// - Left rollback `wStart - cpStart < 4096` bytes
 /// - Right lookahead `scanEnd - wEnd <= lookahead`
 pub verified def checkpointWindowScanBounds(
-    lineLen: Int,
-    rawWinStart: Int,
-    rawWinEnd: Int,
-    lookahead: Int
+  lineLen: Int,
+  rawWinStart: Int,
+  rawWinEnd: Int,
+  lookahead: Int
 ): (Int, Int, Int, Int)
-    requires lineLen >= 0 && lookahead >= 0 && lookahead <= 4096
-        && lineLen <= 4611686018427387903
-    ensures res -> {
-        let (cpStart, wStart, wEnd, scanEnd) = res;
-        0 <= cpStart && cpStart <= wStart && wStart <= wEnd
-            && wEnd <= scanEnd && scanEnd <= lineLen
-            && (wStart - cpStart < 4096)
-            && (scanEnd - wEnd <= lookahead)
-    }
+  requires lineLen >= 0 && lookahead >= 0 && lookahead <= 4096
+  && lineLen <= 4611686018427387903
+  ensures res -> {
+    let (cpStart, wStart, wEnd, scanEnd) = res;
+    0 <= cpStart && cpStart <= wStart && wStart <= wEnd
+      && wEnd <= scanEnd && scanEnd <= lineLen
+      && (wStart - cpStart < 4096)
+      && (scanEnd - wEnd <= lookahead)
+  }
 = {
-    let wStart = if (rawWinStart < 0) 0 else if (rawWinStart > lineLen) lineLen else rawWinStart;
-    let wEnd0 = if (rawWinEnd < wStart) wStart else rawWinEnd;
-    let wEnd = if (wEnd0 > lineLen) lineLen else wEnd0;
-    let (_, cpStart) = checkpointBlockAlign4K(wStart);
-    let rawScanEnd = wEnd + lookahead;
-    let scanEnd = if (rawScanEnd > lineLen) lineLen else rawScanEnd;
-    (cpStart, wStart, wEnd, scanEnd)
+  let wStart = if (rawWinStart < 0) 0 else if (rawWinStart > lineLen) lineLen else rawWinStart;
+  let wEnd0 = if (rawWinEnd < wStart) wStart else rawWinEnd;
+  let wEnd = if (wEnd0 > lineLen) lineLen else wEnd0;
+  let (_, cpStart) = checkpointBlockAlign4K(wStart);
+  let rawScanEnd = wEnd + lookahead;
+  let scanEnd = if (rawScanEnd > lineLen) lineLen else rawScanEnd;
+  (cpStart, wStart, wEnd, scanEnd)
 }
 
 /// Clip a scanned token span `[tokStart, tokEnd)` strictly to the viewport emission window
 /// `[winStart, winEnd)`. Returns `(cLo, cHi)` with `cLo <= cHi`; `cLo < cHi` iff overlapping.
 pub verified def clipTokenToWindow(
-    tokStart: Int,
-    tokEnd: Int,
-    winStart: Int,
-    winEnd: Int
+  tokStart: Int,
+  tokEnd: Int,
+  winStart: Int,
+  winEnd: Int
 ): (Int, Int)
-    requires tokStart <= tokEnd && winStart <= winEnd
-    ensures res -> {
-        let (lo, hi) = res;
-        lo >= winStart && hi <= winEnd && lo <= hi
-            && (lo < hi ==> (lo >= tokStart && hi <= tokEnd))
-    }
+  requires tokStart <= tokEnd && winStart <= winEnd
+  ensures res -> {
+    let (lo, hi) = res;
+    lo >= winStart && hi <= winEnd && lo <= hi
+      && (lo < hi ==> (lo >= tokStart && hi <= tokEnd))
+  }
 = {
-    let lo = if (tokStart > winStart) tokStart else winStart;
-    let hi = if (tokEnd < winEnd) tokEnd else winEnd;
-    if (lo >= hi) (winStart, winStart) else (lo, hi)
+  let lo = if (tokStart > winStart) tokStart else winStart;
+  let hi = if (tokEnd < winEnd) tokEnd else winEnd;
+  if (lo >= hi) (winStart, winStart) else (lo, hi)
 }
 
 /// Pack compact `LexerState` `(mode: 4b, flags: 4b, depth: 8b)` into a single 16-bit `Int`.
 /// Proves lossless round-trip extraction with zero bitfield interference.
 pub verified def packLexerState(mode: Int, flags: Int, depth: Int): Int
-    requires mode >= 0 && mode <= 15 && flags >= 0 && flags <= 15 && depth >= 0 && depth <= 255
-    ensures st -> st >= 0 && st <= 65535
-        && (st & 15) == mode
-        && ((st >>> 4) & 15) == flags
-        && ((st >>> 8) & 255) == depth
-= (mode & 15) | ((flags & 15) << 4) | ((depth & 255) << 8)
+  requires mode >= 0 && mode <= 15 && flags >= 0 && flags <= 15 && depth >= 0 && depth <= 255
+  ensures st -> st >= 0 && st <= 65535
+  && (st & 15) == mode
+  && ((st >>> 4) & 15) == flags
+  && ((st >>> 8) & 255) == depth
+  = (mode & 15) | ((flags & 15) << 4) | ((depth & 255) << 8)
 
 pub verified def lexerStateMode(st: Int): Int
-    ensures m -> m >= 0 && m <= 15 && m == (st & 15)
+  ensures m -> m >= 0 && m <= 15 && m == (st & 15)
 = st & 15
 
 pub verified def lexerStateFlags(st: Int): Int
-    ensures f -> f >= 0 && f <= 15 && f == ((st >>> 4) & 15)
+  ensures f -> f >= 0 && f <= 15 && f == ((st >>> 4) & 15)
 = (st >>> 4) & 15
 
 pub verified def lexerStateDepth(st: Int): Int
-    ensures d -> d >= 0 && d <= 255 && d == ((st >>> 8) & 255)
+  ensures d -> d >= 0 && d <= 255 && d == ((st >>> 8) & 255)
 = (st >>> 8) & 255
 
 /// Single-pass vectorized Multi-Cursor offset advancement for edit `[origLo, origHi)` replaced by
 /// `insLen` bytes given cumulative offset shift `cumDelta` from strictly earlier disjoint edits.
 /// Proves exact post-edit caret position and cumulative delta preservation.
 pub verified def advanceMultiCursorOffset(
-    origLo: Int,
-    origHi: Int,
-    cumDelta: Int,
-    insLen: Int
+  origLo: Int,
+  origHi: Int,
+  cumDelta: Int,
+  insLen: Int
 ): (Int, Int)
-    requires origLo >= 0 && origLo <= origHi && insLen >= 0
-        && origLo + cumDelta >= 0
-        && origHi <= 1152921504606846975 && insLen <= 1152921504606846975
-        && cumDelta >= -1152921504606846975 && cumDelta <= 1152921504606846975
-    ensures res -> {
-        let (newCaret, nextDelta) = res;
-        newCaret >= 0
-            && newCaret == origLo + cumDelta + insLen
-            && nextDelta == cumDelta + insLen - (origHi - origLo)
-            && origHi + nextDelta == newCaret
-    }
+  requires origLo >= 0 && origLo <= origHi && insLen >= 0
+  && origLo + cumDelta >= 0
+  && origHi <= 1152921504606846975 && insLen <= 1152921504606846975
+  && cumDelta >= -1152921504606846975 && cumDelta <= 1152921504606846975
+  ensures res -> {
+    let (newCaret, nextDelta) = res;
+    newCaret >= 0
+      && newCaret == origLo + cumDelta + insLen
+      && nextDelta == cumDelta + insLen - (origHi - origLo)
+      && origHi + nextDelta == newCaret
+  }
 = {
-    let newCaret = origLo + cumDelta + insLen;
-    let nextDelta = cumDelta + insLen - (origHi - origLo);
-    (newCaret, nextDelta)
+  let newCaret = origLo + cumDelta + insLen;
+  let nextDelta = cumDelta + insLen - (origHi - origLo);
+  (newCaret, nextDelta)
 }
 
 /// Clamp a binary-searched viewport cursor slice `[loIdx, hiIdx)` strictly into `[0, count]`.
 pub verified def clampCursorWindow(loIdx: Int, hiIdx: Int, count: Int): (Int, Int)
-    requires count >= 0
-    ensures res -> {
-        let (lo, hi) = res;
-        0 <= lo && lo <= hi && hi <= count
-    }
+  requires count >= 0
+  ensures res -> {
+    let (lo, hi) = res;
+    0 <= lo && lo <= hi && hi <= count
+  }
 = {
-    let lo = if (loIdx < 0) 0 else if (loIdx > count) count else loIdx;
-    let hi0 = if (hiIdx < lo) lo else hiIdx;
-    let hi = if (hi0 > count) count else hi0;
-    (lo, hi)
+  let lo = if (loIdx < 0) 0 else if (loIdx > count) count else loIdx;
+  let hi0 = if (hiIdx < lo) lo else hiIdx;
+  let hi = if (hi0 > count) count else hi0;
+  (lo, hi)
 }

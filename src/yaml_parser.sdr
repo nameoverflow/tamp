@@ -14,650 +14,650 @@ use std.list.listRev
 use std.str.{strTrim, strStartsWith, isDigitByte}
 
 pub data YamlVal {
-    YObj(List (String, YamlNode)),
-    YArr(List YamlNode),
-    YStr(String),
-    YNum(String),
-    YBool(Bool),
-    YNull,
+  YObj(List (String, YamlNode)),
+  YArr(List YamlNode),
+  YStr(String),
+  YNum(String),
+  YBool(Bool),
+  YNull,
 }
 
 pub data YamlNode {
-    val: YamlVal,
-    line: Int,
-    col: Int,
+  val: YamlVal,
+  line: Int,
+  col: Int,
 }
 
 pub data YamlError {
-    line: Int,
-    col: Int,
-    message: String,
+  line: Int,
+  col: Int,
+  message: String,
 } : Eq
 
 data YamlLine {
-    lineNo: Int,
-    indent: Int,
-    content: String,
-    raw: String,
+  lineNo: Int,
+  indent: Int,
+  content: String,
+  raw: String,
 }
 
 def splitLinesRaw(src: String): Vec String = {
-    let out: Vec String = vecNew();
-    let n = strLen(src);
-    let lastStart = for (i = 0, start = 0) {
-        if (i < n) {
-            if ((strByteAt(src, i) & 255) == 10) {
-                let end = if (i > start && (strByteAt(src, i - 1) & 255) == 13) i - 1 else i;
-                vecPush(out, strSlice(src, start, end));
-                continue(i + 1, i + 1)
-            } else continue(i + 1, start)
-        } else start
-    };
-    let tailEnd = if (n > lastStart && (strByteAt(src, n - 1) & 255) == 13) n - 1 else n;
-    vecPush(out, strSlice(src, lastStart, tailEnd));
-    out
+  let out: Vec String = vecNew();
+  let n = strLen(src);
+  let lastStart = for (i = 0, start = 0) {
+    if (i < n) {
+      if ((strByteAt(src, i) & 255) == 10) {
+        let end = if (i > start && (strByteAt(src, i - 1) & 255) == 13) i - 1 else i;
+        vecPush(out, strSlice(src, start, end));
+        continue(i + 1, i + 1)
+      } else continue(i + 1, start)
+    } else start
+  };
+  let tailEnd = if (n > lastStart && (strByteAt(src, n - 1) & 255) == 13) n - 1 else n;
+  vecPush(out, strSlice(src, lastStart, tailEnd));
+  out
 }
 
 /// Strip unquoted `# ...` comment from a YAML line.
 def stripYamlComment(s: String): String = {
-    let n = strLen(s);
-    let cut = for (i = 0, inSingle = false, inDouble = false) {
-        if (i < n) {
-            let b = strByteAt(s, i) & 255;
-            if (inDouble) {
-                if (b == 92 && i + 1 < n) continue(i + 2, inSingle, inDouble)
-                else continue(i + 1, inSingle, b != 34)
-            } else if (inSingle) {
-                if (b == 39) {
-                    if (i + 1 < n && (strByteAt(s, i + 1) & 255) == 39) continue(i + 2, inSingle, inDouble)
-                    else continue(i + 1, false, inDouble)
-                } else continue(i + 1, inSingle, inDouble)
-            } else {
-                if (b == 34) continue(i + 1, inSingle, true)
-                else if (b == 39) continue(i + 1, true, inDouble)
-                else if (b == 35 && (i == 0 || (strByteAt(s, i - 1) & 255) == 32 || (strByteAt(s, i - 1) & 255) == 9)) i
-                else continue(i + 1, inSingle, inDouble)
-            }
-        } else n
-    };
-    strTrim(strSlice(s, 0, cut))
+  let n = strLen(s);
+  let cut = for (i = 0, inSingle = false, inDouble = false) {
+    if (i < n) {
+      let b = strByteAt(s, i) & 255;
+      if (inDouble) {
+        if (b == 92 && i + 1 < n) continue(i + 2, inSingle, inDouble)
+        else continue(i + 1, inSingle, b != 34)
+      } else if (inSingle) {
+        if (b == 39) {
+          if (i + 1 < n && (strByteAt(s, i + 1) & 255) == 39) continue(i + 2, inSingle, inDouble)
+          else continue(i + 1, false, inDouble)
+        } else continue(i + 1, inSingle, inDouble)
+      } else {
+        if (b == 34) continue(i + 1, inSingle, true)
+        else if (b == 39) continue(i + 1, true, inDouble)
+        else if (b == 35 && (i == 0 || (strByteAt(s, i - 1) & 255) == 32 || (strByteAt(s, i - 1) & 255) == 9)) i
+        else continue(i + 1, inSingle, inDouble)
+      }
+    } else n
+  };
+  strTrim(strSlice(s, 0, cut))
 }
 
 def unquoteYamlStr(s: String): Result String String = {
-    let n = strLen(s);
-    if (n >= 2 && (strByteAt(s, 0) & 255) == 34) {
-        if ((strByteAt(s, n - 1) & 255) != 34) Err("unterminated double-quoted string")
-        else {
-            let out = bytesNew();
-            let limit = n - 1;
-            for (i = 1) {
-                if (i < limit) {
-                    let b = strByteAt(s, i) & 255;
-                    if (b == 92 && i + 1 < limit) {
-                        let nb = strByteAt(s, i + 1) & 255;
-                        if (nb == 110) bytesPushByte(out, 10)
-                        else if (nb == 114) bytesPushByte(out, 13)
-                        else if (nb == 116) bytesPushByte(out, 9)
-                        else if (nb == 34) bytesPushByte(out, 34)
-                        else if (nb == 92) bytesPushByte(out, 92)
-                        else bytesPushByte(out, nb);
-                        continue(i + 2)
-                    } else {
-                        bytesPushByte(out, b);
-                        continue(i + 1)
-                    }
-                } else ()
-            };
-            Ok(bytesToString(out))
-        }
-    } else if (n >= 2 && (strByteAt(s, 0) & 255) == 39) {
-        if ((strByteAt(s, n - 1) & 255) != 39) Err("unterminated single-quoted string")
-        else {
-            let out = bytesNew();
-            let limit = n - 1;
-            for (i = 1) {
-                if (i < limit) {
-                    let b = strByteAt(s, i) & 255;
-                    if (b == 39 && i + 1 < limit && (strByteAt(s, i + 1) & 255) == 39) {
-                        bytesPushByte(out, 39);
-                        continue(i + 2)
-                    } else {
-                        bytesPushByte(out, b);
-                        continue(i + 1)
-                    }
-                } else ()
-            };
-            Ok(bytesToString(out))
-        }
-    } else if (n == 1 && ((strByteAt(s, 0) & 255) == 34 || (strByteAt(s, 0) & 255) == 39)) {
-        Err("unterminated quoted string")
-    } else {
-        Ok(s)
+  let n = strLen(s);
+  if (n >= 2 && (strByteAt(s, 0) & 255) == 34) {
+    if ((strByteAt(s, n - 1) & 255) != 34) Err("unterminated double-quoted string")
+    else {
+      let out = bytesNew();
+      let limit = n - 1;
+      for (i = 1) {
+        if (i < limit) {
+          let b = strByteAt(s, i) & 255;
+          if (b == 92 && i + 1 < limit) {
+            let nb = strByteAt(s, i + 1) & 255;
+            if (nb == 110) bytesPushByte(out, 10)
+            else if (nb == 114) bytesPushByte(out, 13)
+            else if (nb == 116) bytesPushByte(out, 9)
+            else if (nb == 34) bytesPushByte(out, 34)
+            else if (nb == 92) bytesPushByte(out, 92)
+            else bytesPushByte(out, nb);
+            continue(i + 2)
+          } else {
+            bytesPushByte(out, b);
+            continue(i + 1)
+          }
+        } else ()
+      };
+      Ok(bytesToString(out))
     }
+  } else if (n >= 2 && (strByteAt(s, 0) & 255) == 39) {
+    if ((strByteAt(s, n - 1) & 255) != 39) Err("unterminated single-quoted string")
+    else {
+      let out = bytesNew();
+      let limit = n - 1;
+      for (i = 1) {
+        if (i < limit) {
+          let b = strByteAt(s, i) & 255;
+          if (b == 39 && i + 1 < limit && (strByteAt(s, i + 1) & 255) == 39) {
+            bytesPushByte(out, 39);
+            continue(i + 2)
+          } else {
+            bytesPushByte(out, b);
+            continue(i + 1)
+          }
+        } else ()
+      };
+      Ok(bytesToString(out))
+    }
+  } else if (n == 1 && ((strByteAt(s, 0) & 255) == 34 || (strByteAt(s, 0) & 255) == 39)) {
+    Err("unterminated quoted string")
+  } else {
+    Ok(s)
+  }
 }
 
 def isYamlNumber(s: String): Bool = {
-    let n = strLen(s);
-    if (n == 0) false
+  let n = strLen(s);
+  if (n == 0) false
+  else {
+    let b0 = strByteAt(s, 0) & 255;
+    let start = if (b0 == 45 || b0 == 43) 1 else 0;
+    if (start >= n) false
     else {
-        let b0 = strByteAt(s, 0) & 255;
-        let start = if (b0 == 45 || b0 == 43) 1 else 0;
-        if (start >= n) false
-        else {
-            for (i = start, hasDigit = false, hasDot = false, hasExp = false) {
-                if (i < n) {
-                    let b = strByteAt(s, i) & 255;
-                    if (isDigitByte(b)) {
-                        continue(i + 1, true, hasDot, hasExp)
-                    } else if (b == 46 && !hasDot && !hasExp) {
-                        continue(i + 1, hasDigit, true, hasExp)
-                    } else if ((b == 101 || b == 69) && hasDigit && !hasExp) {
-                        let nextI = if (i + 1 < n) {
-                            let nb = strByteAt(s, i + 1) & 255;
-                            if (nb == 43 || nb == 45) i + 2 else i + 1
-                        } else i + 1;
-                        continue(nextI, false, hasDot, true)
-                    } else false
-                } else hasDigit
-            }
-        }
+      for (i = start, hasDigit = false, hasDot = false, hasExp = false) {
+        if (i < n) {
+          let b = strByteAt(s, i) & 255;
+          if (isDigitByte(b)) {
+            continue(i + 1, true, hasDot, hasExp)
+          } else if (b == 46 && !hasDot && !hasExp) {
+            continue(i + 1, hasDigit, true, hasExp)
+          } else if ((b == 101 || b == 69) && hasDigit && !hasExp) {
+            let nextI = if (i + 1 < n) {
+              let nb = strByteAt(s, i + 1) & 255;
+              if (nb == 43 || nb == 45) i + 2 else i + 1
+            } else i + 1;
+            continue(nextI, false, hasDot, true)
+          } else false
+        } else hasDigit
+      }
     }
+  }
 }
 
 /// Find top-level `:` separating a mapping key and value (outside quotes and `[]`/`{}`).
 def findMappingColon(s: String): Int = {
-    let n = strLen(s);
-    for (i = 0, inSingle = false, inDouble = false, depth = 0) {
-        if (i < n) {
-            let b = strByteAt(s, i) & 255;
-            if (inDouble) {
-                if (b == 92 && i + 1 < n) continue(i + 2, inSingle, inDouble, depth)
-                else continue(i + 1, inSingle, b != 34, depth)
-            } else if (inSingle) {
-                if (b == 39) {
-                    if (i + 1 < n && (strByteAt(s, i + 1) & 255) == 39) continue(i + 2, inSingle, inDouble, depth)
-                    else continue(i + 1, false, inDouble, depth)
-                } else continue(i + 1, inSingle, inDouble, depth)
-            } else {
-                if (b == 34) continue(i + 1, inSingle, true, depth)
-                else if (b == 39) continue(i + 1, true, inDouble, depth)
-                else if (b == 91 || b == 123) continue(i + 1, inSingle, inDouble, depth + 1)
-                else if (b == 93 || b == 125) {
-                    continue(i + 1, inSingle, inDouble, if (depth > 0) depth - 1 else 0)
-                } else if (b == 58 && depth == 0) {
-                    if (i + 1 >= n || (strByteAt(s, i + 1) & 255) == 32 || (strByteAt(s, i + 1) & 255) == 9) i
-                    else continue(i + 1, inSingle, inDouble, depth)
-                } else continue(i + 1, inSingle, inDouble, depth)
-            }
-        } else -1
-    }
+  let n = strLen(s);
+  for (i = 0, inSingle = false, inDouble = false, depth = 0) {
+    if (i < n) {
+      let b = strByteAt(s, i) & 255;
+      if (inDouble) {
+        if (b == 92 && i + 1 < n) continue(i + 2, inSingle, inDouble, depth)
+        else continue(i + 1, inSingle, b != 34, depth)
+      } else if (inSingle) {
+        if (b == 39) {
+          if (i + 1 < n && (strByteAt(s, i + 1) & 255) == 39) continue(i + 2, inSingle, inDouble, depth)
+          else continue(i + 1, false, inDouble, depth)
+        } else continue(i + 1, inSingle, inDouble, depth)
+      } else {
+        if (b == 34) continue(i + 1, inSingle, true, depth)
+        else if (b == 39) continue(i + 1, true, inDouble, depth)
+        else if (b == 91 || b == 123) continue(i + 1, inSingle, inDouble, depth + 1)
+        else if (b == 93 || b == 125) {
+          continue(i + 1, inSingle, inDouble, if (depth > 0) depth - 1 else 0)
+        } else if (b == 58 && depth == 0) {
+          if (i + 1 >= n || (strByteAt(s, i + 1) & 255) == 32 || (strByteAt(s, i + 1) & 255) == 9) i
+          else continue(i + 1, inSingle, inDouble, depth)
+        } else continue(i + 1, inSingle, inDouble, depth)
+      }
+    } else -1
+  }
 }
 
 /// Split top-level comma-separated items inside flow `[...]` or `{...}`.
 def splitFlowItems(inner: String): List String = {
-    let n = strLen(inner);
-    let rev = cell Nil;
-    let start = cell 0;
-    for (i = 0, depth = 0, inSingle = false, inDouble = false) {
-        if (i < n) {
-            let b = strByteAt(inner, i) & 255;
-            if (inDouble) {
-                if (b == 92 && i + 1 < n) continue(i + 2, depth, inSingle, inDouble)
-                else continue(i + 1, depth, inSingle, b != 34)
-            } else if (inSingle) {
-                if (b == 39) {
-                    if (i + 1 < n && (strByteAt(inner, i + 1) & 255) == 39) continue(i + 2, depth, inSingle, inDouble)
-                    else continue(i + 1, depth, false, inDouble)
-                } else continue(i + 1, depth, inSingle, inDouble)
-            } else {
-                if (b == 34) continue(i + 1, depth, inSingle, true)
-                else if (b == 39) continue(i + 1, depth, true, inDouble)
-                else if (b == 91 || b == 123) continue(i + 1, depth + 1, inSingle, inDouble)
-                else if (b == 93 || b == 125) {
-                    continue(i + 1, if (depth > 0) depth - 1 else 0, inSingle, inDouble)
-                } else if (b == 44 && depth == 0) {
-                    let part = strTrim(strSlice(inner, @start, i));
-                    if (strLen(part) > 0) { rev <- Cons(part, @rev) };
-                    start <- i + 1;
-                    continue(i + 1, depth, inSingle, inDouble)
-                } else continue(i + 1, depth, inSingle, inDouble)
-            }
-        } else ()
-    };
-    let tail = strTrim(strSlice(inner, @start, n));
-    if (strLen(tail) > 0) { rev <- Cons(tail, @rev) };
-    listRev(@rev)
+  let n = strLen(inner);
+  let rev = cell Nil;
+  let start = cell 0;
+  for (i = 0, depth = 0, inSingle = false, inDouble = false) {
+    if (i < n) {
+      let b = strByteAt(inner, i) & 255;
+      if (inDouble) {
+        if (b == 92 && i + 1 < n) continue(i + 2, depth, inSingle, inDouble)
+        else continue(i + 1, depth, inSingle, b != 34)
+      } else if (inSingle) {
+        if (b == 39) {
+          if (i + 1 < n && (strByteAt(inner, i + 1) & 255) == 39) continue(i + 2, depth, inSingle, inDouble)
+          else continue(i + 1, depth, false, inDouble)
+        } else continue(i + 1, depth, inSingle, inDouble)
+      } else {
+        if (b == 34) continue(i + 1, depth, inSingle, true)
+        else if (b == 39) continue(i + 1, depth, true, inDouble)
+        else if (b == 91 || b == 123) continue(i + 1, depth + 1, inSingle, inDouble)
+        else if (b == 93 || b == 125) {
+          continue(i + 1, if (depth > 0) depth - 1 else 0, inSingle, inDouble)
+        } else if (b == 44 && depth == 0) {
+          let part = strTrim(strSlice(inner, @start, i));
+          if (strLen(part) > 0) { rev <- Cons(part, @rev) };
+          start <- i + 1;
+          continue(i + 1, depth, inSingle, inDouble)
+        } else continue(i + 1, depth, inSingle, inDouble)
+      }
+    } else ()
+  };
+  let tail = strTrim(strSlice(inner, @start, n));
+  if (strLen(tail) > 0) { rev <- Cons(tail, @rev) };
+  listRev(@rev)
 }
 
 def parseInlineScalarOrFlow(raw: String, line: Int, col: Int, depth: Int): Result YamlNode YamlError = {
-    if (depth > 64) {
-        Err(YamlError { line: line, col: col, message: "maximum YAML nesting depth exceeded" })
-    } else {
-        let s = strTrim(raw);
-        let n = strLen(s);
-        if (n == 0 || s == "null" || s == "~" || s == "Null" || s == "NULL") {
-            Ok(YamlNode { val: YNull, line: line, col: col })
-        } else if (s == "true" || s == "True" || s == "TRUE") {
-            Ok(YamlNode { val: YBool(true), line: line, col: col })
-        } else if (s == "false" || s == "False" || s == "FALSE") {
-            Ok(YamlNode { val: YBool(false), line: line, col: col })
-        } else if ((strByteAt(s, 0) & 255) == 91) {
-            // Flow sequence [...]
-            if (n < 2 || (strByteAt(s, n - 1) & 255) != 93) {
-                Err(YamlError { line: line, col: col, message: "unterminated flow sequence '['" })
-            } else {
-                let parts = splitFlowItems(strSlice(s, 1, n - 1));
-                let rev = cell Nil;
-                let errOpt: Cell (Option YamlError) = cell None;
-                for item in parts {
-                    match @errOpt {
-                        Some(_) -> (),
-                        None -> match parseInlineScalarOrFlow(item, line, col, depth + 1) {
-                            Ok(node) -> { rev <- Cons(node, @rev) },
-                            Err(e) -> { errOpt <- Some(e) },
-                        },
-                    }
-                };
-                match @errOpt {
-                    Some(e) -> Err(e),
-                    None -> Ok(YamlNode { val: YArr(listRev(@rev)), line: line, col: col }),
-                }
-            }
-        } else if ((strByteAt(s, 0) & 255) == 123) {
-            // Flow mapping {...}
-            if (n < 2 || (strByteAt(s, n - 1) & 255) != 125) {
-                Err(YamlError { line: line, col: col, message: "unterminated flow mapping '{'" })
-            } else {
-                let parts = splitFlowItems(strSlice(s, 1, n - 1));
-                let rev = cell Nil;
-                let errOpt: Cell (Option YamlError) = cell None;
-                for entry in parts {
-                    match @errOpt {
-                        Some(_) -> (),
-                        None -> {
-                            let cIdx = findMappingColon(entry);
-                            if (cIdx < 0) {
-                                errOpt <- Some(YamlError { line: line, col: col, message: "expected ':' in flow mapping entry" })
-                            } else {
-                                let rawK = strTrim(strSlice(entry, 0, cIdx));
-                                let rawV = strTrim(strSlice(entry, cIdx + 1, strLen(entry)));
-                                match unquoteYamlStr(rawK) {
-                                    Err(msg) -> { errOpt <- Some(YamlError { line: line, col: col, message: msg }) },
-                                    Ok(k) -> match parseInlineScalarOrFlow(rawV, line, col, depth + 1) {
-                                        Ok(vNode) -> { rev <- Cons((k, vNode), @rev) },
-                                        Err(e) -> { errOpt <- Some(e) },
-                                    },
-                                }
-                            }
-                        },
-                    }
-                };
-                match @errOpt {
-                    Some(e) -> Err(e),
-                    None -> Ok(YamlNode { val: YObj(listRev(@rev)), line: line, col: col }),
-                }
-            }
-        } else if ((strByteAt(s, 0) & 255) == 34 || (strByteAt(s, 0) & 255) == 39) {
-            match unquoteYamlStr(s) {
-                Ok(u) -> Ok(YamlNode { val: YStr(u), line: line, col: col }),
-                Err(msg) -> Err(YamlError { line: line, col: col, message: msg }),
-            }
-        } else if (isYamlNumber(s)) {
-            Ok(YamlNode { val: YNum(s), line: line, col: col })
-        } else {
-            Ok(YamlNode { val: YStr(s), line: line, col: col })
+  if (depth > 64) {
+    Err(YamlError { line: line, col: col, message: "maximum YAML nesting depth exceeded" })
+  } else {
+    let s = strTrim(raw);
+    let n = strLen(s);
+    if (n == 0 || s == "null" || s == "~" || s == "Null" || s == "NULL") {
+      Ok(YamlNode { val: YNull, line: line, col: col })
+    } else if (s == "true" || s == "True" || s == "TRUE") {
+      Ok(YamlNode { val: YBool(true), line: line, col: col })
+    } else if (s == "false" || s == "False" || s == "FALSE") {
+      Ok(YamlNode { val: YBool(false), line: line, col: col })
+    } else if ((strByteAt(s, 0) & 255) == 91) {
+      // Flow sequence [...]
+      if (n < 2 || (strByteAt(s, n - 1) & 255) != 93) {
+        Err(YamlError { line: line, col: col, message: "unterminated flow sequence '['" })
+      } else {
+        let parts = splitFlowItems(strSlice(s, 1, n - 1));
+        let rev = cell Nil;
+        let errOpt: Cell (Option YamlError) = cell None;
+        for item in parts {
+          match @errOpt {
+            Some(_) -> (),
+            None -> match parseInlineScalarOrFlow(item, line, col, depth + 1) {
+              Ok(node) -> { rev <- Cons(node, @rev) },
+              Err(e) -> { errOpt <- Some(e) },
+            },
+          }
+        };
+        match @errOpt {
+          Some(e) -> Err(e),
+          None -> Ok(YamlNode { val: YArr(listRev(@rev)), line: line, col: col }),
         }
+      }
+    } else if ((strByteAt(s, 0) & 255) == 123) {
+      // Flow mapping {...}
+      if (n < 2 || (strByteAt(s, n - 1) & 255) != 125) {
+        Err(YamlError { line: line, col: col, message: "unterminated flow mapping '{'" })
+      } else {
+        let parts = splitFlowItems(strSlice(s, 1, n - 1));
+        let rev = cell Nil;
+        let errOpt: Cell (Option YamlError) = cell None;
+        for entry in parts {
+          match @errOpt {
+            Some(_) -> (),
+            None -> {
+              let cIdx = findMappingColon(entry);
+              if (cIdx < 0) {
+                errOpt <- Some(YamlError { line: line, col: col, message: "expected ':' in flow mapping entry" })
+              } else {
+                let rawK = strTrim(strSlice(entry, 0, cIdx));
+                let rawV = strTrim(strSlice(entry, cIdx + 1, strLen(entry)));
+                match unquoteYamlStr(rawK) {
+                  Err(msg) -> { errOpt <- Some(YamlError { line: line, col: col, message: msg }) },
+                  Ok(k) -> match parseInlineScalarOrFlow(rawV, line, col, depth + 1) {
+                    Ok(vNode) -> { rev <- Cons((k, vNode), @rev) },
+                    Err(e) -> { errOpt <- Some(e) },
+                  },
+                }
+              }
+            },
+          }
+        };
+        match @errOpt {
+          Some(e) -> Err(e),
+          None -> Ok(YamlNode { val: YObj(listRev(@rev)), line: line, col: col }),
+        }
+      }
+    } else if ((strByteAt(s, 0) & 255) == 34 || (strByteAt(s, 0) & 255) == 39) {
+      match unquoteYamlStr(s) {
+        Ok(u) -> Ok(YamlNode { val: YStr(u), line: line, col: col }),
+        Err(msg) -> Err(YamlError { line: line, col: col, message: msg }),
+      }
+    } else if (isYamlNumber(s)) {
+      Ok(YamlNode { val: YNum(s), line: line, col: col })
+    } else {
+      Ok(YamlNode { val: YStr(s), line: line, col: col })
     }
+  }
 }
 
 def isSeqPrefix(s: String): Bool = {
-    let n = strLen(s);
-    n >= 1 && (strByteAt(s, 0) & 255) == 45 && (n == 1 || (strByteAt(s, 1) & 255) == 32)
+  let n = strLen(s);
+  n >= 1 && (strByteAt(s, 0) & 255) == 45 && (n == 1 || (strByteAt(s, 1) & 255) == 32)
 }
 
 def isBlockScalarHeader(s: String): Bool =
-    s == "|" || s == "|-" || s == "|+" || s == ">" || s == ">-" || s == ">+"
+  s == "|" || s == "|-" || s == "|+" || s == ">" || s == ">-" || s == ">+"
 
 def collectBlockScalar(rawLines: Vec String, afterLineNo: Int, parentIndent: Int, folded: Bool): (String, Int) = {
-    let total = vecLen(rawLines);
-    let out = bytesNew();
-    let endIdx = for (idx = afterLineNo, blockIndent = -1, first = true) {
-        if (idx < total) {
-            let raw = match vecGet(rawLines, idx) { Some(r) -> r, None -> "" };
-            let rLen = strLen(raw);
-            let sp = for (sp0 = 0) {
-                if (sp0 < rLen && (strByteAt(raw, sp0) & 255) == 32) continue(sp0 + 1) else sp0
-            };
-            if (sp == rLen) {
-                // Blank line inside block scalar
-                if (!first) { bytesPushByte(out, 10) };
-                continue(idx + 1, blockIndent, first)
-            } else if (sp <= parentIndent) {
-                idx
-            } else {
-                let nextBi = if (blockIndent < 0) sp else blockIndent;
-                let cut = if (sp >= nextBi) nextBi else sp;
-                if (!first) {
-                    bytesPushByte(out, if (folded) 32 else 10)
-                };
-                bytesPushStr(out, strSlice(raw, cut, rLen));
-                continue(idx + 1, nextBi, false)
-            }
-        } else idx
-    };
-    (bytesToString(out), endIdx)
+  let total = vecLen(rawLines);
+  let out = bytesNew();
+  let endIdx = for (idx = afterLineNo, blockIndent = -1, first = true) {
+    if (idx < total) {
+      let raw = match vecGet(rawLines, idx) { Some(r) -> r, None -> "" };
+      let rLen = strLen(raw);
+      let sp = for (sp0 = 0) {
+        if (sp0 < rLen && (strByteAt(raw, sp0) & 255) == 32) continue(sp0 + 1) else sp0
+      };
+      if (sp == rLen) {
+        // Blank line inside block scalar
+        if (!first) { bytesPushByte(out, 10) };
+        continue(idx + 1, blockIndent, first)
+      } else if (sp <= parentIndent) {
+        idx
+      } else {
+        let nextBi = if (blockIndent < 0) sp else blockIndent;
+        let cut = if (sp >= nextBi) nextBi else sp;
+        if (!first) {
+          bytesPushByte(out, if (folded) 32 else 10)
+        };
+        bytesPushStr(out, strSlice(raw, cut, rLen));
+        continue(idx + 1, nextBi, false)
+      }
+    } else idx
+  };
+  (bytesToString(out), endIdx)
 }
 
 def parseYamlBlock(
-    lines: Vec YamlLine,
-    rawLines: Vec String,
-    pos: Cell Int,
-    minIndent: Int,
-    depth: Int
+  lines: Vec YamlLine,
+  rawLines: Vec String,
+  pos: Cell Int,
+  minIndent: Int,
+  depth: Int
 ): Result YamlNode YamlError = {
-    let n = vecLen(lines);
-    if (depth > 64) {
-        Err(YamlError { line: 1, col: 1, message: "maximum YAML nesting depth exceeded" })
-    } else if (@pos >= n) {
-        Ok(YamlNode { val: YNull, line: 1, col: 1 })
-    } else {
-        match vecGet(lines, @pos) {
-            None -> Ok(YamlNode { val: YNull, line: 1, col: 1 }),
-            Some(first) -> {
-                if (first.indent < minIndent) {
-                    Ok(YamlNode { val: YNull, line: first.lineNo, col: first.indent + 1 })
-                } else if (isSeqPrefix(first.content)) {
-                    parseYamlSeq(lines, rawLines, pos, first.indent, depth + 1)
-                } else if (findMappingColon(first.content) >= 0) {
-                    parseYamlMap(lines, rawLines, pos, first.indent, depth + 1)
-                } else {
-                    pos <- @pos + 1;
-                    parseInlineScalarOrFlow(first.content, first.lineNo, first.indent + 1, depth + 1)
-                }
-            },
+  let n = vecLen(lines);
+  if (depth > 64) {
+    Err(YamlError { line: 1, col: 1, message: "maximum YAML nesting depth exceeded" })
+  } else if (@pos >= n) {
+    Ok(YamlNode { val: YNull, line: 1, col: 1 })
+  } else {
+    match vecGet(lines, @pos) {
+      None -> Ok(YamlNode { val: YNull, line: 1, col: 1 }),
+      Some(first) -> {
+        if (first.indent < minIndent) {
+          Ok(YamlNode { val: YNull, line: first.lineNo, col: first.indent + 1 })
+        } else if (isSeqPrefix(first.content)) {
+          parseYamlSeq(lines, rawLines, pos, first.indent, depth + 1)
+        } else if (findMappingColon(first.content) >= 0) {
+          parseYamlMap(lines, rawLines, pos, first.indent, depth + 1)
+        } else {
+          pos <- @pos + 1;
+          parseInlineScalarOrFlow(first.content, first.lineNo, first.indent + 1, depth + 1)
         }
+      },
     }
+  }
 }
 
 def parseYamlSeq(
-    lines: Vec YamlLine,
-    rawLines: Vec String,
-    pos: Cell Int,
-    baseIndent: Int,
-    depth: Int
+  lines: Vec YamlLine,
+  rawLines: Vec String,
+  pos: Cell Int,
+  baseIndent: Int,
+  depth: Int
 ): Result YamlNode YamlError = {
-    let n = vecLen(lines);
-    let startLine = match vecGet(lines, @pos) { Some(l) -> l.lineNo, None -> 1 };
-    let res = for (rev: List YamlNode = Nil) {
-        if (@pos < n) {
-            match vecGet(lines, @pos) {
-                None -> Ok(listRev(rev)),
-                Some(cur) -> {
-                    if (cur.indent < baseIndent) {
-                        Ok(listRev(rev))
-                    } else if (cur.indent > baseIndent) {
-                        Err(YamlError {
-                            line: cur.lineNo,
-                            col: cur.indent + 1,
-                            message: "unexpected indentation inside sequence",
-                        })
-                    } else if (!(isSeqPrefix(cur.content))) {
-                        Ok(listRev(rev))
-                    } else {
-                        let rest = if (strLen(cur.content) > 1) strTrim(strSlice(cur.content, 1, strLen(cur.content))) else "";
-                        pos <- @pos + 1;
-                        if (strLen(rest) == 0) {
-                            // Nested block below `-`
-                            let nextInd = match vecGet(lines, @pos) {
-                                Some(nl) -> nl.indent,
-                                None -> -1,
-                            };
-                            if (nextInd > baseIndent) {
-                                match parseYamlBlock(lines, rawLines, pos, nextInd, depth + 1) {
-                                    Ok(child) -> continue(Cons(child, rev)),
-                                    Err(e) -> Err(e),
-                                }
-                            } else {
-                                continue(Cons(YamlNode { val: YNull, line: cur.lineNo, col: cur.indent + 1 }, rev))
-                            }
-                        } else if (isBlockScalarHeader(rest)) {
-                            let folded = strStartsWith(rest, ">");
-                            let (txt, nextRawIdx) = collectBlockScalar(rawLines, cur.lineNo, baseIndent, folded);
-                            advancePastRawLine(lines, pos, nextRawIdx);
-                            continue(Cons(YamlNode { val: YStr(txt), line: cur.lineNo, col: cur.indent + 3 }, rev))
-                        } else {
-                            let cIdx = findMappingColon(rest);
-                            if (cIdx >= 0 && !strStartsWith(rest, "{") && !strStartsWith(rest, "[")) {
-                                // Inline mapping entry `- key: val` potentially followed by deeper sibling keys
-                                let entryIndent = cur.indent + 2;
-                                match parseInlineMapEntryInSeq(lines, rawLines, pos, cur.lineNo, entryIndent, rest, cIdx, depth + 1) {
-                                    Ok(mNode) -> continue(Cons(mNode, rev)),
-                                    Err(e) -> Err(e),
-                                }
-                            } else {
-                                match parseInlineScalarOrFlow(rest, cur.lineNo, cur.indent + 3, depth + 1) {
-                                    Ok(item) -> continue(Cons(item, rev)),
-                                    Err(e) -> Err(e),
-                                }
-                            }
-                        }
-                    }
-                },
+  let n = vecLen(lines);
+  let startLine = match vecGet(lines, @pos) { Some(l) -> l.lineNo, None -> 1 };
+  let res = for (rev: List YamlNode = Nil) {
+    if (@pos < n) {
+      match vecGet(lines, @pos) {
+        None -> Ok(listRev(rev)),
+        Some(cur) -> {
+          if (cur.indent < baseIndent) {
+            Ok(listRev(rev))
+          } else if (cur.indent > baseIndent) {
+            Err(YamlError {
+              line: cur.lineNo,
+              col: cur.indent + 1,
+              message: "unexpected indentation inside sequence",
+            })
+          } else if (!(isSeqPrefix(cur.content))) {
+            Ok(listRev(rev))
+          } else {
+            let rest = if (strLen(cur.content) > 1) strTrim(strSlice(cur.content, 1, strLen(cur.content))) else "";
+            pos <- @pos + 1;
+            if (strLen(rest) == 0) {
+              // Nested block below `-`
+              let nextInd = match vecGet(lines, @pos) {
+                Some(nl) -> nl.indent,
+                None -> -1,
+              };
+              if (nextInd > baseIndent) {
+                match parseYamlBlock(lines, rawLines, pos, nextInd, depth + 1) {
+                  Ok(child) -> continue(Cons(child, rev)),
+                  Err(e) -> Err(e),
+                }
+              } else {
+                continue(Cons(YamlNode { val: YNull, line: cur.lineNo, col: cur.indent + 1 }, rev))
+              }
+            } else if (isBlockScalarHeader(rest)) {
+              let folded = strStartsWith(rest, ">");
+              let (txt, nextRawIdx) = collectBlockScalar(rawLines, cur.lineNo, baseIndent, folded);
+              advancePastRawLine(lines, pos, nextRawIdx);
+              continue(Cons(YamlNode { val: YStr(txt), line: cur.lineNo, col: cur.indent + 3 }, rev))
+            } else {
+              let cIdx = findMappingColon(rest);
+              if (cIdx >= 0 && !strStartsWith(rest, "{") && !strStartsWith(rest, "[")) {
+                // Inline mapping entry `- key: val` potentially followed by deeper sibling keys
+                let entryIndent = cur.indent + 2;
+                match parseInlineMapEntryInSeq(lines, rawLines, pos, cur.lineNo, entryIndent, rest, cIdx, depth + 1) {
+                  Ok(mNode) -> continue(Cons(mNode, rev)),
+                  Err(e) -> Err(e),
+                }
+              } else {
+                match parseInlineScalarOrFlow(rest, cur.lineNo, cur.indent + 3, depth + 1) {
+                  Ok(item) -> continue(Cons(item, rev)),
+                  Err(e) -> Err(e),
+                }
+              }
             }
-        } else Ok(listRev(rev))
-    };
-    match res {
-        Err(e) -> Err(e),
-        Ok(items) -> Ok(YamlNode { val: YArr(items), line: startLine, col: baseIndent + 1 }),
-    }
+          }
+        },
+      }
+    } else Ok(listRev(rev))
+  };
+  match res {
+    Err(e) -> Err(e),
+    Ok(items) -> Ok(YamlNode { val: YArr(items), line: startLine, col: baseIndent + 1 }),
+  }
 }
 
 def advancePastRawLine(lines: Vec YamlLine, pos: Cell Int, lastConsumedLineNo: Int): Void = {
-    let n = vecLen(lines);
-    for () {
-        if (@pos < n) {
-            match vecGet(lines, @pos) {
-                Some(nl) if (nl.lineNo <= lastConsumedLineNo) -> { pos <- @pos + 1; continue() },
-                _ -> (),
-            }
-        } else ()
-    }
+  let n = vecLen(lines);
+  for () {
+    if (@pos < n) {
+      match vecGet(lines, @pos) {
+        Some(nl) if (nl.lineNo <= lastConsumedLineNo) -> { pos <- @pos + 1; continue() },
+        _ -> (),
+      }
+    } else ()
+  }
 }
 
 def parseMapEntryValue(
-    lines: Vec YamlLine,
-    rawLines: Vec String,
-    pos: Cell Int,
-    curLineNo: Int,
-    curIndent: Int,
-    rawVal: String,
-    valCol: Int,
-    depth: Int
+  lines: Vec YamlLine,
+  rawLines: Vec String,
+  pos: Cell Int,
+  curLineNo: Int,
+  curIndent: Int,
+  rawVal: String,
+  valCol: Int,
+  depth: Int
 ): Result YamlNode YamlError = {
-    let n = vecLen(lines);
-    if (strLen(rawVal) == 0) {
-        match vecGet(lines, @pos) {
-            Some(nl) if (nl.indent > curIndent || (nl.indent == curIndent && isSeqPrefix(nl.content))) ->
-                parseYamlBlock(lines, rawLines, pos, nl.indent, depth + 1),
-            _ -> Ok(YamlNode { val: YNull, line: curLineNo, col: valCol }),
-        }
-    } else if (isBlockScalarHeader(rawVal)) {
-        let folded = strStartsWith(rawVal, ">");
-        let (txt, nextRawIdx) = collectBlockScalar(rawLines, curLineNo, curIndent, folded);
-        advancePastRawLine(lines, pos, nextRawIdx);
-        Ok(YamlNode { val: YStr(txt), line: curLineNo, col: valCol })
-    } else {
-        let _ = n;
-        parseInlineScalarOrFlow(rawVal, curLineNo, valCol, depth + 1)
+  let n = vecLen(lines);
+  if (strLen(rawVal) == 0) {
+    match vecGet(lines, @pos) {
+      Some(nl) if (nl.indent > curIndent || (nl.indent == curIndent && isSeqPrefix(nl.content))) ->
+        parseYamlBlock(lines, rawLines, pos, nl.indent, depth + 1),
+      _ -> Ok(YamlNode { val: YNull, line: curLineNo, col: valCol }),
     }
+  } else if (isBlockScalarHeader(rawVal)) {
+    let folded = strStartsWith(rawVal, ">");
+    let (txt, nextRawIdx) = collectBlockScalar(rawLines, curLineNo, curIndent, folded);
+    advancePastRawLine(lines, pos, nextRawIdx);
+    Ok(YamlNode { val: YStr(txt), line: curLineNo, col: valCol })
+  } else {
+    let _ = n;
+    parseInlineScalarOrFlow(rawVal, curLineNo, valCol, depth + 1)
+  }
 }
 
 def parseInlineMapEntryInSeq(
-    lines: Vec YamlLine,
-    rawLines: Vec String,
-    pos: Cell Int,
-    lineNo: Int,
-    entryIndent: Int,
-    rest: String,
-    cIdx: Int,
-    depth: Int
+  lines: Vec YamlLine,
+  rawLines: Vec String,
+  pos: Cell Int,
+  lineNo: Int,
+  entryIndent: Int,
+  rest: String,
+  cIdx: Int,
+  depth: Int
 ): Result YamlNode YamlError = {
-    let rawK = strTrim(strSlice(rest, 0, cIdx));
-    let rawV = strTrim(strSlice(rest, cIdx + 1, strLen(rest)));
-    match unquoteYamlStr(rawK) {
-        Err(msg) -> Err(YamlError { line: lineNo, col: entryIndent + 1, message: msg }),
-        Ok(firstKey) -> {
-            match parseMapEntryValue(lines, rawLines, pos, lineNo, entryIndent, rawV, entryIndent + cIdx + 2, depth + 1) {
-                Err(e) -> Err(e),
-                Ok(firstVal) -> {
-                    let n = vecLen(lines);
-                    let res = for (rev: List (String, YamlNode) = Cons((firstKey, firstVal), Nil)) {
-                        if (@pos < n) {
-                            match vecGet(lines, @pos) {
-                                None -> Ok(listRev(rev)),
-                                Some(cur) -> {
-                                    if (cur.indent < entryIndent || isSeqPrefix(cur.content)) {
-                                        Ok(listRev(rev))
-                                    } else if (cur.indent > entryIndent) {
-                                        Err(YamlError {
-                                            line: cur.lineNo,
-                                            col: cur.indent + 1,
-                                            message: "unexpected indentation inside sequence mapping",
-                                        })
-                                    } else {
-                                        let ci = findMappingColon(cur.content);
-                                        if (ci < 0) {
-                                            Err(YamlError {
-                                                line: cur.lineNo,
-                                                col: cur.indent + 1,
-                                                message: "expected 'key: value' mapping entry",
-                                            })
-                                        } else {
-                                            pos <- @pos + 1;
-                                            let rk = strTrim(strSlice(cur.content, 0, ci));
-                                            let rv = strTrim(strSlice(cur.content, ci + 1, strLen(cur.content)));
-                                            match unquoteYamlStr(rk) {
-                                                Err(msg) -> Err(YamlError { line: cur.lineNo, col: cur.indent + 1, message: msg }),
-                                                Ok(k) -> match parseMapEntryValue(lines, rawLines, pos, cur.lineNo, entryIndent, rv, cur.indent + ci + 2, depth + 1) {
-                                                    Ok(vNode) -> continue(Cons((k, vNode), rev)),
-                                                    Err(e) -> Err(e),
-                                                },
-                                            }
-                                        }
-                                    }
-                                },
-                            }
-                        } else Ok(listRev(rev))
-                    };
-                    match res {
-                        Err(e) -> Err(e),
-                        Ok(entries) -> Ok(YamlNode { val: YObj(entries), line: lineNo, col: entryIndent + 1 }),
+  let rawK = strTrim(strSlice(rest, 0, cIdx));
+  let rawV = strTrim(strSlice(rest, cIdx + 1, strLen(rest)));
+  match unquoteYamlStr(rawK) {
+    Err(msg) -> Err(YamlError { line: lineNo, col: entryIndent + 1, message: msg }),
+    Ok(firstKey) -> {
+      match parseMapEntryValue(lines, rawLines, pos, lineNo, entryIndent, rawV, entryIndent + cIdx + 2, depth + 1) {
+        Err(e) -> Err(e),
+        Ok(firstVal) -> {
+          let n = vecLen(lines);
+          let res = for (rev: List (String, YamlNode) = Cons((firstKey, firstVal), Nil)) {
+            if (@pos < n) {
+              match vecGet(lines, @pos) {
+                None -> Ok(listRev(rev)),
+                Some(cur) -> {
+                  if (cur.indent < entryIndent || isSeqPrefix(cur.content)) {
+                    Ok(listRev(rev))
+                  } else if (cur.indent > entryIndent) {
+                    Err(YamlError {
+                      line: cur.lineNo,
+                      col: cur.indent + 1,
+                      message: "unexpected indentation inside sequence mapping",
+                    })
+                  } else {
+                    let ci = findMappingColon(cur.content);
+                    if (ci < 0) {
+                      Err(YamlError {
+                        line: cur.lineNo,
+                        col: cur.indent + 1,
+                        message: "expected 'key: value' mapping entry",
+                      })
+                    } else {
+                      pos <- @pos + 1;
+                      let rk = strTrim(strSlice(cur.content, 0, ci));
+                      let rv = strTrim(strSlice(cur.content, ci + 1, strLen(cur.content)));
+                      match unquoteYamlStr(rk) {
+                        Err(msg) -> Err(YamlError { line: cur.lineNo, col: cur.indent + 1, message: msg }),
+                        Ok(k) -> match parseMapEntryValue(lines, rawLines, pos, cur.lineNo, entryIndent, rv, cur.indent + ci + 2, depth + 1) {
+                          Ok(vNode) -> continue(Cons((k, vNode), rev)),
+                          Err(e) -> Err(e),
+                        },
+                      }
                     }
+                  }
                 },
-            }
+              }
+            } else Ok(listRev(rev))
+          };
+          match res {
+            Err(e) -> Err(e),
+            Ok(entries) -> Ok(YamlNode { val: YObj(entries), line: lineNo, col: entryIndent + 1 }),
+          }
         },
-    }
+      }
+    },
+  }
 }
 
 def parseYamlMap(
-    lines: Vec YamlLine,
-    rawLines: Vec String,
-    pos: Cell Int,
-    baseIndent: Int,
-    depth: Int
+  lines: Vec YamlLine,
+  rawLines: Vec String,
+  pos: Cell Int,
+  baseIndent: Int,
+  depth: Int
 ): Result YamlNode YamlError = {
-    let n = vecLen(lines);
-    let startLine = match vecGet(lines, @pos) { Some(l) -> l.lineNo, None -> 1 };
-    let res = for (rev: List (String, YamlNode) = Nil) {
-        if (@pos < n) {
-            match vecGet(lines, @pos) {
-                None -> Ok(listRev(rev)),
-                Some(cur) -> {
-                    if (cur.indent < baseIndent) {
-                        Ok(listRev(rev))
-                    } else if (cur.indent > baseIndent) {
-                        Err(YamlError {
-                            line: cur.lineNo,
-                            col: cur.indent + 1,
-                            message: "unexpected indentation inside mapping",
-                        })
-                    } else if (isSeqPrefix(cur.content)) {
-                        Ok(listRev(rev))
-                    } else {
-                        let ci = findMappingColon(cur.content);
-                        if (ci < 0) {
-                            Err(YamlError {
-                                line: cur.lineNo,
-                                col: cur.indent + 1,
-                                message: "expected ':' in YAML mapping",
-                            })
-                        } else {
-                            pos <- @pos + 1;
-                            let rk = strTrim(strSlice(cur.content, 0, ci));
-                            let rv = strTrim(strSlice(cur.content, ci + 1, strLen(cur.content)));
-                            match unquoteYamlStr(rk) {
-                                Err(msg) -> Err(YamlError { line: cur.lineNo, col: cur.indent + 1, message: msg }),
-                                Ok(k) -> match parseMapEntryValue(lines, rawLines, pos, cur.lineNo, baseIndent, rv, cur.indent + ci + 2, depth + 1) {
-                                    Ok(vNode) -> {
-                                        // Preserve key's own line number on the value node if inline
-                                        continue(Cons((k, YamlNode { val: vNode.val, line: cur.lineNo, col: cur.indent + 1 }), rev))
-                                    },
-                                    Err(e) -> Err(e),
-                                },
-                            }
-                        }
-                    }
+  let n = vecLen(lines);
+  let startLine = match vecGet(lines, @pos) { Some(l) -> l.lineNo, None -> 1 };
+  let res = for (rev: List (String, YamlNode) = Nil) {
+    if (@pos < n) {
+      match vecGet(lines, @pos) {
+        None -> Ok(listRev(rev)),
+        Some(cur) -> {
+          if (cur.indent < baseIndent) {
+            Ok(listRev(rev))
+          } else if (cur.indent > baseIndent) {
+            Err(YamlError {
+              line: cur.lineNo,
+              col: cur.indent + 1,
+              message: "unexpected indentation inside mapping",
+            })
+          } else if (isSeqPrefix(cur.content)) {
+            Ok(listRev(rev))
+          } else {
+            let ci = findMappingColon(cur.content);
+            if (ci < 0) {
+              Err(YamlError {
+                line: cur.lineNo,
+                col: cur.indent + 1,
+                message: "expected ':' in YAML mapping",
+              })
+            } else {
+              pos <- @pos + 1;
+              let rk = strTrim(strSlice(cur.content, 0, ci));
+              let rv = strTrim(strSlice(cur.content, ci + 1, strLen(cur.content)));
+              match unquoteYamlStr(rk) {
+                Err(msg) -> Err(YamlError { line: cur.lineNo, col: cur.indent + 1, message: msg }),
+                Ok(k) -> match parseMapEntryValue(lines, rawLines, pos, cur.lineNo, baseIndent, rv, cur.indent + ci + 2, depth + 1) {
+                  Ok(vNode) -> {
+                    // Preserve key's own line number on the value node if inline
+                    continue(Cons((k, YamlNode { val: vNode.val, line: cur.lineNo, col: cur.indent + 1 }), rev))
+                  },
+                  Err(e) -> Err(e),
                 },
+              }
             }
-        } else Ok(listRev(rev))
-    };
-    match res {
-        Err(e) -> Err(e),
-        Ok(entries) -> Ok(YamlNode { val: YObj(entries), line: startLine, col: baseIndent + 1 }),
-    }
+          }
+        },
+      }
+    } else Ok(listRev(rev))
+  };
+  match res {
+    Err(e) -> Err(e),
+    Ok(entries) -> Ok(YamlNode { val: YObj(entries), line: startLine, col: baseIndent + 1 }),
+  }
 }
 
 /// Parse a YAML 1.2 document into a line-annotated `YamlNode` tree, or return an exact `(line, col, message)` error.
 pub def parseYaml(src: String): Result YamlNode YamlError = {
-    let rawLines = splitLinesRaw(src);
-    let rn = vecLen(rawLines);
-    let parsedLines: Vec YamlLine = vecNew();
-    let tabErr: Option YamlError = for (i = 0) {
-        if (i < rn) {
-            let raw = match vecGet(rawLines, i) { Some(r) -> r, None -> "" };
-            let rLen = strLen(raw);
-            let sp = for (sp0 = 0) {
-                if (sp0 < rLen && (strByteAt(raw, sp0) & 255) == 32) continue(sp0 + 1) else sp0
-            };
-            if (sp < rLen && (strByteAt(raw, sp) & 255) == 9) {
-                Some(YamlError {
-                    line: i + 1,
-                    col: sp + 1,
-                    message: "tab characters are not allowed in YAML indentation",
-                })
-            } else {
-                let trimmed = stripYamlComment(strSlice(raw, sp, rLen));
-                if (strLen(trimmed) > 0 && trimmed != "---" && trimmed != "...") {
-                    vecPush(parsedLines, YamlLine {
-                        lineNo: i + 1,
-                        indent: sp,
-                        content: trimmed,
-                        raw: raw,
-                    })
-                };
-                continue(i + 1)
-            }
-        } else None
-    };
-    match tabErr {
-        Some(e) -> Err(e),
-        None -> {
-            if (vecLen(parsedLines) == 0) {
-                Ok(YamlNode { val: YNull, line: 1, col: 1 })
-            } else {
-                let pos = cell 0;
-                parseYamlBlock(parsedLines, rawLines, pos, 0, 0)
-            }
-        },
-    }
+  let rawLines = splitLinesRaw(src);
+  let rn = vecLen(rawLines);
+  let parsedLines: Vec YamlLine = vecNew();
+  let tabErr: Option YamlError = for (i = 0) {
+    if (i < rn) {
+      let raw = match vecGet(rawLines, i) { Some(r) -> r, None -> "" };
+      let rLen = strLen(raw);
+      let sp = for (sp0 = 0) {
+        if (sp0 < rLen && (strByteAt(raw, sp0) & 255) == 32) continue(sp0 + 1) else sp0
+      };
+      if (sp < rLen && (strByteAt(raw, sp) & 255) == 9) {
+        Some(YamlError {
+          line: i + 1,
+          col: sp + 1,
+          message: "tab characters are not allowed in YAML indentation",
+        })
+      } else {
+        let trimmed = stripYamlComment(strSlice(raw, sp, rLen));
+        if (strLen(trimmed) > 0 && trimmed != "---" && trimmed != "...") {
+          vecPush(parsedLines, YamlLine {
+            lineNo: i + 1,
+            indent: sp,
+            content: trimmed,
+            raw: raw,
+          })
+        };
+        continue(i + 1)
+      }
+    } else None
+  };
+  match tabErr {
+    Some(e) -> Err(e),
+    None -> {
+      if (vecLen(parsedLines) == 0) {
+        Ok(YamlNode { val: YNull, line: 1, col: 1 })
+      } else {
+        let pos = cell 0;
+        parseYamlBlock(parsedLines, rawLines, pos, 0, 0)
+      }
+    },
+  }
 }

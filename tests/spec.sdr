@@ -22,1838 +22,1838 @@ use sys.fs.{writeFile, writeFileBytes, removeFile, readFile, renameFile, mkdirAl
 use sys.time.monotonicNanos
 use carafe.signal.{peek, set}
 use carafe.tester.{
-    testerNewDsl, testerStep, testerFrame, testerBounds, testerClickAt, testerDrag,
-    testerDoubleClickAt, testerTripleClickAt, testerClipboard,
-    testerClickTag, testerScrollAt, testerAdvanceMs, testerSettleAnims,
-    testerIsAnimating, testerActiveAnimCount,
-    testerOpenPathRequests, testerSavePathRequests, testerDeliverPathDialog,
-    testerDeliverOpenFilePath, testerKey, testerHasDrawnText, testerImeText, testerType
+  testerNewDsl, testerStep, testerFrame, testerBounds, testerClickAt, testerDrag,
+  testerDoubleClickAt, testerTripleClickAt, testerClipboard,
+  testerClickTag, testerScrollAt, testerAdvanceMs, testerSettleAnims,
+  testerIsAnimating, testerActiveAnimCount,
+  testerOpenPathRequests, testerSavePathRequests, testerDeliverPathDialog,
+  testerDeliverOpenFilePath, testerKey, testerHasDrawnText, testerImeText, testerType
 }
 use carafe.async.onOpenFilePath
 use carafe_ui.overlay.installCarafeThemeBridge
 use carafe_ui.syntax.{HlTok, HtComment, HtString, HtProp, HtKeyword}
 use tamp.buffer_kernel.{
-    clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
-    utf8ByteToCol, utf8ColToByte,
-    selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY,
-    editorRowTopY, editorScreenYToRow
+  clampOffset, normalizeRange, visibleLineRange, clampScrollOffset, wrapMatchIndex,
+  utf8ByteToCol, utf8ColToByte,
+  selectionsShouldMerge, mergeSelectionSpan, minimapSampleLine, minimapSliderGeom, minimapClickToScrollY,
+  editorRowTopY, editorScreenYToRow
 }
 use tamp.sumtree_kernel.{
-    checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
-    packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth,
-    advanceMultiCursorOffset, clampCursorWindow
+  checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
+  packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth,
+  advanceMultiCursorOffset, clampCursorWindow
 }
 use tamp.json_tape_kernel.{
-    tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
-    tapeNextSiblingIdx, tapeSkipSubtreeBound, tapeClampDepth, tapeDepthStep,
-    tapeSparseBlockIndex, tapeVirtualLineContribution,
-    tapeFoldHiddenLines, tapeDisplayToUnfoldedVLine,
-    virtualColToSourceByte, sourceByteToVirtualCol
+  tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
+  tapeNextSiblingIdx, tapeSkipSubtreeBound, tapeClampDepth, tapeDepthStep,
+  tapeSparseBlockIndex, tapeVirtualLineContribution,
+  tapeFoldHiddenLines, tapeDisplayToUnfoldedVLine,
+  virtualColToSourceByte, sourceByteToVirtualCol
 }
 use tamp.json_tape.{
-    buildJsonTapeFromBuffer, tapeLen, tapeTotalVLines, tapeTagAt, tapeOffsetAt, tapePayloadAt,
-    tapeSkipSubtree, tapeFindObjectKey, tapeCountChildren, tapeCollectChildrenVec,
-    tapeSearchKeysAndValues, tapeSliceTokenCapped, tapeReadUnquotedString,
-    tapeCp4kCount, tapeCp4kStateAt, tapeVLineToEntry, tapeEntryToVLine, tapeByteToEntry,
-    virtualPrettyStateNew, vpSyncTape, vpDisplayLineCount, vpProjectDisplayLine,
-    vpFormatLineText, vpToggleFold, vpFoldTopLevelChildren, vpUnfoldAll, vpUnfoldContaining,
-    vpDisplayPointToSrcByte, vpSrcByteToDisplayLineCol, bufSaveFormattedJsonStreamingAtomic
+  buildJsonTapeFromBuffer, tapeLen, tapeTotalVLines, tapeTagAt, tapeOffsetAt, tapePayloadAt,
+  tapeSkipSubtree, tapeFindObjectKey, tapeCountChildren, tapeCollectChildrenVec,
+  tapeSearchKeysAndValues, tapeSliceTokenCapped, tapeReadUnquotedString,
+  tapeCp4kCount, tapeCp4kStateAt, tapeVLineToEntry, tapeEntryToVLine, tapeByteToEntry,
+  virtualPrettyStateNew, vpSyncTape, vpDisplayLineCount, vpProjectDisplayLine,
+  vpFormatLineText, vpToggleFold, vpFoldTopLevelChildren, vpUnfoldAll, vpUnfoldContaining,
+  vpDisplayPointToSrcByte, vpSrcByteToDisplayLineCol, bufSaveFormattedJsonStreamingAtomic
 }
 use tamp.buffer.{
-    Selection, bufFromString, bufOpenFile, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
-    bufText, bufLen, bufUtf16Len, bufLineCount, bufPieceCount, bufTreeHeight,
-    bufGetLine, bufLineRange, bufSlice, sliceViewportWindow, bufByteAt, bufLineStartByte, bufByteToLine,
-    bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
-    bufInsertText, bufPasteText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
-    bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSetSelectionsVec, bufSelectedText,
-    bufSelections, bufSelectionsVec, bufSelectionCount, bufCollapseToPrimary, bufToggleCursorAt,
-    bufSelectNextOccurrence, bufSkipAndSelectNextOccurrence, bufSplitSelectionIntoLines,
-    bufSelectAllOccurrences, sortAndMergeSelections,
-    bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
-    bufSelectAll, bufSelectWordAt, bufGotoLine, bufOffsetToLineCol, bufLineColToOffset,
-    bufFindAll, bufReplaceAll
+  Selection, bufFromString, bufOpenFile, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
+  bufText, bufLen, bufUtf16Len, bufLineCount, bufPieceCount, bufTreeHeight,
+  bufGetLine, bufLineRange, bufSlice, sliceViewportWindow, bufByteAt, bufLineStartByte, bufByteToLine,
+  bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
+  bufInsertText, bufPasteText, bufInsertNewlineAutoIndent, bufBackspace, bufDelete,
+  bufIndentLines, bufUndo, bufRedo, bufSetSelection, bufSetSelectionsVec, bufSelectedText,
+  bufSelections, bufSelectionsVec, bufSelectionCount, bufCollapseToPrimary, bufToggleCursorAt,
+  bufSelectNextOccurrence, bufSkipAndSelectNextOccurrence, bufSplitSelectionIntoLines,
+  bufSelectAllOccurrences, sortAndMergeSelections,
+  bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
+  bufSelectAll, bufSelectWordAt, bufGotoLine, bufOffsetToLineCol, bufLineColToOffset,
+  bufFindAll, bufReplaceAll
 }
 use tamp.vim_kernel.{
-    VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch,
-    vimAllowsIme, vimUsesBlockCursor
+  VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch,
+  vimAllowsIme, vimUsesBlockCursor
 }
 use tamp.vim.{
-    VimCallbacks, vimStateNew, vimSetEnabled, vimCurrentMode,
-    vimHandleKey, vimRecordInsertText
+  VimCallbacks, vimStateNew, vimSetEnabled, vimCurrentMode,
+  vimHandleKey, vimRecordInsertText
 }
 use tamp.editor_view.{
-    editorMinimapWidth, editorVisibleCursorRange, editorGutterWidth,
-    editorResetCaretBlink, editorToggleCaretBlink
+  editorMinimapWidth, editorVisibleCursorRange, editorGutterWidth,
+  editorResetCaretBlink, editorToggleCaretBlink
 }
 use tamp.structured.{
-    StructuredFormat, FmtJson, FmtYaml, FmtToml,
-    detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes,
-    flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
+  StructuredFormat, FmtJson, FmtYaml, FmtToml,
+  detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes,
+  flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
 }
 use tamp.highlight.{
-    detectLanguage, lineHighlightCacheNew, highlightVisibleLine, highlightViewportWindow,
-    hlCacheEarlyStops, hlCacheByteCheckpointCount, hlCacheCachedLineCount
+  detectLanguage, lineHighlightCacheNew, highlightVisibleLine, highlightViewportWindow,
+  hlCacheEarlyStops, hlCacheByteCheckpointCount, hlCacheCachedLineCount
 }
 use tamp.app_state.{
-    ModeSource, ModeStructured, ModeSplit,
-    appStateNew, appActiveTab, appNewScratchTab, appCloseTab,
-    appOpenVirtual, appOpenPath, appOpenPathOrFolder, appOpenFolder,
-    appSetViewMode, appHandleEditorText,
-    appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
-    appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
-    appToggleMinimap, appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
-    appSelectNextOccurrence, appSplitSelectionIntoLines,
-    appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
-    appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
-    appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings, appToggleSidebar,
-    appSetColorScheme, appSetFontFamily,
-    appHasActiveAnims, appStepAnims,
-    appTabDragStart, appTabDragMove, appTabDragEnd, appTabDragCancel, appReorderTabs
+  ModeSource, ModeStructured, ModeSplit,
+  appStateNew, appActiveTab, appNewScratchTab, appCloseTab,
+  appOpenVirtual, appOpenPath, appOpenPathOrFolder, appOpenFolder,
+  appSetViewMode, appHandleEditorText,
+  appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
+  appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
+  appToggleMinimap, appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
+  appSelectNextOccurrence, appSplitSelectionIntoLines,
+  appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
+  appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
+  appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings, appToggleSidebar,
+  appSetColorScheme, appSetFontFamily,
+  appHasActiveAnims, appStepAnims,
+  appTabDragStart, appTabDragMove, appTabDragEnd, appTabDragCancel, appReorderTabs
 }
 use tamp.anim_kernel.{
-    animClampPermille, animEaseOutCubicPermille, animLerpPermille,
-    animStepProgressPermille, animCollapsibleHeightPx, animSidebarWidthPx,
-    tabDragExceededThreshold, tabDragClampIndex, tabDragSlideShiftPx,
-    animShouldStopPump, tabOffsetShouldSnapZero
+  animClampPermille, animEaseOutCubicPermille, animLerpPermille,
+  animStepProgressPermille, animCollapsibleHeightPx, animSidebarWidthPx,
+  tabDragExceededThreshold, tabDragClampIndex, tabDragSlideShiftPx,
+  animShouldStopPump, tabOffsetShouldSnapZero
 }
 use tamp.color_scheme.{peekColorScheme, colorSchemeIds, resolveColorScheme}
 use carafe.color.colorA
 use tamp.settings.{
-    ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
+  ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
 }
 use tamp.folder_tree.{
-    folderTreeNew, folderOpenRoot, folderToggleDir, folderToggleSidebar,
-    folderDirProgressPermille, folderHasActiveAnims, folderStepAnims,
-    folderSetSidebarDragging
+  folderTreeNew, folderOpenRoot, folderToggleDir, folderToggleSidebar,
+  folderDirProgressPermille, folderHasActiveAnims, folderStepAnims,
+  folderSetSidebarDragging
 }
 use tamp.filter_lens_kernel.{
-    lensClampDispRow, lensValidateMonotonicStep, lensMapDispColToSrcByte,
-    lensMapSrcByteToDispCol, lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
+  lensClampDispRow, lensValidateMonotonicStep, lensMapDispColToSrcByte,
+  lensMapSrcByteToDispCol, lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
 }
 use tamp.filter_lens.{
-    filterLensStateNew, tailFollowStateNew, regexCompile, regexMatchLineStr,
-    lensSearchBuffer, lensApplyFilter, lensExit, lensIsActive, lensDisplayLineCount,
-    lensDispRowToSrcLine, lensDispPointToSrcByte, lensSrcByteToDispPoint,
-    lensSelectAllMatches, lensReplaceAllInProjected,
-    tailStart, tailStop, tailSetFollow, tailPollTick
+  filterLensStateNew, tailFollowStateNew, regexCompile, regexMatchLineStr,
+  lensSearchBuffer, lensApplyFilter, lensExit, lensIsActive, lensDisplayLineCount,
+  lensDispRowToSrcLine, lensDispPointToSrcByte, lensSrcByteToDispPoint,
+  lensSelectAllMatches, lensReplaceAllInProjected,
+  tailStart, tailStop, tailSetFollow, tailPollTick
 }
 use tamp.diff_kernel.{
-    diffHunkUnifiedRows, diffMapUnifiedRowToSide, diffEqualSpanSyncLine,
-    diffCollapseLayout, diffWrapHunkIndex, diffIntraHighlightClamp, diffAdjustHunkStartAfterEdit
+  diffHunkUnifiedRows, diffMapUnifiedRowToSide, diffEqualSpanSyncLine,
+  diffCollapseLayout, diffWrapHunkIndex, diffIntraHighlightClamp, diffAdjustHunkStartAfterEdit
 }
 use tamp.diff_engine.{
-    xxh64ImmSlice, xxh64Str, diffHashBuffer, diffHistogramHashes,
-    diffSessionCreate, diffSyncAfterEdit, diffResolveDisplayRow, diffComputeIntraLine,
-    diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId
+  xxh64ImmSlice, xxh64Str, diffHashBuffer, diffHistogramHashes,
+  diffSessionCreate, diffSyncAfterEdit, diffResolveDisplayRow, diffComputeIntraLine,
+  diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId
 }
 use std.bytes.immBytesFromString
 use tamp.app_ui.tampAppView
 
 def check(cond: Bool, label: String): Void = {
-    if (!cond) {
-        panic("TEST FAILED: " + label)
-    }
+  if (!cond) {
+    panic("TEST FAILED: " + label)
+  }
 }
 
 def testPieceTableCore(): Void = {
-    let buf = bufFromString("alpha\nbeta\ngamma");
-    check(bufLen(buf) == 16, "initial len");
-    check(bufLineCount(buf) == 3, "initial line count");
-    check(bufGetLine(buf, 0) == "alpha", "line 0");
-    check(bufGetLine(buf, 1) == "beta", "line 1");
-    check(bufGetLine(buf, 2) == "gamma", "line 2");
+  let buf = bufFromString("alpha\nbeta\ngamma");
+  check(bufLen(buf) == 16, "initial len");
+  check(bufLineCount(buf) == 3, "initial line count");
+  check(bufGetLine(buf, 0) == "alpha", "line 0");
+  check(bufGetLine(buf, 1) == "beta", "line 1");
+  check(bufGetLine(buf, 2) == "gamma", "line 2");
 
-    bufSetSelection(buf, 6, 6);
-    bufInsertText(buf, "super-");
-    check(bufText(buf) == "alpha\nsuper-beta\ngamma", "middle insert");
-    check(bufGetLine(buf, 1) == "super-beta", "line 1 after insert");
-    check(bufIsDirty(buf), "dirty after edit");
+  bufSetSelection(buf, 6, 6);
+  bufInsertText(buf, "super-");
+  check(bufText(buf) == "alpha\nsuper-beta\ngamma", "middle insert");
+  check(bufGetLine(buf, 1) == "super-beta", "line 1 after insert");
+  check(bufIsDirty(buf), "dirty after edit");
 
-    bufInsertText(buf, "1");
-    bufInsertText(buf, "2");
-    check(bufText(buf) == "alpha\nsuper-12beta\ngamma", "sequential insert");
+  bufInsertText(buf, "1");
+  bufInsertText(buf, "2");
+  check(bufText(buf) == "alpha\nsuper-12beta\ngamma", "sequential insert");
 
-    bufSetSelection(buf, 4, 15);
-    bufBackspace(buf);
-    check(bufText(buf) == "alpheta\ngamma", "cross-piece delete");
-    check(bufLineCount(buf) == 2, "line count after merge");
+  bufSetSelection(buf, 4, 15);
+  bufBackspace(buf);
+  check(bufText(buf) == "alpheta\ngamma", "cross-piece delete");
+  check(bufLineCount(buf) == 2, "line count after merge");
 
-    let crlf = bufFromString("one\r\ntwo\r\nthree");
-    check(bufLineCount(crlf) == 3, "crlf lines");
-    check(bufGetLine(crlf, 0) == "one", "crlf line 0");
-    check(bufGetLine(crlf, 1) == "two", "crlf line 1");
-    check(bufGetLine(crlf, 2) == "three", "crlf line 2")
+  let crlf = bufFromString("one\r\ntwo\r\nthree");
+  check(bufLineCount(crlf) == 3, "crlf lines");
+  check(bufGetLine(crlf, 0) == "one", "crlf line 0");
+  check(bufGetLine(crlf, 1) == "two", "crlf line 1");
+  check(bufGetLine(crlf, 2) == "three", "crlf line 2")
 }
 
 def testUndoRedo(): Void = {
-    let buf = bufFromString("hello world");
-    check(!bufUndo(buf), "empty undo returns false");
-    check(!bufRedo(buf), "empty redo returns false");
+  let buf = bufFromString("hello world");
+  check(!bufUndo(buf), "empty undo returns false");
+  check(!bufRedo(buf), "empty redo returns false");
 
-    bufSetSelection(buf, 6, 11);
-    bufInsertText(buf, "sidra");
-    check(bufText(buf) == "hello sidra", "after replace");
-    check(bufCursor(buf) == 11, "cursor after replace");
+  bufSetSelection(buf, 6, 11);
+  bufInsertText(buf, "sidra");
+  check(bufText(buf) == "hello sidra", "after replace");
+  check(bufCursor(buf) == 11, "cursor after replace");
 
-    bufInsertText(buf, "!");
-    check(bufText(buf) == "hello sidra!", "after bang");
+  bufInsertText(buf, "!");
+  check(bufText(buf) == "hello sidra!", "after bang");
 
-    check(bufUndo(buf), "undo 1");
-    check(bufText(buf) == "hello sidra", "after undo 1");
-    check(bufUndo(buf), "undo 2");
-    check(bufText(buf) == "hello world", "after undo 2");
-    check(bufAnchor(buf) == 6 && bufCursor(buf) == 11, "restored selection on undo");
+  check(bufUndo(buf), "undo 1");
+  check(bufText(buf) == "hello sidra", "after undo 1");
+  check(bufUndo(buf), "undo 2");
+  check(bufText(buf) == "hello world", "after undo 2");
+  check(bufAnchor(buf) == 6 && bufCursor(buf) == 11, "restored selection on undo");
 
-    check(bufRedo(buf), "redo 1");
-    check(bufText(buf) == "hello sidra", "after redo 1");
-    check(bufRedo(buf), "redo 2");
-    check(bufText(buf) == "hello sidra!", "after redo 2");
+  check(bufRedo(buf), "redo 1");
+  check(bufText(buf) == "hello sidra", "after redo 1");
+  check(bufRedo(buf), "redo 2");
+  check(bufText(buf) == "hello sidra!", "after redo 2");
 
-    check(bufUndo(buf), "undo before branch");
-    bufInsertText(buf, "?");
-    check(!bufRedo(buf), "redo cleared after new edit");
-    check(bufText(buf) == "hello sidra?", "branched text");
+  check(bufUndo(buf), "undo before branch");
+  bufInsertText(buf, "?");
+  check(!bufRedo(buf), "redo cleared after new edit");
+  check(bufText(buf) == "hello sidra?", "branched text");
 
-    bufMarkSaved(buf);
-    check(!bufIsDirty(buf), "clean after markSaved")
+  bufMarkSaved(buf);
+  check(!bufIsDirty(buf), "clean after markSaved")
 }
 
 def testUtf8AndCjkSafety(): Void = {
-    let line = "你好a世界b";
-    check(strLen(line) == 14, "utf8 byte len");
-    check(utf8ByteToCol(line, 6) == 2, "byte 6 -> col 2");
-    check(utf8ColToByte(line, 3) == 7, "col 3 -> byte 7");
+  let line = "你好a世界b";
+  check(strLen(line) == 14, "utf8 byte len");
+  check(utf8ByteToCol(line, 6) == 2, "byte 6 -> col 2");
+  check(utf8ColToByte(line, 3) == 7, "col 3 -> byte 7");
 
-    let buf = bufFromString(line + "\nsecond");
-    bufSetSelection(buf, 0, 0);
-    bufMoveRight(buf, false);
-    check(bufCursor(buf) == 3, "step right past CJK char 1");
-    bufMoveRight(buf, false);
-    check(bufCursor(buf) == 6, "step right past CJK char 2");
-    bufMoveRight(buf, true);
-    check(bufSelectedText(buf) == "a", "selected ascii after CJK");
+  let buf = bufFromString(line + "\nsecond");
+  bufSetSelection(buf, 0, 0);
+  bufMoveRight(buf, false);
+  check(bufCursor(buf) == 3, "step right past CJK char 1");
+  bufMoveRight(buf, false);
+  check(bufCursor(buf) == 6, "step right past CJK char 2");
+  bufMoveRight(buf, true);
+  check(bufSelectedText(buf) == "a", "selected ascii after CJK");
 
-    bufMoveRight(buf, false);
-    bufBackspace(buf);
-    check(bufGetLine(buf, 0) == "你好世界b", "backspace ascii");
-    bufBackspace(buf);
-    check(bufGetLine(buf, 0) == "你世界b", "backspace CJK atomically");
-    bufDelete(buf);
-    check(bufGetLine(buf, 0) == "你界b", "delete CJK forward atomically");
+  bufMoveRight(buf, false);
+  bufBackspace(buf);
+  check(bufGetLine(buf, 0) == "你好世界b", "backspace ascii");
+  bufBackspace(buf);
+  check(bufGetLine(buf, 0) == "你世界b", "backspace CJK atomically");
+  bufDelete(buf);
+  check(bufGetLine(buf, 0) == "你界b", "delete CJK forward atomically");
 
-    let (l0, c0) = bufOffsetToLineCol(buf, bufCursor(buf));
-    check(l0 == 0 && c0 == 1, "line/col after CJK edits");
-    bufMoveVertical(buf, 1, false);
-    let (l1, c1) = bufOffsetToLineCol(buf, bufCursor(buf));
-    check(l1 == 1 && c1 == 1, "down arrow preserves char col");
+  let (l0, c0) = bufOffsetToLineCol(buf, bufCursor(buf));
+  check(l0 == 0 && c0 == 1, "line/col after CJK edits");
+  bufMoveVertical(buf, 1, false);
+  let (l1, c1) = bufOffsetToLineCol(buf, bufCursor(buf));
+  check(l1 == 1 && c1 == 1, "down arrow preserves char col");
 
-    let wb = bufFromString("let server_port = 8080;");
-    bufSelectWordAt(wb, 7);
-    check(bufSelectedText(wb) == "server_port", "double-click word select")
+  let wb = bufFromString("let server_port = 8080;");
+  bufSelectWordAt(wb, 7);
+  check(bufSelectedText(wb) == "server_port", "double-click word select")
 }
 
 def testIndentAndFindReplace(): Void = {
-    let buf = bufFromString("{\n  \"a\": 1");
-    bufSetSelection(buf, bufLen(buf), bufLen(buf));
-    bufInsertNewlineAutoIndent(buf);
-    check(bufText(buf) == "{\n  \"a\": 1\n  ", "auto-indent preserves 2 spaces");
+  let buf = bufFromString("{\n  \"a\": 1");
+  bufSetSelection(buf, bufLen(buf), bufLen(buf));
+  bufInsertNewlineAutoIndent(buf);
+  check(bufText(buf) == "{\n  \"a\": 1\n  ", "auto-indent preserves 2 spaces");
 
-    let blk = bufFromString("fn main() {");
-    bufSetSelection(blk, bufLen(blk), bufLen(blk));
-    bufInsertNewlineAutoIndent(blk);
-    check(bufText(blk) == "fn main() {\n  ", "auto-indent adds 2 spaces after '{'");
+  let blk = bufFromString("fn main() {");
+  bufSetSelection(blk, bufLen(blk), bufLen(blk));
+  bufInsertNewlineAutoIndent(blk);
+  check(bufText(blk) == "fn main() {\n  ", "auto-indent adds 2 spaces after '{'");
 
-    let ind = bufFromString("one\ntwo\nthree");
-    bufSelectAll(ind);
-    bufIndentLines(ind, false);
-    check(bufText(ind) == "  one\n  two\n  three", "multi-line Tab indent");
-    bufIndentLines(ind, true);
-    check(bufText(ind) == "one\ntwo\nthree", "multi-line Shift+Tab outdent");
+  let ind = bufFromString("one\ntwo\nthree");
+  bufSelectAll(ind);
+  bufIndentLines(ind, false);
+  check(bufText(ind) == "  one\n  two\n  three", "multi-line Tab indent");
+  bufIndentLines(ind, true);
+  check(bufText(ind) == "one\ntwo\nthree", "multi-line Shift+Tab outdent");
 
-    let fb = bufFromString("Foo foo FOO bar");
-    let mInsens = bufFindAll(fb, "foo", false);
-    check(vecLen(mInsens) == 3, "case-insensitive find count");
-    let mSens = bufFindAll(fb, "foo", true);
-    check(vecLen(mSens) == 1, "case-sensitive find count");
+  let fb = bufFromString("Foo foo FOO bar");
+  let mInsens = bufFindAll(fb, "foo", false);
+  check(vecLen(mInsens) == 3, "case-insensitive find count");
+  let mSens = bufFindAll(fb, "foo", true);
+  check(vecLen(mSens) == 1, "case-sensitive find count");
 
-    let replaced = bufReplaceAll(fb, "foo", "baz", false);
-    check(replaced == 3, "replaceAll count");
-    check(bufText(fb) == "baz baz baz bar", "replaceAll result");
-    check(bufUndo(fb), "replaceAll is single atomic undo");
-    check(bufText(fb) == "Foo foo FOO bar", "undo replaceAll restores original");
+  let replaced = bufReplaceAll(fb, "foo", "baz", false);
+  check(replaced == 3, "replaceAll count");
+  check(bufText(fb) == "baz baz baz bar", "replaceAll result");
+  check(bufUndo(fb), "replaceAll is single atomic undo");
+  check(bufText(fb) == "Foo foo FOO bar", "undo replaceAll restores original");
 
-    let gl = bufGotoLine(ind, 2);
-    check(gl == 1, "goto line 2 -> 0-based 1");
-    check(wrapMatchIndex(2, 1, 3) == 0, "wrapMatchIndex forward wrap");
-    check(wrapMatchIndex(0, -1, 3) == 2, "wrapMatchIndex backward wrap")
+  let gl = bufGotoLine(ind, 2);
+  check(gl == 1, "goto line 2 -> 0-based 1");
+  check(wrapMatchIndex(2, 1, 3) == 0, "wrapMatchIndex forward wrap");
+  check(wrapMatchIndex(0, -1, 3) == 2, "wrapMatchIndex backward wrap")
 }
 
 def testMultiSelectAndAtomicUndo(): Void = {
-    // 1. Kernel sort + dedup + overlap merge
-    let raw = [
-        Selection { anchor: 10, cursor: 14 },
-        Selection { anchor: 2, cursor: 2 },
-        Selection { anchor: 2, cursor: 2 },
-        Selection { anchor: 12, cursor: 18 },
-        Selection { anchor: 5, cursor: 5 },
-    ];
-    let merged = sortAndMergeSelections(raw, 20);
-    check(len(merged) == 3, "merged 5 raw selections into 3 clean disjoint ones");
-    check(selectionsShouldMerge(2, 2, 2, 2), "identical carets merge");
-    check(!selectionsShouldMerge(2, 2, 3, 3), "adjacent distinct carets stay distinct");
-    let (mlo, mhi) = mergeSelectionSpan(10, 14, 12, 18);
-    check(mlo == 10 && mhi == 18, "overlapping hull");
+  // 1. Kernel sort + dedup + overlap merge
+  let raw = [
+    Selection { anchor: 10, cursor: 14 },
+    Selection { anchor: 2, cursor: 2 },
+    Selection { anchor: 2, cursor: 2 },
+    Selection { anchor: 12, cursor: 18 },
+    Selection { anchor: 5, cursor: 5 },
+  ];
+  let merged = sortAndMergeSelections(raw, 20);
+  check(len(merged) == 3, "merged 5 raw selections into 3 clean disjoint ones");
+  check(selectionsShouldMerge(2, 2, 2, 2), "identical carets merge");
+  check(!selectionsShouldMerge(2, 2, 3, 3), "adjacent distinct carets stay distinct");
+  let (mlo, mhi) = mergeSelectionSpan(10, 14, 12, 18);
+  check(mlo == 10 && mhi == 18, "overlapping hull");
 
-    // 2. Cmd+D (select word -> add 2nd -> add 3rd) + atomic multi-cursor replace + single Undo/Redo
-    let buf = bufFromString("let foo = 1;\nlet foo = 2;\nlet foo = 3;");
-    bufSetSelection(buf, 5, 5); // inside first "foo"
-    check(bufSelectNextOccurrence(buf), "Cmd+D #1 selects word");
-    check(bufSelectionCount(buf) == 1 && bufSelectedText(buf) == "foo", "selected first foo");
-    check(bufSelectNextOccurrence(buf), "Cmd+D #2 adds second foo");
-    check(bufSelectionCount(buf) == 2, "2 cursors active");
-    check(bufSelectNextOccurrence(buf), "Cmd+D #3 adds third foo");
-    check(bufSelectionCount(buf) == 3, "3 cursors active");
+  // 2. Cmd+D (select word -> add 2nd -> add 3rd) + atomic multi-cursor replace + single Undo/Redo
+  let buf = bufFromString("let foo = 1;\nlet foo = 2;\nlet foo = 3;");
+  bufSetSelection(buf, 5, 5); // inside first "foo"
+  check(bufSelectNextOccurrence(buf), "Cmd+D #1 selects word");
+  check(bufSelectionCount(buf) == 1 && bufSelectedText(buf) == "foo", "selected first foo");
+  check(bufSelectNextOccurrence(buf), "Cmd+D #2 adds second foo");
+  check(bufSelectionCount(buf) == 2, "2 cursors active");
+  check(bufSelectNextOccurrence(buf), "Cmd+D #3 adds third foo");
+  check(bufSelectionCount(buf) == 3, "3 cursors active");
 
-    // Simultaneous edit at all 3 selections as ONE atomic transaction
-    bufInsertText(buf, "bar");
-    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "3-cursor simultaneous replace");
-    check(bufSelectionCount(buf) == 3, "still 3 cursors after insert");
-    bufInsertText(buf, "_x");
-    check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "3-cursor follow-up typing");
-    bufBackspace(buf);
-    check(bufText(buf) == "let bar_ = 1;\nlet bar_ = 2;\nlet bar_ = 3;", "3-cursor simultaneous backspace");
+  // Simultaneous edit at all 3 selections as ONE atomic transaction
+  bufInsertText(buf, "bar");
+  check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "3-cursor simultaneous replace");
+  check(bufSelectionCount(buf) == 3, "still 3 cursors after insert");
+  bufInsertText(buf, "_x");
+  check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "3-cursor follow-up typing");
+  bufBackspace(buf);
+  check(bufText(buf) == "let bar_ = 1;\nlet bar_ = 2;\nlet bar_ = 3;", "3-cursor simultaneous backspace");
 
-    // Single Undo reverses each multi-cursor transaction atomically!
-    check(bufUndo(buf), "atomic undo backspace");
-    check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "after atomic undo 1");
-    check(bufUndo(buf), "atomic undo _x");
-    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic undo 2");
-    check(bufUndo(buf), "atomic undo bar->foo");
-    check(bufText(buf) == "let foo = 1;\nlet foo = 2;\nlet foo = 3;", "after atomic undo 3 restores all 3 foos");
-    check(bufSelectionCount(buf) == 3, "restored all 3 selections on undo");
-    check(bufRedo(buf), "atomic redo bar");
-    check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic redo");
+  // Single Undo reverses each multi-cursor transaction atomically!
+  check(bufUndo(buf), "atomic undo backspace");
+  check(bufText(buf) == "let bar_x = 1;\nlet bar_x = 2;\nlet bar_x = 3;", "after atomic undo 1");
+  check(bufUndo(buf), "atomic undo _x");
+  check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic undo 2");
+  check(bufUndo(buf), "atomic undo bar->foo");
+  check(bufText(buf) == "let foo = 1;\nlet foo = 2;\nlet foo = 3;", "after atomic undo 3 restores all 3 foos");
+  check(bufSelectionCount(buf) == 3, "restored all 3 selections on undo");
+  check(bufRedo(buf), "atomic redo bar");
+  check(bufText(buf) == "let bar = 1;\nlet bar = 2;\nlet bar = 3;", "after atomic redo");
 
-    // 3. Cmd+K -> Cmd+D skips 2nd occurrence and selects 3rd!
-    let skipBuf = bufFromString("a x a y a z");
-    bufSetSelection(skipBuf, 0, 1); // first 'a'
-    check(bufSelectNextOccurrence(skipBuf), "add 2nd 'a'");
-    check(bufSkipAndSelectNextOccurrence(skipBuf), "Cmd+K->Cmd+D skips 2nd 'a' to 3rd 'a'");
-    check(bufSelectionCount(skipBuf) == 2, "still 2 selections (1st and 3rd)");
-    bufInsertText(skipBuf, "A");
-    check(bufText(skipBuf) == "A x a y A z", "2nd 'a' stayed untouched while 1st and 3rd replaced");
+  // 3. Cmd+K -> Cmd+D skips 2nd occurrence and selects 3rd!
+  let skipBuf = bufFromString("a x a y a z");
+  bufSetSelection(skipBuf, 0, 1); // first 'a'
+  check(bufSelectNextOccurrence(skipBuf), "add 2nd 'a'");
+  check(bufSkipAndSelectNextOccurrence(skipBuf), "Cmd+K->Cmd+D skips 2nd 'a' to 3rd 'a'");
+  check(bufSelectionCount(skipBuf) == 2, "still 2 selections (1st and 3rd)");
+  bufInsertText(skipBuf, "A");
+  check(bufText(skipBuf) == "A x a y A z", "2nd 'a' stayed untouched while 1st and 3rd replaced");
 
-    // 4. Cmd+Shift+L splits multi-line selection into line-end cursors + 1:1 multi-line paste
-    let ml = bufFromString("alpha\nbeta\ngamma");
-    bufSelectAll(ml);
-    bufSplitSelectionIntoLines(ml);
-    check(bufSelectionCount(ml) == 3, "Cmd+Shift+L creates 3 line-end cursors");
-    bufPasteText(ml, "1\n2\n3");
-    check(bufText(ml) == "alpha1\nbeta2\ngamma3", "1:1 Sublime multi-cursor line paste");
+  // 4. Cmd+Shift+L splits multi-line selection into line-end cursors + 1:1 multi-line paste
+  let ml = bufFromString("alpha\nbeta\ngamma");
+  bufSelectAll(ml);
+  bufSplitSelectionIntoLines(ml);
+  check(bufSelectionCount(ml) == 3, "Cmd+Shift+L creates 3 line-end cursors");
+  bufPasteText(ml, "1\n2\n3");
+  check(bufText(ml) == "alpha1\nbeta2\ngamma3", "1:1 Sublime multi-cursor line paste");
 
-    // 5. Alt+Click toggles cursors on/off & Esc collapses back to primary
-    bufCollapseToPrimary(ml);
-    check(bufSelectionCount(ml) == 1, "Esc collapses to 1 cursor");
-    bufToggleCursorAt(ml, 0);
-    check(bufSelectionCount(ml) == 2, "Alt+Click adds 2nd cursor");
-    bufToggleCursorAt(ml, 0);
-    check(bufSelectionCount(ml) == 1, "Alt+Click on existing cursor removes it")
+  // 5. Alt+Click toggles cursors on/off & Esc collapses back to primary
+  bufCollapseToPrimary(ml);
+  check(bufSelectionCount(ml) == 1, "Esc collapses to 1 cursor");
+  bufToggleCursorAt(ml, 0);
+  check(bufSelectionCount(ml) == 2, "Alt+Click adds 2nd cursor");
+  bufToggleCursorAt(ml, 0);
+  check(bufSelectionCount(ml) == 1, "Alt+Click on existing cursor removes it")
 }
 
 def testVimModeGoldenCore(): Void = {
-    let saved = cell 0;
-    let closedForce = cell (-1);
-    let jumpedLine = cell 0;
-    let cb = VimCallbacks {
-        saveFile: () -> { saved <- @saved + 1; true },
-        closeTab: force -> { closedForce <- if (force) 1 else 0 },
-        jumpToLine: ln -> { jumpedLine <- ln },
-        notify: _ -> (),
-        viewportLines: () -> 20,
-    };
+  let saved = cell 0;
+  let closedForce = cell (-1);
+  let jumpedLine = cell 0;
+  let cb = VimCallbacks {
+    saveFile: () -> { saved <- @saved + 1; true },
+    closeTab: force -> { closedForce <- if (force) 1 else 0 },
+    jumpToLine: ln -> { jumpedLine <- ln },
+    notify: _ -> (),
+    viewportLines: () -> 20,
+  };
 
-    let v = vimStateNew();
-    vimSetEnabled(v, true);
-    check(!vimAllowsIme(true, VimNormal), "Normal mode suppresses IME");
-    check(vimAllowsIme(true, VimInsert), "Insert mode allows IME");
-    check(vimUsesBlockCursor(true, VimNormal), "Normal mode uses block cursor");
-    check(!vimUsesBlockCursor(true, VimInsert), "Insert mode uses bar cursor");
+  let v = vimStateNew();
+  vimSetEnabled(v, true);
+  check(!vimAllowsIme(true, VimNormal), "Normal mode suppresses IME");
+  check(vimAllowsIme(true, VimInsert), "Insert mode allows IME");
+  check(vimUsesBlockCursor(true, VimNormal), "Normal mode uses block cursor");
+  check(!vimUsesBlockCursor(true, VimInsert), "Insert mode uses bar cursor");
 
-    let send = (buf, k: String) -> {
-        let _ = vimHandleKey(v, buf, k, false, false, false, cb);
-        ()
-    };
+  let send = (buf, k: String) -> {
+    let _ = vimHandleKey(v, buf, k, false, false, false, cb);
+    ()
+  };
 
-    // 1. Counts + Motions (`w`, `e`, `b`, `0`, `^`, `$`, `gg`, `G`, `%`, `f`/`t`/`;`/`,`)
-    let mb = bufFromString("  let val = fn(a, (b + c));\nsecond line\n\npara two");
-    send(mb, "^");
-    check(bufCursor(mb) == 2, "^ moves to first non-blank");
-    send(mb, "2");
-    send(mb, "w");
-    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "=", "2w lands on '='");
-    send(mb, "f");
-    send(mb, "(");
-    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "(", "f( jumps to '('");
-    send(mb, "%");
-    check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == ")", "% jumps to matching outer ')'");
-    send(mb, "}");
-    check(bufCursor(mb) > 28, "} jumps to next paragraph");
-    send(mb, "g");
-    send(mb, "g");
-    check(bufCursor(mb) == 2, "gg jumps to line 1 first non-blank");
-    send(mb, "G");
-    let (gLn, _) = bufOffsetToLineCol(mb, bufCursor(mb));
-    check(gLn == 3, "G jumps to last line");
+  // 1. Counts + Motions (`w`, `e`, `b`, `0`, `^`, `$`, `gg`, `G`, `%`, `f`/`t`/`;`/`,`)
+  let mb = bufFromString("  let val = fn(a, (b + c));\nsecond line\n\npara two");
+  send(mb, "^");
+  check(bufCursor(mb) == 2, "^ moves to first non-blank");
+  send(mb, "2");
+  send(mb, "w");
+  check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "=", "2w lands on '='");
+  send(mb, "f");
+  send(mb, "(");
+  check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == "(", "f( jumps to '('");
+  send(mb, "%");
+  check(bufSlice(mb, bufCursor(mb), bufCursor(mb) + 1) == ")", "% jumps to matching outer ')'");
+  send(mb, "}");
+  check(bufCursor(mb) > 28, "} jumps to next paragraph");
+  send(mb, "g");
+  send(mb, "g");
+  check(bufCursor(mb) == 2, "gg jumps to line 1 first non-blank");
+  send(mb, "G");
+  let (gLn, _) = bufOffsetToLineCol(mb, bufCursor(mb));
+  check(gLn == 3, "G jumps to last line");
 
-    // 2. Text Objects (`diw`, `ci"`, `di(`, `da[`) + `.` Dot-Repeat!
-    let tb = bufFromString("say(\"hello world\") and [1, 2] plus foo bar");
-    bufSetSelection(tb, 7, 7); // inside "hello world"
-    send(tb, "c");
-    send(tb, "i");
-    send(tb, "\"");
-    check(vimCurrentMode(v) == VimInsert, "ci\" enters Insert mode");
-    bufInsertText(tb, "tamp");
-    vimRecordInsertText(v, "tamp");
-    send(tb, "Escape");
-    check(vimCurrentMode(v) == VimNormal, "Escape returns to Normal");
-    check(bufText(tb) == "say(\"tamp\") and [1, 2] plus foo bar", "ci\" replaced inside quotes");
+  // 2. Text Objects (`diw`, `ci"`, `di(`, `da[`) + `.` Dot-Repeat!
+  let tb = bufFromString("say(\"hello world\") and [1, 2] plus foo bar");
+  bufSetSelection(tb, 7, 7); // inside "hello world"
+  send(tb, "c");
+  send(tb, "i");
+  send(tb, "\"");
+  check(vimCurrentMode(v) == VimInsert, "ci\" enters Insert mode");
+  bufInsertText(tb, "tamp");
+  vimRecordInsertText(v, "tamp");
+  send(tb, "Escape");
+  check(vimCurrentMode(v) == VimNormal, "Escape returns to Normal");
+  check(bufText(tb) == "say(\"tamp\") and [1, 2] plus foo bar", "ci\" replaced inside quotes");
 
-    // `da[` deletes `[1, 2]` including brackets
-    bufSetSelection(tb, 19, 19);
-    send(tb, "d");
-    send(tb, "a");
-    send(tb, "[");
-    check(bufText(tb) == "say(\"tamp\") and  plus foo bar", "da[ deleted brackets and contents");
+  // `da[` deletes `[1, 2]` including brackets
+  bufSetSelection(tb, 19, 19);
+  send(tb, "d");
+  send(tb, "a");
+  send(tb, "[");
+  check(bufText(tb) == "say(\"tamp\") and  plus foo bar", "da[ deleted brackets and contents");
 
-    // `diw` + `.` dot-repeat on next word!
-    let db = bufFromString("one two three");
-    bufSetSelection(db, 0, 0);
-    send(db, "d");
-    send(db, "w");
-    check(bufText(db) == "two three", "dw deleted first word");
-    send(db, ".");
-    check(bufText(db) == "three", "dot-repeat replayed dw");
+  // `diw` + `.` dot-repeat on next word!
+  let db = bufFromString("one two three");
+  bufSetSelection(db, 0, 0);
+  send(db, "d");
+  send(db, "w");
+  check(bufText(db) == "two three", "dw deleted first word");
+  send(db, ".");
+  check(bufText(db) == "three", "dot-repeat replayed dw");
 
-    // 3. `dd`, `yy`, `p`, `P`, `x`, `r<ch>`, `J`, `u`, `Ctrl+r`
-    let eb = bufFromString("line1\nline2\nline3");
-    bufSetSelection(eb, 0, 0);
-    send(eb, "y");
-    send(eb, "y");
-    send(eb, "p");
-    check(bufText(eb) == "line1\nline1\nline2\nline3", "yy + p duplicates line below");
-    send(eb, "d");
-    send(eb, "d");
-    check(bufText(eb) == "line1\nline2\nline3", "dd deletes duplicated line");
-    send(eb, "r");
-    send(eb, "L");
-    check(bufGetLine(eb, 1) == "Line2", "rL replaces single char");
-    send(eb, "J");
-    check(bufText(eb) == "line1\nLine2 line3", "J joins lines with space");
-    send(eb, "u");
-    check(bufText(eb) == "line1\nLine2\nline3", "u undoes J");
-    let _ = vimHandleKey(v, eb, "r", false, true, false, cb); // Ctrl+r redo
-    check(bufText(eb) == "line1\nLine2 line3", "Ctrl+r redoes J");
+  // 3. `dd`, `yy`, `p`, `P`, `x`, `r<ch>`, `J`, `u`, `Ctrl+r`
+  let eb = bufFromString("line1\nline2\nline3");
+  bufSetSelection(eb, 0, 0);
+  send(eb, "y");
+  send(eb, "y");
+  send(eb, "p");
+  check(bufText(eb) == "line1\nline1\nline2\nline3", "yy + p duplicates line below");
+  send(eb, "d");
+  send(eb, "d");
+  check(bufText(eb) == "line1\nline2\nline3", "dd deletes duplicated line");
+  send(eb, "r");
+  send(eb, "L");
+  check(bufGetLine(eb, 1) == "Line2", "rL replaces single char");
+  send(eb, "J");
+  check(bufText(eb) == "line1\nLine2 line3", "J joins lines with space");
+  send(eb, "u");
+  check(bufText(eb) == "line1\nLine2\nline3", "u undoes J");
+  let _ = vimHandleKey(v, eb, "r", false, true, false, cb); // Ctrl+r redo
+  check(bufText(eb) == "line1\nLine2 line3", "Ctrl+r redoes J");
 
-    // 4. Visual mode (`v` + `w` + `d`) & Command-line (`:w`, `:2`, `:q!`, `/search` + `n`)
-    let vb = bufFromString("alpha beta gamma\nsecond beta line");
-    bufSetSelection(vb, 0, 0);
-    send(vb, "v");
-    check(vimCurrentMode(v) == VimVisualChar, "v enters VisualChar");
-    send(vb, "e");
-    send(vb, "d");
-    check(vimCurrentMode(v) == VimNormal, "d in Visual returns to Normal");
-    check(bufGetLine(vb, 0) == " beta gamma", "Visual ve+d deleted 'alpha'");
+  // 4. Visual mode (`v` + `w` + `d`) & Command-line (`:w`, `:2`, `:q!`, `/search` + `n`)
+  let vb = bufFromString("alpha beta gamma\nsecond beta line");
+  bufSetSelection(vb, 0, 0);
+  send(vb, "v");
+  check(vimCurrentMode(v) == VimVisualChar, "v enters VisualChar");
+  send(vb, "e");
+  send(vb, "d");
+  check(vimCurrentMode(v) == VimNormal, "d in Visual returns to Normal");
+  check(bufGetLine(vb, 0) == " beta gamma", "Visual ve+d deleted 'alpha'");
 
-    // `/beta` + Enter + `n`
-    send(vb, "/");
-    check(vimCurrentMode(v) == VimSearch, "/ enters VimSearch");
-    send(vb, "b"); send(vb, "e"); send(vb, "t"); send(vb, "a");
-    send(vb, "Enter");
-    check(bufCursor(vb) == 1, "/beta jumped to 1st match");
-    send(vb, "n");
-    check(bufCursor(vb) > 12, "n jumped to 2nd match on line 2");
+  // `/beta` + Enter + `n`
+  send(vb, "/");
+  check(vimCurrentMode(v) == VimSearch, "/ enters VimSearch");
+  send(vb, "b"); send(vb, "e"); send(vb, "t"); send(vb, "a");
+  send(vb, "Enter");
+  check(bufCursor(vb) == 1, "/beta jumped to 1st match");
+  send(vb, "n");
+  check(bufCursor(vb) > 12, "n jumped to 2nd match on line 2");
 
-    // `:w`, `:2`, `:q!`
-    send(vb, ":"); send(vb, "w"); send(vb, "Enter");
-    check(@saved == 1, ":w invoked saveFile");
-    send(vb, ":"); send(vb, "2"); send(vb, "Enter");
-    check(@jumpedLine == 2, ":2 invoked jumpToLine(2)");
-    send(vb, ":"); send(vb, "q"); send(vb, "!"); send(vb, "Enter");
-    check(@closedForce == 1, ":q! invoked force closeTab")
+  // `:w`, `:2`, `:q!`
+  send(vb, ":"); send(vb, "w"); send(vb, "Enter");
+  check(@saved == 1, ":w invoked saveFile");
+  send(vb, ":"); send(vb, "2"); send(vb, "Enter");
+  check(@jumpedLine == 2, ":2 invoked jumpToLine(2)");
+  send(vb, ":"); send(vb, "q"); send(vb, "!"); send(vb, "Enter");
+  check(@closedForce == 1, ":q! invoked force closeTab")
 }
 
 def testCodeMinimapGeometry(): Void = {
-    // 1. Auto-collapse width rule
-    check(editorMinimapWidth(960.0, true) == 74.0, "minimap visible at wide width");
-    check(editorMinimapWidth(420.0, true) == 0.0, "minimap auto-collapses when split pane is narrow");
-    check(editorMinimapWidth(960.0, false) == 0.0, "minimap hides when toggled off");
+  // 1. Auto-collapse width rule
+  check(editorMinimapWidth(960.0, true) == 74.0, "minimap visible at wide width");
+  check(editorMinimapWidth(420.0, true) == 0.0, "minimap auto-collapses when split pane is narrow");
+  check(editorMinimapWidth(960.0, false) == 0.0, "minimap hides when toggled off");
 
-    // 2. Uniform sampling on 100,000-line file stays strictly monotonic & bounded
-    let lastLn = for (slot = 0, prev = -1) {
-        if (slot < 240) {
-            let ln = minimapSampleLine(slot, 240, 100000);
-            check(ln >= 0 && ln < 100000 && ln >= prev, "minimap sample monotonic & in bounds");
-            continue(slot + 1, ln)
-        } else prev
-    };
-    check(lastLn > 99000, "minimap reaches end of 100k-line document");
+  // 2. Uniform sampling on 100,000-line file stays strictly monotonic & bounded
+  let lastLn = for (slot = 0, prev = -1) {
+    if (slot < 240) {
+      let ln = minimapSampleLine(slot, 240, 100000);
+      check(ln >= 0 && ln < 100000 && ln >= prev, "minimap sample monotonic & in bounds");
+      continue(slot + 1, ln)
+    } else prev
+  };
+  check(lastLn > 99000, "minimap reaches end of 100k-line document");
 
-    // 3. Viewport slider & click-to-scroll mapping
-    let (sy0, sh0) = minimapSliderGeom(0, 700, 210000, 700, 24);
-    check(sy0 == 0 && sh0 == 24, "slider at top clamps to minSliderH=24");
-    let (syMid, shMid) = minimapSliderGeom(104650, 700, 210000, 700, 24);
-    check(syMid > 300 && syMid + shMid <= 700, "slider at midpoint stays inside track");
-    let scrolled = minimapClickToScrollY(350, 700, 24, 210000, 700);
-    check(scrolled > 90000 && scrolled < 120000, "minimap mid-click scrolls to document middle");
-    let bottomScroll = minimapClickToScrollY(700, 700, 24, 210000, 700);
-    check(bottomScroll == 209300, "minimap bottom-click reaches exact maxScroll")
+  // 3. Viewport slider & click-to-scroll mapping
+  let (sy0, sh0) = minimapSliderGeom(0, 700, 210000, 700, 24);
+  check(sy0 == 0 && sh0 == 24, "slider at top clamps to minSliderH=24");
+  let (syMid, shMid) = minimapSliderGeom(104650, 700, 210000, 700, 24);
+  check(syMid > 300 && syMid + shMid <= 700, "slider at midpoint stays inside track");
+  let scrolled = minimapClickToScrollY(350, 700, 24, 210000, 700);
+  check(scrolled > 90000 && scrolled < 120000, "minimap mid-click scrolls to document middle");
+  let bottomScroll = minimapClickToScrollY(700, 700, 24, 210000, 700);
+  check(bottomScroll == 209300, "minimap bottom-click reaches exact maxScroll")
 }
 
 def testStructuredJsonYamlToml(): Void = {
-    check(detectStructuredFormat("config.json") == FmtJson, "detect json");
-    check(detectStructuredFormat("deploy.yaml") == FmtYaml, "detect yaml");
-    check(detectStructuredFormat("ci.yml") == FmtYaml, "detect yml");
-    check(detectStructuredFormat("sidra.toml") == FmtToml, "detect toml");
+  check(detectStructuredFormat("config.json") == FmtJson, "detect json");
+  check(detectStructuredFormat("deploy.yaml") == FmtYaml, "detect yaml");
+  check(detectStructuredFormat("ci.yml") == FmtYaml, "detect yml");
+  check(detectStructuredFormat("sidra.toml") == FmtToml, "detect toml");
 
-    let jsonSrc = "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"ports\": [8080, 8443]\n  },\n  \"debug\": true\n}";
-    match parseStructured(FmtJson, jsonSrc) {
-        Err(e) -> panic("valid JSON failed: " + e.message),
-        Ok(root) -> {
-            let expAll = setAllStructuredExpanded(root, true);
-            let rows = flattenStructuredTree(root, expAll, "");
-            check(vecLen(rows) == 7, "JSON total flattened rows");
-            let foundPort0 = for (i = 0, found = false) {
-                if (i < vecLen(rows)) {
-                    let hit = match vecGet(rows, i) {
-                        Some(r) if (r.path == "root.server.ports[0]") -> {
-                            check(r.line == 4, "JSON ports[0] exact line 4");
-                            check(r.rawValue == "8080", "JSON ports[0] value");
-                            true
-                        },
-                        _ -> false,
-                    };
-                    continue(i + 1, found || hit)
-                } else found
-            };
-            check(foundPort0, "found root.server.ports[0]");
-            let filtered = flattenStructuredTree(root, mapNew(), "8443");
-            check(vecLen(filtered) >= 3, "JSON filter includes ancestor chain to 8443")
-        },
-    };
-    match parseStructured(FmtJson, "{\n  \"bad\": [1, 2,\n}") {
-        Ok(_) -> panic("malformed JSON should fail"),
-        Err(e) -> check(e.line >= 2, "JSON parse error reports accurate line"),
-    };
+  let jsonSrc = "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"ports\": [8080, 8443]\n  },\n  \"debug\": true\n}";
+  match parseStructured(FmtJson, jsonSrc) {
+    Err(e) -> panic("valid JSON failed: " + e.message),
+    Ok(root) -> {
+      let expAll = setAllStructuredExpanded(root, true);
+      let rows = flattenStructuredTree(root, expAll, "");
+      check(vecLen(rows) == 7, "JSON total flattened rows");
+      let foundPort0 = for (i = 0, found = false) {
+        if (i < vecLen(rows)) {
+          let hit = match vecGet(rows, i) {
+            Some(r) if (r.path == "root.server.ports[0]") -> {
+              check(r.line == 4, "JSON ports[0] exact line 4");
+              check(r.rawValue == "8080", "JSON ports[0] value");
+              true
+            },
+            _ -> false,
+          };
+          continue(i + 1, found || hit)
+        } else found
+      };
+      check(foundPort0, "found root.server.ports[0]");
+      let filtered = flattenStructuredTree(root, mapNew(), "8443");
+      check(vecLen(filtered) >= 3, "JSON filter includes ancestor chain to 8443")
+    },
+  };
+  match parseStructured(FmtJson, "{\n  \"bad\": [1, 2,\n}") {
+    Ok(_) -> panic("malformed JSON should fail"),
+    Err(e) -> check(e.line >= 2, "JSON parse error reports accurate line"),
+  };
 
-    let yamlSrc = "# App config\nname: tamp\nserver:\n  ports: [80, 443]\n  tls: true\nroutes:\n  - path: /api\n    timeout: 30\n  - path: /health\n    timeout: 5\nnotes: |\n  line one\n  line two\n";
-    match parseStructured(FmtYaml, yamlSrc) {
-        Err(e) -> panic("valid YAML failed at L" + intToStr(e.line) + ": " + e.message),
-        Ok(root) -> {
-            let expAll = setAllStructuredExpanded(root, true);
-            let rows = flattenStructuredTree(root, expAll, "");
-            let (foundRoute, foundNotes) = for (i = 0, fr = false, fn_ = false) {
-                if (i < vecLen(rows)) {
-                    let (hr, hn) = match vecGet(rows, i) {
-                        Some(r) if (r.path == "root.routes[1].path") -> {
-                            check(r.rawValue == "/health", "YAML seq-map value");
-                            check(r.line == 9, "YAML exact line 9");
-                            (true, false)
-                        },
-                        Some(r) if (r.path == "root.notes") -> {
-                            check(strContains(r.rawValue, "line one") && strContains(r.rawValue, "line two"), "YAML block scalar");
-                            (false, true)
-                        },
-                        _ -> (false, false),
-                    };
-                    continue(i + 1, fr || hr, fn_ || hn)
-                } else (fr, fn_)
-            };
-            check(foundRoute, "found YAML root.routes[1].path");
-            check(foundNotes, "found YAML block scalar")
-        },
-    };
-    match parseStructured(FmtYaml, "a: 1\n\tb: 2\n") {
-        Ok(_) -> panic("tab-indented YAML should fail"),
-        Err(e) -> check(e.line == 2, "YAML tab error reports line 2"),
-    };
+  let yamlSrc = "# App config\nname: tamp\nserver:\n  ports: [80, 443]\n  tls: true\nroutes:\n  - path: /api\n    timeout: 30\n  - path: /health\n    timeout: 5\nnotes: |\n  line one\n  line two\n";
+  match parseStructured(FmtYaml, yamlSrc) {
+    Err(e) -> panic("valid YAML failed at L" + intToStr(e.line) + ": " + e.message),
+    Ok(root) -> {
+      let expAll = setAllStructuredExpanded(root, true);
+      let rows = flattenStructuredTree(root, expAll, "");
+      let (foundRoute, foundNotes) = for (i = 0, fr = false, fn_ = false) {
+        if (i < vecLen(rows)) {
+          let (hr, hn) = match vecGet(rows, i) {
+            Some(r) if (r.path == "root.routes[1].path") -> {
+              check(r.rawValue == "/health", "YAML seq-map value");
+              check(r.line == 9, "YAML exact line 9");
+              (true, false)
+            },
+            Some(r) if (r.path == "root.notes") -> {
+              check(strContains(r.rawValue, "line one") && strContains(r.rawValue, "line two"), "YAML block scalar");
+              (false, true)
+            },
+            _ -> (false, false),
+          };
+          continue(i + 1, fr || hr, fn_ || hn)
+        } else (fr, fn_)
+      };
+      check(foundRoute, "found YAML root.routes[1].path");
+      check(foundNotes, "found YAML block scalar")
+    },
+  };
+  match parseStructured(FmtYaml, "a: 1\n\tb: 2\n") {
+    Ok(_) -> panic("tab-indented YAML should fail"),
+    Err(e) -> check(e.line == 2, "YAML tab error reports line 2"),
+  };
 
-    let tomlSrc = "name = \"tamp\"\n\n[server]\nhost = \"localhost\"\nport = 9000\n\n[[routes]]\npath = \"/v1\"\n";
-    match parseStructured(FmtToml, tomlSrc) {
-        Err(e) -> panic("valid TOML failed: " + e.message),
-        Ok(root) -> {
-            let expAll = setAllStructuredExpanded(root, true);
-            let rows = flattenStructuredTree(root, expAll, "");
-            let foundPort = for (i = 0, found = false) {
-                if (i < vecLen(rows)) {
-                    let hit = match vecGet(rows, i) {
-                        Some(r) if (r.path == "root.server.port") -> {
-                            check(r.line == 5, "TOML server.port exact line 5");
-                            check(r.rawValue == "9000", "TOML server.port value");
-                            true
-                        },
-                        _ -> false,
-                    };
-                    continue(i + 1, found || hit)
-                } else found
-            };
-            check(foundPort, "found TOML root.server.port")
-        },
-    };
-    match parseStructured(FmtToml, "name = \"unterminated\n") {
-        Ok(_) -> panic("malformed TOML should fail"),
-        Err(e) -> check(e.line == 1, "TOML error reports line 1"),
-    }
+  let tomlSrc = "name = \"tamp\"\n\n[server]\nhost = \"localhost\"\nport = 9000\n\n[[routes]]\npath = \"/v1\"\n";
+  match parseStructured(FmtToml, tomlSrc) {
+    Err(e) -> panic("valid TOML failed: " + e.message),
+    Ok(root) -> {
+      let expAll = setAllStructuredExpanded(root, true);
+      let rows = flattenStructuredTree(root, expAll, "");
+      let foundPort = for (i = 0, found = false) {
+        if (i < vecLen(rows)) {
+          let hit = match vecGet(rows, i) {
+            Some(r) if (r.path == "root.server.port") -> {
+              check(r.line == 5, "TOML server.port exact line 5");
+              check(r.rawValue == "9000", "TOML server.port value");
+              true
+            },
+            _ -> false,
+          };
+          continue(i + 1, found || hit)
+        } else found
+      };
+      check(foundPort, "found TOML root.server.port")
+    },
+  };
+  match parseStructured(FmtToml, "name = \"unterminated\n") {
+    Ok(_) -> panic("malformed TOML should fail"),
+    Err(e) -> check(e.line == 1, "TOML error reports line 1"),
+  }
 }
 
 def testLargeFilePerformance(): Void = {
-    let b = bytesNew();
-    for (i = 0) {
-        if (i < 100000) {
-            bytesPushStr(b, "  \"item_");
-            bytesPushStr(b, intToStr(i));
-            bytesPushStr(b, "\": {\"id\": ");
-            bytesPushStr(b, intToStr(i));
-            bytesPushStr(b, ", \"active\": true},\n");
-            continue(i + 1)
-        } else ()
-    };
-    let bigText = bytesToString(b);
-    let bigBytes = strLen(bigText);
+  let b = bytesNew();
+  for (i = 0) {
+    if (i < 100000) {
+      bytesPushStr(b, "  \"item_");
+      bytesPushStr(b, intToStr(i));
+      bytesPushStr(b, "\": {\"id\": ");
+      bytesPushStr(b, intToStr(i));
+      bytesPushStr(b, ", \"active\": true},\n");
+      continue(i + 1)
+    } else ()
+  };
+  let bigText = bytesToString(b);
+  let bigBytes = strLen(bigText);
 
-    let t0 = monotonicNanos();
-    let buf = bufFromString(bigText);
-    let lc = bufLineCount(buf);
-    let tOpenMs = (monotonicNanos() - t0) / 1000000;
-    check(lc == 100001, "100k line count");
+  let t0 = monotonicNanos();
+  let buf = bufFromString(bigText);
+  let lc = bufLineCount(buf);
+  let tOpenMs = (monotonicNanos() - t0) / 1000000;
+  check(lc == 100001, "100k line count");
 
-    let t1 = monotonicNanos();
-    let (vLo, vHi) = visibleLineRange(50000 * 21, 840, 21, lc, 2);
-    let hlCache = lineHighlightCacheNew();
-    let visChars = for (ln = vLo, chars = 0) {
-        if (ln < vHi) {
-            let s = bufGetLine(buf, ln);
-            let _ = highlightVisibleLine(hlCache, 0, "json", ln, s);
-            continue(ln + 1, chars + strLen(s))
-        } else chars
-    };
-    let tViewportUs = (monotonicNanos() - t1) / 1000;
-    check(visChars > 1000, "viewport read non-empty");
+  let t1 = monotonicNanos();
+  let (vLo, vHi) = visibleLineRange(50000 * 21, 840, 21, lc, 2);
+  let hlCache = lineHighlightCacheNew();
+  let visChars = for (ln = vLo, chars = 0) {
+    if (ln < vHi) {
+      let s = bufGetLine(buf, ln);
+      let _ = highlightVisibleLine(hlCache, 0, "json", ln, s);
+      continue(ln + 1, chars + strLen(s))
+    } else chars
+  };
+  let tViewportUs = (monotonicNanos() - t1) / 1000;
+  check(visChars > 1000, "viewport read non-empty");
 
-    // Measure 240-slot minimap uniform sample pass on 100k-line file
-    let tMm0 = monotonicNanos();
-    let mmHits = for (ms = 0, hits = 0) {
-        if (ms < 240) {
-            let sln = minimapSampleLine(ms, 240, lc);
-            let line = bufGetLine(buf, sln);
-            continue(ms + 1, if (strLen(line) > 0) hits + 1 else hits)
-        } else hits
-    };
-    let tMinimapUs = (monotonicNanos() - tMm0) / 1000;
-    check(mmHits > 200, "minimap sampled non-empty lines");
+  // Measure 240-slot minimap uniform sample pass on 100k-line file
+  let tMm0 = monotonicNanos();
+  let mmHits = for (ms = 0, hits = 0) {
+    if (ms < 240) {
+      let sln = minimapSampleLine(ms, 240, lc);
+      let line = bufGetLine(buf, sln);
+      continue(ms + 1, if (strLen(line) > 0) hits + 1 else hits)
+    } else hits
+  };
+  let tMinimapUs = (monotonicNanos() - tMm0) / 1000;
+  check(mmHits > 200, "minimap sampled non-empty lines");
 
-    let t2 = monotonicNanos();
-    let midOff = bufLineColToOffset(buf, 50000, 4);
-    bufSetSelection(buf, midOff, midOff);
-    bufInsertText(buf, "edited_");
-    let _ = bufUndo(buf);
-    let tEditMs = (monotonicNanos() - t2) / 1000000;
+  let t2 = monotonicNanos();
+  let midOff = bufLineColToOffset(buf, 50000, 4);
+  bufSetSelection(buf, midOff, midOff);
+  bufInsertText(buf, "edited_");
+  let _ = bufUndo(buf);
+  let tEditMs = (monotonicNanos() - t2) / 1000000;
 
-    let jb = bytesNew();
-    bytesPushStr(jb, "{\n  \"records\": [\n");
-    for (j = 0) {
-        if (j < 2000) {
-            bytesPushStr(jb, "    {\"id\": ");
-            bytesPushStr(jb, intToStr(j));
-            bytesPushStr(jb, ", \"name\": \"node_");
-            bytesPushStr(jb, intToStr(j));
-            bytesPushStr(jb, "\", \"ok\": true}");
-            if (j + 1 < 2000) { bytesPushStr(jb, ",\n") } else { bytesPushStr(jb, "\n") };
-            continue(j + 1)
-        } else ()
-    };
-    bytesPushStr(jb, "  ]\n}");
-    let bigJson = bytesToString(jb);
-    let t3 = monotonicNanos();
-    match parseStructured(FmtJson, bigJson) {
-        Err(e) -> panic("big JSON parse failed: " + e.message),
-        Ok(root) -> {
-            let rows = flattenStructuredTree(root, mapNew(), "");
-            let totalNodes = countStructuredNodes(root);
-            let tJsonMs = (monotonicNanos() - t3) / 1000000;
-            check(totalNodes > 8000, "big JSON node count");
-            check(vecLen(rows) > 1000, "big JSON flattened rows");
-            printLn(
-                "[perf] 100k-line (" + intToStr(bigBytes / 1024) + " KB) open+index=" + intToStr(tOpenMs)
-                + "ms, 40-line viewport=" + intToStr(tViewportUs)
-                + "us, 240-slot minimap=" + intToStr(tMinimapUs)
-                + "us, mid-edit+undo=" + intToStr(tEditMs)
-                + "ms | 2k-record JSON parse+flatten=" + intToStr(tJsonMs) + "ms"
-            )
-        },
-    }
+  let jb = bytesNew();
+  bytesPushStr(jb, "{\n  \"records\": [\n");
+  for (j = 0) {
+    if (j < 2000) {
+      bytesPushStr(jb, "    {\"id\": ");
+      bytesPushStr(jb, intToStr(j));
+      bytesPushStr(jb, ", \"name\": \"node_");
+      bytesPushStr(jb, intToStr(j));
+      bytesPushStr(jb, "\", \"ok\": true}");
+      if (j + 1 < 2000) { bytesPushStr(jb, ",\n") } else { bytesPushStr(jb, "\n") };
+      continue(j + 1)
+    } else ()
+  };
+  bytesPushStr(jb, "  ]\n}");
+  let bigJson = bytesToString(jb);
+  let t3 = monotonicNanos();
+  match parseStructured(FmtJson, bigJson) {
+    Err(e) -> panic("big JSON parse failed: " + e.message),
+    Ok(root) -> {
+      let rows = flattenStructuredTree(root, mapNew(), "");
+      let totalNodes = countStructuredNodes(root);
+      let tJsonMs = (monotonicNanos() - t3) / 1000000;
+      check(totalNodes > 8000, "big JSON node count");
+      check(vecLen(rows) > 1000, "big JSON flattened rows");
+      printLn(
+        "[perf] 100k-line (" + intToStr(bigBytes / 1024) + " KB) open+index=" + intToStr(tOpenMs)
+        + "ms, 40-line viewport=" + intToStr(tViewportUs)
+        + "us, 240-slot minimap=" + intToStr(tMinimapUs)
+        + "us, mid-edit+undo=" + intToStr(tEditMs)
+        + "ms | 2k-record JSON parse+flatten=" + intToStr(tJsonMs) + "ms"
+      )
+    },
+  }
 }
 
 def testHeadlessUiSmoke(): Void = {
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let _ = appOpenVirtual(app, "sample.json", "{\n  \"app\": \"tamp\",\n  \"ports\": [8080, 9090]\n}");
-    let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\nenv_backup: prod\n");
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let _ = appOpenVirtual(app, "sample.json", "{\n  \"app\": \"tamp\",\n  \"ports\": [8080, 9090]\n}");
+  let _ = appOpenVirtual(app, "deploy.yaml", "env: prod\nreplicas: 3\nenv_backup: prod\n");
 
-    let measureStub = (s: String, sz: Float) -> intToFloat(strLen(s)) * sz * 0.6;
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub, () -> false, () -> false));
-    let fb0 = testerFrame(t);
-    check(fb0.opCount > 0, "initial UI frame emitted GPU ops");
+  let measureStub = (s: String, sz: Float) -> intToFloat(strLen(s)) * sz * 0.6;
+  let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, measureStub, () -> false, () -> false));
+  let fb0 = testerFrame(t);
+  check(fb0.opCount > 0, "initial UI frame emitted GPU ops");
 
-    // Toggle Vim Mode from status bar pill
-    check(testerClickTag(t, "tamp-vim-toggle"), "click VIM toggle");
-    let _ = testerStep(t);
-    check(peek(app.vim.enabled), "Vim Mode enabled via UI");
+  // Toggle Vim Mode from status bar pill
+  check(testerClickTag(t, "tamp-vim-toggle"), "click VIM toggle");
+  let _ = testerStep(t);
+  check(peek(app.vim.enabled), "Vim Mode enabled via UI");
 
-    // Trigger Cmd+D multi-select twice on "prod"
-    let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> ":"
-    let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> "prod"
-    appSelectNextOccurrence(app);
-    appSelectNextOccurrence(app);
-    check(peek(app.cursorCount) == 2, "2 multi-cursors synced to status bar");
-    let _ = testerStep(t);
+  // Trigger Cmd+D multi-select twice on "prod"
+  let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> ":"
+  let _ = appHandleEditorKey(app, "w", false, false); // Vim w -> "prod"
+  appSelectNextOccurrence(app);
+  appSelectNextOccurrence(app);
+  check(peek(app.cursorCount) == 2, "2 multi-cursors synced to status bar");
+  let _ = testerStep(t);
 
-    // Toggle Minimap off & back on via Cmd+M
-    let _ = appHandleEditorKeyEx(app, "m", false, false, true);
-    check(!peek(app.showMinimap), "Cmd+M hid minimap");
-    let _ = appHandleEditorKeyEx(app, "m", false, false, true);
-    check(peek(app.showMinimap), "Cmd+M restored minimap");
+  // Toggle Minimap off & back on via Cmd+M
+  let _ = appHandleEditorKeyEx(app, "m", false, false, true);
+  check(!peek(app.showMinimap), "Cmd+M hid minimap");
+  let _ = appHandleEditorKeyEx(app, "m", false, false, true);
+  check(peek(app.showMinimap), "Cmd+M restored minimap");
 
-    // Switch to Split / Structured / Source modes
-    check(testerClickTag(t, "tamp-mode-split"), "click Split mode");
-    let _ = testerStep(t);
-    match appActiveTab(app) {
-        Some(tab) -> check(peek(tab.viewMode) == ModeSplit, "active tab switched to ModeSplit"),
-        None -> panic("missing active tab"),
-    };
-    check(testerClickTag(t, "tamp-mode-structured"), "click Structured mode");
-    let _ = testerStep(t);
-    check(testerClickTag(t, "tamp-mode-source"), "click Source mode");
-    let _ = testerStep(t);
+  // Switch to Split / Structured / Source modes
+  check(testerClickTag(t, "tamp-mode-split"), "click Split mode");
+  let _ = testerStep(t);
+  match appActiveTab(app) {
+    Some(tab) -> check(peek(tab.viewMode) == ModeSplit, "active tab switched to ModeSplit"),
+    None -> panic("missing active tab"),
+  };
+  check(testerClickTag(t, "tamp-mode-structured"), "click Structured mode");
+  let _ = testerStep(t);
+  check(testerClickTag(t, "tamp-mode-source"), "click Source mode");
+  let _ = testerStep(t);
 
-    // Disable Vim, test regular Find/Replace & theme toggle
-    appToggleVimMode(app);
-    appOpenFind(app);
-    set(app.findQuery, "prod");
-    appFindNext(app, 1);
-    set(app.replaceQuery, "staging");
-    let nRep = appReplaceAll(app);
-    check(nRep == 2, "UI replaceAll updated YAML buffer");
-    appJumpToLine(app, 2, true);
-    check(testerClickTag(t, "tamp-theme-toggle"), "toggle theme");
-    let _ = testerStep(t);
-    check(detectLanguage("main.sdr") == "sidra", "detect sidra language");
-    check(clampOffset(-5, 10) == 0 && clampScrollOffset(500, 300, 600) == 0, "verified kernel sanity");
-    let _ = testerScrollAt(t, 300.0, 300.0, 0.0, 60.0);
-    let _ = testerStep(t)
+  // Disable Vim, test regular Find/Replace & theme toggle
+  appToggleVimMode(app);
+  appOpenFind(app);
+  set(app.findQuery, "prod");
+  appFindNext(app, 1);
+  set(app.replaceQuery, "staging");
+  let nRep = appReplaceAll(app);
+  check(nRep == 2, "UI replaceAll updated YAML buffer");
+  appJumpToLine(app, 2, true);
+  check(testerClickTag(t, "tamp-theme-toggle"), "toggle theme");
+  let _ = testerStep(t);
+  check(detectLanguage("main.sdr") == "sidra", "detect sidra language");
+  check(clampOffset(-5, 10) == 0 && clampScrollOffset(500, 300, 600) == 0, "verified kernel sanity");
+  let _ = testerScrollAt(t, 300.0, 300.0, 0.0, 60.0);
+  let _ = testerStep(t)
 }
 
 def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
-    // 1. SumTree typing coalescing & structural-sharing O(1) Undo/Redo & UTF-16 summary
-    let buf = bufFromString("start 🚀 end");
-    // "start " (6) + "🚀" (4B, 2 UTF-16) + " end" (4) = 14 bytes, 12 UTF-16 units
-    check(bufLen(buf) == 14, "emoji byte len 14");
-    check(bufUtf16Len(buf) == 12, "emoji utf16 len 12");
+  // 1. SumTree typing coalescing & structural-sharing O(1) Undo/Redo & UTF-16 summary
+  let buf = bufFromString("start 🚀 end");
+  // "start " (6) + "🚀" (4B, 2 UTF-16) + " end" (4) = 14 bytes, 12 UTF-16 units
+  check(bufLen(buf) == 14, "emoji byte len 14");
+  check(bufUtf16Len(buf) == 12, "emoji utf16 len 12");
 
-    bufSetSelection(buf, bufLen(buf), bufLen(buf));
-    let piecesBefore = bufPieceCount(buf);
-    for (k = 0) {
-        if (k < 200) { bufInsertText(buf, "a"); continue(k + 1) } else ()
-    };
-    // Continuous typing coalesces into at most 1 extra SrcAdd piece (NOT 200 pieces!)
-    check(bufPieceCount(buf) <= piecesBefore + 1, "continuous typing coalesced into <= 1 add piece");
-    check(bufLen(buf) == 214, "len after 200 coalesced chars");
+  bufSetSelection(buf, bufLen(buf), bufLen(buf));
+  let piecesBefore = bufPieceCount(buf);
+  for (k = 0) {
+    if (k < 200) { bufInsertText(buf, "a"); continue(k + 1) } else ()
+  };
+  // Continuous typing coalesces into at most 1 extra SrcAdd piece (NOT 200 pieces!)
+  check(bufPieceCount(buf) <= piecesBefore + 1, "continuous typing coalesced into <= 1 add piece");
+  check(bufLen(buf) == 214, "len after 200 coalesced chars");
 
-    // 2. Zero-line-materialization `sliceViewportWindow` on a 128KB single-line buffer
-    let megaB = bytesNew();
-    for (mi = 0) {
-        if (mi < 2048) {
-            bytesPushStr(megaB, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); // 64B
-            continue(mi + 1)
-        } else ()
-    };
-    let megaBuf = bufFromString(bytesToString(megaB));
-    check(bufLineCount(megaBuf) == 1, "mega single line has 1 line");
-    let (ws, we, wtxt) = sliceViewportWindow(megaBuf, 0, 65536, 32);
-    check(ws == 65536 && we == 65568, "viewport window exact byte span at 64KB");
-    check(wtxt == "0123456789abcdef0123456789abcdef", "viewport window exact content");
+  // 2. Zero-line-materialization `sliceViewportWindow` on a 128KB single-line buffer
+  let megaB = bytesNew();
+  for (mi = 0) {
+    if (mi < 2048) {
+      bytesPushStr(megaB, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); // 64B
+      continue(mi + 1)
+    } else ()
+  };
+  let megaBuf = bufFromString(bytesToString(megaB));
+  check(bufLineCount(megaBuf) == 1, "mega single line has 1 line");
+  let (ws, we, wtxt) = sliceViewportWindow(megaBuf, 0, 65536, 32);
+  check(ws == 65536 && we == 65568, "viewport window exact byte span at 64KB");
+  check(wtxt == "0123456789abcdef0123456789abcdef", "viewport window exact content");
 
-    // 3. Real `mmap` + SIMD 64KB chunk open + 1-byte edit + streaming atomic save (cross-platform path)
-    let tmpPath = "tamp_spec_mmap_save_test.log";
-    let sb = bytesNew();
-    for (si = 0) {
-        if (si < 3000) {
-            bytesPushStr(sb, "line_" + intToStr(si) + "_payload_0123456789abcdef\n");
-            continue(si + 1)
-        } else ()
-    };
-    let origStr = bytesToString(sb);
-    match writeFile(tmpPath, origStr) {
-        Err(e) -> panic("failed writing tmp mmap file: " + e),
+  // 3. Real `mmap` + SIMD 64KB chunk open + 1-byte edit + streaming atomic save (cross-platform path)
+  let tmpPath = "tamp_spec_mmap_save_test.log";
+  let sb = bytesNew();
+  for (si = 0) {
+    if (si < 3000) {
+      bytesPushStr(sb, "line_" + intToStr(si) + "_payload_0123456789abcdef\n");
+      continue(si + 1)
+    } else ()
+  };
+  let origStr = bytesToString(sb);
+  match writeFile(tmpPath, origStr) {
+    Err(e) -> panic("failed writing tmp mmap file: " + e),
+    Ok(_) -> (),
+  };
+  match bufOpenMmap(tmpPath) {
+    Err(e) -> panic("bufOpenMmap failed: " + e),
+    Ok(mbuf) -> {
+      check(bufIsMmapBacked(mbuf), "buffer is mmap backed");
+      check(bufLen(mbuf) == strLen(origStr), "mmap len matches file");
+      check(bufLineCount(mbuf) == 3001, "SIMD newline scan counted 3001 lines");
+      check(bufGetLine(mbuf, 1500) == "line_1500_payload_0123456789abcdef", "O(log N) line 1500 read");
+      let midPos = bufLineStartByte(mbuf, 1500);
+      bufSetSelection(mbuf, midPos, midPos + 4);
+      bufInsertText(mbuf, "LINE");
+      match bufSaveStreamingAtomic(mbuf, tmpPath) {
+        Err(e) -> panic("streaming atomic save failed: " + e),
         Ok(_) -> (),
-    };
-    match bufOpenMmap(tmpPath) {
-        Err(e) -> panic("bufOpenMmap failed: " + e),
-        Ok(mbuf) -> {
-            check(bufIsMmapBacked(mbuf), "buffer is mmap backed");
-            check(bufLen(mbuf) == strLen(origStr), "mmap len matches file");
-            check(bufLineCount(mbuf) == 3001, "SIMD newline scan counted 3001 lines");
-            check(bufGetLine(mbuf, 1500) == "line_1500_payload_0123456789abcdef", "O(log N) line 1500 read");
-            let midPos = bufLineStartByte(mbuf, 1500);
-            bufSetSelection(mbuf, midPos, midPos + 4);
-            bufInsertText(mbuf, "LINE");
-            match bufSaveStreamingAtomic(mbuf, tmpPath) {
-                Err(e) -> panic("streaming atomic save failed: " + e),
-                Ok(_) -> (),
-            };
-            check(!bufIsDirty(mbuf), "clean after streaming atomic save");
-            match readFile(tmpPath) {
-                Err(e) -> panic("readback failed: " + e),
-                Ok(savedStr) -> {
-                    check(strLen(savedStr) == strLen(origStr), "saved length matches");
-                    check(strContains(savedStr, "LINE_1500_payload_0123456789abcdef"), "saved 4-byte edit persisted")
-                },
-            }
+      };
+      check(!bufIsDirty(mbuf), "clean after streaming atomic save");
+      match readFile(tmpPath) {
+        Err(e) -> panic("readback failed: " + e),
+        Ok(savedStr) -> {
+          check(strLen(savedStr) == strLen(origStr), "saved length matches");
+          check(strContains(savedStr, "LINE_1500_payload_0123456789abcdef"), "saved 4-byte edit persisted")
         },
-    };
-    let _ = removeFile(tmpPath);
+      }
+    },
+  };
+  let _ = removeFile(tmpPath);
 
-    // 4. Dual-Checkpoint Incremental Highlighting:
-    //    (a) 64-line sparse checkpoints + multi-line block comment + localized Early-Stop
-    let cb = bytesNew();
-    bytesPushStr(cb, "let head = 1;\n");
-    for (li = 0) {
-        if (li < 90) {
-            bytesPushStr(cb, "let v_" + intToStr(li) + " = " + intToStr(li) + ";\n");
-            continue(li + 1)
-        } else ()
-    };
-    let codeBuf = bufFromString(bytesToString(cb));
-    let hlCache = lineHighlightCacheNew();
-    // Warm up line 80 (crosses 64-line sparse checkpoint!)
-    let (l80s, l80e) = bufLineRange(codeBuf, 80);
-    let toksBefore = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s, l80e);
-    let sawKwBefore = cell false;
-    for (tk, _) in toksBefore { if (tk == HtKeyword) { sawKwBefore <- true } };
-    check(@sawKwBefore, "line 80 initially highlighted with HtKeyword");
+  // 4. Dual-Checkpoint Incremental Highlighting:
+  //    (a) 64-line sparse checkpoints + multi-line block comment + localized Early-Stop
+  let cb = bytesNew();
+  bytesPushStr(cb, "let head = 1;\n");
+  for (li = 0) {
+    if (li < 90) {
+      bytesPushStr(cb, "let v_" + intToStr(li) + " = " + intToStr(li) + ";\n");
+      continue(li + 1)
+    } else ()
+  };
+  let codeBuf = bufFromString(bytesToString(cb));
+  let hlCache = lineHighlightCacheNew();
+  // Warm up line 80 (crosses 64-line sparse checkpoint!)
+  let (l80s, l80e) = bufLineRange(codeBuf, 80);
+  let toksBefore = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s, l80e);
+  let sawKwBefore = cell false;
+  for (tk, _) in toksBefore { if (tk == HtKeyword) { sawKwBefore <- true } };
+  check(@sawKwBefore, "line 80 initially highlighted with HtKeyword");
 
-    // Edit line 5 in a state-preserving way (`let` -> `pub`) -> MUST trigger Early-Stop!
-    let (l5s, l5e) = bufLineRange(codeBuf, 5);
-    let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
-    let stopsBefore = hlCacheEarlyStops(hlCache);
-    bufSetSelection(codeBuf, l5s, l5s + 3);
-    bufInsertText(codeBuf, "pub");
-    let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
-    check(hlCacheEarlyStops(hlCache) > stopsBefore, "localized edit triggered Early-Stop");
-    check(hlCacheCachedLineCount(hlCache) >= 2, "untouched cached line 80 survived without full mapClear");
+  // Edit line 5 in a state-preserving way (`let` -> `pub`) -> MUST trigger Early-Stop!
+  let (l5s, l5e) = bufLineRange(codeBuf, 5);
+  let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
+  let stopsBefore = hlCacheEarlyStops(hlCache);
+  bufSetSelection(codeBuf, l5s, l5s + 3);
+  bufInsertText(codeBuf, "pub");
+  let _ = highlightViewportWindow(hlCache, codeBuf, "sidra", 5, l5s, l5e);
+  check(hlCacheEarlyStops(hlCache) > stopsBefore, "localized edit triggered Early-Stop");
+  check(hlCacheCachedLineCount(hlCache) >= 2, "untouched cached line 80 survived without full mapClear");
 
-    // Now open an unclosed block comment `/*` on line 5 -> line 80 MUST become HtComment!
-    bufSetSelection(codeBuf, l5s, l5s);
-    bufInsertText(codeBuf, "/* ");
-    let (l80s2, l80e2) = bufLineRange(codeBuf, 80);
-    let toksComment = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s2, l80e2);
-    let allComment = cell true;
-    for (tk, _) in toksComment { if (tk != HtComment) { allComment <- false } };
-    check(@allComment, "line 80 became HtComment across 64-line checkpoint after opening /*");
+  // Now open an unclosed block comment `/*` on line 5 -> line 80 MUST become HtComment!
+  bufSetSelection(codeBuf, l5s, l5s);
+  bufInsertText(codeBuf, "/* ");
+  let (l80s2, l80e2) = bufLineRange(codeBuf, 80);
+  let toksComment = highlightViewportWindow(hlCache, codeBuf, "sidra", 80, l80s2, l80e2);
+  let allComment = cell true;
+  for (tk, _) in toksComment { if (tk != HtComment) { allComment <- false } };
+  check(@allComment, "line 80 became HtComment across 64-line checkpoint after opening /*");
 
-    //    (b) 4KB Byte Checkpoints on single-line file:
-    //        - Escaped quote `\"` straddling exact byte 4095/4096 boundary stays HtString!
-    //        - JSON `"my_key"   :` with `:` beyond V_end (in lookahead) highlights as HtProp!
-    let jBufB = bytesNew();
-    bytesPushStr(jBufB, "{\"prefix\": \""); // 12 bytes
-    // Pad up to byte 4095 with 'x' (4095 - 12 = 4083 'x's)
-    for (px = 0) {
-        if (px < 4083) { bytesPushStr(jBufB, "x"); continue(px + 1) } else ()
-    };
-    // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
-    bytesPushStr(jBufB, "\\\"still_in_string_after_4k\", \"target_key\"   : 42}");
-    let jBuf = bufFromString(bytesToString(jBufB));
-    let jCache = lineHighlightCacheNew();
-    // Inspect [4097 .. 4120) -> MUST be HtString (proving FLAG_ESCAPE crossed 4096 boundary!)
-    let escToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4097, 4120);
-    let allStrAfter4k = cell true;
-    for (tk, _) in escToks { if (tk != HtString) { allStrAfter4k <- false } };
-    check(@allStrAfter4k, "escaped quote at 4095/4096 boundary stayed HtString");
-    check(hlCacheByteCheckpointCount(jCache) >= 2, "4KB byte checkpoint table populated");
-    // Inspect strictly "\"target_key\"" (ending BEFORE the spaces and `:`) -> lookahead MUST classify HtProp!
-    // 4095 + 2 (`\"`) + 24 (`still_in_string_after_4k`) + 3 (`", `) = 4124 .. 4136 (`"target_key"`)
-    let keyToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4124, 4136);
-    let sawProp = cell false;
-    for (tk, sl) in keyToks { if (tk == HtProp && strContains(sl, "target_key")) { sawProp <- true } };
-    check(@sawProp, "JSON key lookahead classified HtProp even when ':' lies past V_end");
+  //    (b) 4KB Byte Checkpoints on single-line file:
+  //        - Escaped quote `\"` straddling exact byte 4095/4096 boundary stays HtString!
+  //        - JSON `"my_key"   :` with `:` beyond V_end (in lookahead) highlights as HtProp!
+  let jBufB = bytesNew();
+  bytesPushStr(jBufB, "{\"prefix\": \""); // 12 bytes
+  // Pad up to byte 4095 with 'x' (4095 - 12 = 4083 'x's)
+  for (px = 0) {
+    if (px < 4083) { bytesPushStr(jBufB, "x"); continue(px + 1) } else ()
+  };
+  // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
+  bytesPushStr(jBufB, "\\\"still_in_string_after_4k\", \"target_key\"   : 42}");
+  let jBuf = bufFromString(bytesToString(jBufB));
+  let jCache = lineHighlightCacheNew();
+  // Inspect [4097 .. 4120) -> MUST be HtString (proving FLAG_ESCAPE crossed 4096 boundary!)
+  let escToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4097, 4120);
+  let allStrAfter4k = cell true;
+  for (tk, _) in escToks { if (tk != HtString) { allStrAfter4k <- false } };
+  check(@allStrAfter4k, "escaped quote at 4095/4096 boundary stayed HtString");
+  check(hlCacheByteCheckpointCount(jCache) >= 2, "4KB byte checkpoint table populated");
+  // Inspect strictly "\"target_key\"" (ending BEFORE the spaces and `:`) -> lookahead MUST classify HtProp!
+  // 4095 + 2 (`\"`) + 24 (`still_in_string_after_4k`) + 3 (`", `) = 4124 .. 4136 (`"target_key"`)
+  let keyToks = highlightViewportWindow(jCache, jBuf, "json", 0, 4124, 4136);
+  let sawProp = cell false;
+  for (tk, sl) in keyToks { if (tk == HtProp && strContains(sl, "target_key")) { sawProp <- true } };
+  check(@sawProp, "JSON key lookahead classified HtProp even when ':' lies past V_end");
 
-    // 5. Vectorized 10,000-cursor simultaneous edit + O(1) Undo + O(log K) viewport cursor clipping
-    let mcb = bytesNew();
-    for (ci = 0) {
-        if (ci < 10000) { bytesPushStr(mcb, "item=foo\n"); continue(ci + 1) } else ()
-    };
-    let mcBuf = bufFromString(bytesToString(mcb));
-    let matched = bufSelectAllOccurrences(mcBuf, "foo", true);
-    check(matched == 10000 && bufSelectionCount(mcBuf) == 10000, "selected 10,000 cursors");
-    // Clip to lines 5000..5040 -> MUST return strictly 40 cursors in O(log K)
-    let vStart = bufLineStartByte(mcBuf, 5000);
-    let vEnd = bufLineStartByte(mcBuf, 5040) - 1;
-    let (cLo, cHi) = editorVisibleCursorRange(bufSelectionsVec(mcBuf), vStart, vEnd, bufLen(mcBuf));
-    check(cHi - cLo == 40, "viewport cursor clipping narrowed 10,000 cursors to 40");
-    // Simultaneous insert across all 10,000 cursors in ONE O(P + K) pass!
-    bufInsertText(mcBuf, "BAR!");
-    check(bufSelectionCount(mcBuf) == 10000, "still 10,000 cursors after insert");
-    check(bufGetLine(mcBuf, 0) == "item=BAR!", "line 0 updated");
-    check(bufGetLine(mcBuf, 9999) == "item=BAR!", "line 9999 updated");
-    // Single O(1) structural-sharing Undo restores all 10,000 occurrences!
-    check(bufUndo(mcBuf), "1-step O(1) undo of 10,000 cursors");
-    check(bufGetLine(mcBuf, 0) == "item=foo", "line 0 restored");
-    check(bufGetLine(mcBuf, 9999) == "item=foo", "line 9999 restored");
+  // 5. Vectorized 10,000-cursor simultaneous edit + O(1) Undo + O(log K) viewport cursor clipping
+  let mcb = bytesNew();
+  for (ci = 0) {
+    if (ci < 10000) { bytesPushStr(mcb, "item=foo\n"); continue(ci + 1) } else ()
+  };
+  let mcBuf = bufFromString(bytesToString(mcb));
+  let matched = bufSelectAllOccurrences(mcBuf, "foo", true);
+  check(matched == 10000 && bufSelectionCount(mcBuf) == 10000, "selected 10,000 cursors");
+  // Clip to lines 5000..5040 -> MUST return strictly 40 cursors in O(log K)
+  let vStart = bufLineStartByte(mcBuf, 5000);
+  let vEnd = bufLineStartByte(mcBuf, 5040) - 1;
+  let (cLo, cHi) = editorVisibleCursorRange(bufSelectionsVec(mcBuf), vStart, vEnd, bufLen(mcBuf));
+  check(cHi - cLo == 40, "viewport cursor clipping narrowed 10,000 cursors to 40");
+  // Simultaneous insert across all 10,000 cursors in ONE O(P + K) pass!
+  bufInsertText(mcBuf, "BAR!");
+  check(bufSelectionCount(mcBuf) == 10000, "still 10,000 cursors after insert");
+  check(bufGetLine(mcBuf, 0) == "item=BAR!", "line 0 updated");
+  check(bufGetLine(mcBuf, 9999) == "item=BAR!", "line 9999 updated");
+  // Single O(1) structural-sharing Undo restores all 10,000 occurrences!
+  check(bufUndo(mcBuf), "1-step O(1) undo of 10,000 cursors");
+  check(bufGetLine(mcBuf, 0) == "item=foo", "line 0 restored");
+  check(bufGetLine(mcBuf, 9999) == "item=foo", "line 9999 restored");
 
-    // 6. Verify SumTree kernel sanity directly
-    let (cpI, cpS) = checkpointBlockAlign4K(50001234);
-    check(cpI * 4096 == cpS && 50001234 - cpS < 4096, "4K checkpoint align");
-    let st = packLexerState(4, 5, 3);
-    check(lexerStateMode(st) == 4 && lexerStateFlags(st) == 5 && lexerStateDepth(st) == 3, "LexerState bitpack round-trip");
-    let (nc, nd) = advanceMultiCursorOffset(100, 103, 10, 5);
-    check(nc == 115 && nd == 12, "advanceMultiCursorOffset exact")
+  // 6. Verify SumTree kernel sanity directly
+  let (cpI, cpS) = checkpointBlockAlign4K(50001234);
+  check(cpI * 4096 == cpS && 50001234 - cpS < 4096, "4K checkpoint align");
+  let st = packLexerState(4, 5, 3);
+  check(lexerStateMode(st) == 4 && lexerStateFlags(st) == 5 && lexerStateDepth(st) == 3, "LexerState bitpack round-trip");
+  let (nc, nd) = advanceMultiCursorOffset(100, 103, 10, 5);
+  check(nc == 115 && nd == 12, "advanceMultiCursorOffset exact")
 }
 
 def testWave2bJsonTapeVirtualPrettyAndStructured(): Void = {
-    // 1. Pure-Sidra SIMD JSON Structural Tape: escapes, 64B boundary backslashes, empty containers, O(1) skip
-    let sample = "{\"a\":1,\"esc\":\"hi \\\"quote\\\" \\\\\\\"end\\\\\",\"emptyObj\":{},\"emptyArr\":[],\"nested\":{\"arr\":[10,true,false,null,\"deep_val\"],\"tail\":42}}";
-    let buf = bufFromString(sample);
-    let origLen = bufLen(buf);
-    check(bufLineCount(buf) == 1, "minified single-line JSON");
+  // 1. Pure-Sidra SIMD JSON Structural Tape: escapes, 64B boundary backslashes, empty containers, O(1) skip
+  let sample = "{\"a\":1,\"esc\":\"hi \\\"quote\\\" \\\\\\\"end\\\\\",\"emptyObj\":{},\"emptyArr\":[],\"nested\":{\"arr\":[10,true,false,null,\"deep_val\"],\"tail\":42}}";
+  let buf = bufFromString(sample);
+  let origLen = bufLen(buf);
+  check(bufLineCount(buf) == 1, "minified single-line JSON");
 
-    let tape = match buildJsonTapeFromBuffer(buf) {
-        Err(e) -> panic("SIMD tape build failed: " + e.message + " @" + intToStr(e.offset)),
-        Ok(t) -> t,
-    };
-    check(tapeLen(tape) > 15, "tape indexed all entries");
-    check(tapeCountChildren(tape, 0) == 5, "root object has 5 direct keys");
-    // O(1) skip entire nested subtree via verified `tapeSkipSubtree` & `tapeFindObjectKey`
-    match tapeFindObjectKey(tape, buf, 0, "nested") {
-        None -> panic("missing nested key"),
-        Some(nestedIdx) -> {
-            check(tapeTagAt(tape, nestedIdx) == 0, "nested is OBJ_OPEN");
-            let afterNested = tapeSkipSubtree(tape, nestedIdx);
-            check(afterNested == tapePayloadAt(tape, nestedIdx) + 1, "O(1) subtree skip exact");
-            match tapeFindObjectKey(tape, buf, nestedIdx, "arr") {
-                None -> panic("missing arr key"),
-                Some(arrIdx) -> {
-                    check(tapeCountChildren(tape, arrIdx) == 5, "arr has 5 elements");
-                    let elems = tapeCollectChildrenVec(tape, arrIdx, 0, 10);
-                    let deepIdx = vecAt(elems, 4);
-                    check(tapeReadUnquotedString(tape, buf, deepIdx, 64) == "deep_val", "exact deep string slice");
-                    let bread = tapeBuildBreadcrumbPath(tape, buf, deepIdx);
-                    check(bread == "root.nested.arr[4]", "exact breadcrumb path: " + bread)
-                },
-            }
+  let tape = match buildJsonTapeFromBuffer(buf) {
+    Err(e) -> panic("SIMD tape build failed: " + e.message + " @" + intToStr(e.offset)),
+    Ok(t) -> t,
+  };
+  check(tapeLen(tape) > 15, "tape indexed all entries");
+  check(tapeCountChildren(tape, 0) == 5, "root object has 5 direct keys");
+  // O(1) skip entire nested subtree via verified `tapeSkipSubtree` & `tapeFindObjectKey`
+  match tapeFindObjectKey(tape, buf, 0, "nested") {
+    None -> panic("missing nested key"),
+    Some(nestedIdx) -> {
+      check(tapeTagAt(tape, nestedIdx) == 0, "nested is OBJ_OPEN");
+      let afterNested = tapeSkipSubtree(tape, nestedIdx);
+      check(afterNested == tapePayloadAt(tape, nestedIdx) + 1, "O(1) subtree skip exact");
+      match tapeFindObjectKey(tape, buf, nestedIdx, "arr") {
+        None -> panic("missing arr key"),
+        Some(arrIdx) -> {
+          check(tapeCountChildren(tape, arrIdx) == 5, "arr has 5 elements");
+          let elems = tapeCollectChildrenVec(tape, arrIdx, 0, 10);
+          let deepIdx = vecAt(elems, 4);
+          check(tapeReadUnquotedString(tape, buf, deepIdx, 64) == "deep_val", "exact deep string slice");
+          let bread = tapeBuildBreadcrumbPath(tape, buf, deepIdx);
+          check(bread == "root.nested.arr[4]", "exact breadcrumb path: " + bread)
         },
-    };
+      }
+    },
+  };
 
-    // 2. Invalid JSON reports exact error without crashing
-    let badBuf = bufFromString("{\"ok\": [1, 2, }");
-    match buildJsonTapeFromBuffer(badBuf) {
-        Ok(_) -> panic("expected invalid JSON error"),
-        Err(e) -> check(e.code != 0 && e.offset > 10, "caught mismatched bracket at exact offset"),
-    };
+  // 2. Invalid JSON reports exact error without crashing
+  let badBuf = bufFromString("{\"ok\": [1, 2, }");
+  match buildJsonTapeFromBuffer(badBuf) {
+    Ok(_) -> panic("expected invalid JSON error"),
+    Err(e) -> check(e.code != 0 && e.offset > 10, "caught mismatched bracket at exact offset"),
+  };
 
-    // 3. 64-byte SIMD & 4KB Checkpoint boundary backslash escape accuracy!
-    // Build a >8KB single-line JSON with `\"` straddling exact byte 4095/4096 AND `\\"` straddling 63/64!
-    let jb = bytesNew();
-    bytesPushStr(jb, "{\"pad\":\""); // 8 bytes
-    for (pi = 0) {
-        if (pi < 4087) { bytesPushStr(jb, "x"); continue(pi + 1) } else ()
-    }; // byte 4095 is next!
-    // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
-    bytesPushStr(jb, "\\\"after4k\",\"afterKey\":12345}");
-    let j4kBuf = bufFromString(bytesToString(jb));
-    let j4kHl = lineHighlightCacheNew();
-    let j4kVp = virtualPrettyStateNew();
-    let j4kTape = match vpSyncTape(j4kVp, j4kBuf, j4kHl, "json") {
-        None -> panic("4K boundary JSON tape failed"),
-        Some(t) -> t,
-    };
-    check(tapeCp4kCount(j4kTape) >= 2, "4KB JSON checkpoints emitted");
-    // Checkpoint 1 (byte 4096) MUST have mode=1 (LS_STR_DOUBLE) and FLAG_ESCAPE=1!
-    let cp1 = tapeCp4kStateAt(j4kTape, 1);
-    check(lexerStateMode(cp1) == 1 && (lexerStateFlags(cp1) & 1) == 1, "4KB checkpoint captured in_string + escape across 4095/4096");
-    check(hlCacheByteCheckpointCount(j4kHl) == tapeCp4kCount(j4kTape), "highlight cache seeded from SIMD tape");
-    let toksAfter4k = highlightViewportWindow(j4kHl, j4kBuf, "json", 0, 4097, 4104);
-    let allStr = cell true;
-    for (tk, _) in toksAfter4k { if (tk != HtString) { allStr <- false } };
-    check(@allStr, "seeded 4KB checkpoint highlighted bytes after 4096 as HtString");
+  // 3. 64-byte SIMD & 4KB Checkpoint boundary backslash escape accuracy!
+  // Build a >8KB single-line JSON with `\"` straddling exact byte 4095/4096 AND `\\"` straddling 63/64!
+  let jb = bytesNew();
+  bytesPushStr(jb, "{\"pad\":\""); // 8 bytes
+  for (pi = 0) {
+    if (pi < 4087) { bytesPushStr(jb, "x"); continue(pi + 1) } else ()
+  }; // byte 4095 is next!
+  // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
+  bytesPushStr(jb, "\\\"after4k\",\"afterKey\":12345}");
+  let j4kBuf = bufFromString(bytesToString(jb));
+  let j4kHl = lineHighlightCacheNew();
+  let j4kVp = virtualPrettyStateNew();
+  let j4kTape = match vpSyncTape(j4kVp, j4kBuf, j4kHl, "json") {
+    None -> panic("4K boundary JSON tape failed"),
+    Some(t) -> t,
+  };
+  check(tapeCp4kCount(j4kTape) >= 2, "4KB JSON checkpoints emitted");
+  // Checkpoint 1 (byte 4096) MUST have mode=1 (LS_STR_DOUBLE) and FLAG_ESCAPE=1!
+  let cp1 = tapeCp4kStateAt(j4kTape, 1);
+  check(lexerStateMode(cp1) == 1 && (lexerStateFlags(cp1) & 1) == 1, "4KB checkpoint captured in_string + escape across 4095/4096");
+  check(hlCacheByteCheckpointCount(j4kHl) == tapeCp4kCount(j4kTape), "highlight cache seeded from SIMD tape");
+  let toksAfter4k = highlightViewportWindow(j4kHl, j4kBuf, "json", 0, 4097, 4104);
+  let allStr = cell true;
+  for (tk, _) in toksAfter4k { if (tk != HtString) { allStr <- false } };
+  check(@allStr, "seeded 4KB checkpoint highlighted bytes after 4096 as HtString");
 
-    // 4. Virtual Pretty-Print: 0 source bytes mutated, bidirectional mapping, code folding, edit + save compressed & formatted!
-    let vp = virtualPrettyStateNew();
-    let hl = lineHighlightCacheNew();
-    let syncedTape = match vpSyncTape(vp, buf, hl, "json") {
-        None -> panic("vpSyncTape failed"),
-        Some(t) -> t,
-    };
-    check(bufLen(buf) == origLen && bufLineCount(buf) == 1 && !bufIsDirty(buf), "Virtual Pretty mutated 0 source bytes");
-    let fullVLines = vpDisplayLineCount(vp);
-    check(fullVLines >= 14, "projected multi-line virtual view from 1-line JSON");
-    match vpProjectDisplayLine(vp, syncedTape, 0) {
-        Some(ln0) -> check(vpFormatLineText(syncedTape, buf, ln0, 120) == "{", "vLine 0 is '{'"),
-        None -> panic("missing vLine 0"),
-    };
-    match vpProjectDisplayLine(vp, syncedTape, 1) {
-        Some(ln1) -> {
-            check(vpFormatLineText(syncedTape, buf, ln1, 120) == "  \"a\": 1,", "vLine 1 is indented key-val with comma");
-            // Exact bidirectional round-trip on BOTH key and value columns!
-            let keyByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.keyColStart + 1);
-            let (rtL1, rtC1) = vpSrcByteToDisplayLineCol(vp, syncedTape, keyByte);
-            check(rtL1 == 1 && rtC1 == ln1.keyColStart + 1, "bidirectional round-trip on key column");
-            let valByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.valColStart);
-            let (rtL2, rtC2) = vpSrcByteToDisplayLineCol(vp, syncedTape, valByte);
-            check(rtL2 == 1 && rtC2 == ln1.valColStart, "bidirectional round-trip on value column")
-        },
-        None -> panic("missing vLine 1"),
-    };
+  // 4. Virtual Pretty-Print: 0 source bytes mutated, bidirectional mapping, code folding, edit + save compressed & formatted!
+  let vp = virtualPrettyStateNew();
+  let hl = lineHighlightCacheNew();
+  let syncedTape = match vpSyncTape(vp, buf, hl, "json") {
+    None -> panic("vpSyncTape failed"),
+    Some(t) -> t,
+  };
+  check(bufLen(buf) == origLen && bufLineCount(buf) == 1 && !bufIsDirty(buf), "Virtual Pretty mutated 0 source bytes");
+  let fullVLines = vpDisplayLineCount(vp);
+  check(fullVLines >= 14, "projected multi-line virtual view from 1-line JSON");
+  match vpProjectDisplayLine(vp, syncedTape, 0) {
+    Some(ln0) -> check(vpFormatLineText(syncedTape, buf, ln0, 120) == "{", "vLine 0 is '{'"),
+    None -> panic("missing vLine 0"),
+  };
+  match vpProjectDisplayLine(vp, syncedTape, 1) {
+    Some(ln1) -> {
+      check(vpFormatLineText(syncedTape, buf, ln1, 120) == "  \"a\": 1,", "vLine 1 is indented key-val with comma");
+      // Exact bidirectional round-trip on BOTH key and value columns!
+      let keyByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.keyColStart + 1);
+      let (rtL1, rtC1) = vpSrcByteToDisplayLineCol(vp, syncedTape, keyByte);
+      check(rtL1 == 1 && rtC1 == ln1.keyColStart + 1, "bidirectional round-trip on key column");
+      let valByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.valColStart);
+      let (rtL2, rtC2) = vpSrcByteToDisplayLineCol(vp, syncedTape, valByte);
+      check(rtL2 == 1 && rtC2 == ln1.valColStart, "bidirectional round-trip on value column")
+    },
+    None -> panic("missing vLine 1"),
+  };
 
-    // Code folding & auto-unfold on jump
-    let foldedTop = vpFoldTopLevelChildren(vp);
-    check(foldedTop == 1, "folded 1 non-empty top-level child ('nested')");
-    check(vpDisplayLineCount(vp) < fullVLines, "display line count shrank after fold");
-    let deepHits = tapeSearchKeysAndValues(syncedTape, buf, "deep_val", 10);
-    check(vecLen(deepHits) == 1, "zero-AST search found deep_val");
-    let deepHitIdx = vecAt(deepHits, 0);
-    check(vpUnfoldContaining(vp, deepHitIdx), "auto-unfolded container enclosing search hit");
-    check(vpDisplayLineCount(vp) == fullVLines, "unfolded back to full line count");
+  // Code folding & auto-unfold on jump
+  let foldedTop = vpFoldTopLevelChildren(vp);
+  check(foldedTop == 1, "folded 1 non-empty top-level child ('nested')");
+  check(vpDisplayLineCount(vp) < fullVLines, "display line count shrank after fold");
+  let deepHits = tapeSearchKeysAndValues(syncedTape, buf, "deep_val", 10);
+  check(vecLen(deepHits) == 1, "zero-AST search found deep_val");
+  let deepHitIdx = vecAt(deepHits, 0);
+  check(vpUnfoldContaining(vp, deepHitIdx), "auto-unfolded container enclosing search hit");
+  check(vpDisplayLineCount(vp) == fullVLines, "unfolded back to full line count");
 
-    // Edit value `"tail":42` -> `"tail":999` in underlying buffer -> save compressed (1 line) AND save formatted (multi-line)!
-    match tapeFindObjectKey(syncedTape, buf, 0, "nested") {
-        Some(nIdx) -> match tapeFindObjectKey(syncedTape, buf, nIdx, "tail") {
-            Some(tIdx) -> {
-                let tOff = tapeOffsetAt(syncedTape, tIdx);
-                let tLen = tapePayloadAt(syncedTape, tIdx);
-                bufSetSelection(buf, tOff, tOff + tLen);
-                bufInsertText(buf, "999")
-            },
-            None -> panic("missing tail"),
-        },
-        None -> panic("missing nested"),
-    };
-    check(bufLineCount(buf) == 1, "edited buffer stays 1-line compressed");
-    // Rebuild tape over edited SumTree pieces (streaming piece-by-piece SIMD!)
-    match vpSyncTape(vp, buf, hl, "json") {
-        None -> panic("streaming tape rebuild over edited SumTree failed"),
-        Some(editedTape) -> {
-            let hits999 = tapeSearchKeysAndValues(editedTape, buf, "999", 10);
-            check(vecLen(hits999) == 1, "edited value indexed by streaming SumTree SIMD tape")
-        },
-    };
-    let tmpComp = "tamp_spec_wave2b_comp.json";
-    let tmpFmt = "tamp_spec_wave2b_fmt.json";
-    match bufSaveStreamingAtomic(buf, tmpComp) {
-        Err(e) -> panic("compressed save failed: " + e),
-        Ok(_) -> (),
-    };
-    match readFile(tmpComp) {
-        Ok(s) -> check(!strContains(s, "\n") && strContains(s, "\"tail\":999"), "compressed save preserved 1-line format with edit"),
-        Err(e) -> panic(e),
-    };
-    match bufSaveFormattedJsonStreamingAtomic(buf, tmpFmt) {
-        Err(e) -> panic("formatted save failed: " + e),
-        Ok(_) -> (),
-    };
-    match readFile(tmpFmt) {
-        Ok(s) -> check(strContains(s, "\n") && strContains(s, "  \"nested\": {\n") && strContains(s, "\"tail\": 999"), "formatted save emitted 2-space pretty JSON"),
-        Err(e) -> panic(e),
-    };
-    let _ = removeFile(tmpComp);
-    let _ = removeFile(tmpFmt);
+  // Edit value `"tail":42` -> `"tail":999` in underlying buffer -> save compressed (1 line) AND save formatted (multi-line)!
+  match tapeFindObjectKey(syncedTape, buf, 0, "nested") {
+    Some(nIdx) -> match tapeFindObjectKey(syncedTape, buf, nIdx, "tail") {
+      Some(tIdx) -> {
+        let tOff = tapeOffsetAt(syncedTape, tIdx);
+        let tLen = tapePayloadAt(syncedTape, tIdx);
+        bufSetSelection(buf, tOff, tOff + tLen);
+        bufInsertText(buf, "999")
+      },
+      None -> panic("missing tail"),
+    },
+    None -> panic("missing nested"),
+  };
+  check(bufLineCount(buf) == 1, "edited buffer stays 1-line compressed");
+  // Rebuild tape over edited SumTree pieces (streaming piece-by-piece SIMD!)
+  match vpSyncTape(vp, buf, hl, "json") {
+    None -> panic("streaming tape rebuild over edited SumTree failed"),
+    Some(editedTape) -> {
+      let hits999 = tapeSearchKeysAndValues(editedTape, buf, "999", 10);
+      check(vecLen(hits999) == 1, "edited value indexed by streaming SumTree SIMD tape")
+    },
+  };
+  let tmpComp = "tamp_spec_wave2b_comp.json";
+  let tmpFmt = "tamp_spec_wave2b_fmt.json";
+  match bufSaveStreamingAtomic(buf, tmpComp) {
+    Err(e) -> panic("compressed save failed: " + e),
+    Ok(_) -> (),
+  };
+  match readFile(tmpComp) {
+    Ok(s) -> check(!strContains(s, "\n") && strContains(s, "\"tail\":999"), "compressed save preserved 1-line format with edit"),
+    Err(e) -> panic(e),
+  };
+  match bufSaveFormattedJsonStreamingAtomic(buf, tmpFmt) {
+    Err(e) -> panic("formatted save failed: " + e),
+    Ok(_) -> (),
+  };
+  match readFile(tmpFmt) {
+    Ok(s) -> check(strContains(s, "\n") && strContains(s, "  \"nested\": {\n") && strContains(s, "\"tail\": 999"), "formatted save emitted 2-space pretty JSON"),
+    Err(e) -> panic(e),
+  };
+  let _ = removeFile(tmpComp);
+  let _ = removeFile(tmpFmt);
 
-    // 5. Zero-AST Tape Structured Tree: flatten, expand, filter, lazy row display, UI smoke toggle!
-    let expMap: Map Int Bool = mapNew();
-    let cacheMap: Map Int Int = mapNew();
-    let tNow = match vpSyncTape(vp, buf, hl, "json") { Some(t) -> t, None -> panic("missing tape") };
-    let rows0 = flattenTapeTree(tNow, buf, expMap, "");
-    check(vecLen(rows0) == 6, "root + 5 top-level keys");
-    let filteredRows = flattenTapeTree(tNow, buf, expMap, "deep_val");
-    check(vecLen(filteredRows) == 1, "live tape filter found 1 match");
-    match vecGet(filteredRows, 0) {
-        Some(r) -> {
-            let (_, _, sum, rawV) = tapeRowDisplayInfo(tNow, buf, r, cacheMap, 128);
-            check(rawV == "deep_val" && sum == "\"deep_val\"", "lazy row display info exact")
-        },
-        None -> panic("missing filtered row"),
-    };
+  // 5. Zero-AST Tape Structured Tree: flatten, expand, filter, lazy row display, UI smoke toggle!
+  let expMap: Map Int Bool = mapNew();
+  let cacheMap: Map Int Int = mapNew();
+  let tNow = match vpSyncTape(vp, buf, hl, "json") { Some(t) -> t, None -> panic("missing tape") };
+  let rows0 = flattenTapeTree(tNow, buf, expMap, "");
+  check(vecLen(rows0) == 6, "root + 5 top-level keys");
+  let filteredRows = flattenTapeTree(tNow, buf, expMap, "deep_val");
+  check(vecLen(filteredRows) == 1, "live tape filter found 1 match");
+  match vecGet(filteredRows, 0) {
+    Some(r) -> {
+      let (_, _, sum, rawV) = tapeRowDisplayInfo(tNow, buf, r, cacheMap, 128);
+      check(rawV == "deep_val" && sum == "\"deep_val\"", "lazy row display info exact")
+    },
+    None -> panic("missing filtered row"),
+  };
 
-    // UI smoke: open minified JSON tab -> click `tamp-pretty-toggle` -> click `tamp-mode-split` -> render cleanly!
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let _ = appOpenVirtual(app, "minified.json", sample);
-    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
-    let _ = testerStep(tUi);
-    check(testerClickTag(tUi, "tamp-pretty-toggle"), "clicked Virtual Pretty toggle pill");
-    let _ = testerStep(tUi);
-    match appActiveTab(app) {
-        Some(tab) -> check(peek(tab.vpPretty.enabled), "Virtual Pretty enabled via UI pill"),
-        None -> panic("missing tab"),
-    };
-    check(testerClickTag(tUi, "tamp-mode-split"), "switched to Split mode with Zero-AST JSON Tape tree");
-    let _ = testerStep(tUi);
-    let _ = testerScrollAt(tUi, 300.0, 300.0, 0.0, 60.0);
-    let _ = testerStep(tUi);
+  // UI smoke: open minified JSON tab -> click `tamp-pretty-toggle` -> click `tamp-mode-split` -> render cleanly!
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let _ = appOpenVirtual(app, "minified.json", sample);
+  let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
+  let _ = testerStep(tUi);
+  check(testerClickTag(tUi, "tamp-pretty-toggle"), "clicked Virtual Pretty toggle pill");
+  let _ = testerStep(tUi);
+  match appActiveTab(app) {
+    Some(tab) -> check(peek(tab.vpPretty.enabled), "Virtual Pretty enabled via UI pill"),
+    None -> panic("missing tab"),
+  };
+  check(testerClickTag(tUi, "tamp-mode-split"), "switched to Split mode with Zero-AST JSON Tape tree");
+  let _ = testerStep(tUi);
+  let _ = testerScrollAt(tUi, 300.0, 300.0, 0.0, 60.0);
+  let _ = testerStep(tUi);
 
-    // Verify SMT kernel direct sanity
-    let pe = tapePackEntry(5, 123456, 42);
-    check(tapeEntryTag(pe) == 5 && tapeEntryOffset(pe) == 123456 && tapeEntryPayload(pe) == 42, "tapePackEntry round-trip");
-    check(tapeNextSiblingIdx(3, 0, 10, 20) == 11 && tapeSkipSubtreeBound(3, 10, 20) == 11, "subtree skip kernels");
-    check(tapeClampDepth(5000, 4096) == 4096 && tapeDepthStep(1, -1, 4096) == 0, "depth clamp kernels");
-    let (sb, ss) = tapeSparseBlockIndex(130);
-    check(sb == 2 && ss == 128 && tapeVirtualLineContribution(4, false) == 0, "sparse block & vline kernels");
-    check(tapeFoldHiddenLines(5, 25) == 20 && tapeDisplayToUnfoldedVLine(6, 20, 100) == 26, "fold kernels")
+  // Verify SMT kernel direct sanity
+  let pe = tapePackEntry(5, 123456, 42);
+  check(tapeEntryTag(pe) == 5 && tapeEntryOffset(pe) == 123456 && tapeEntryPayload(pe) == 42, "tapePackEntry round-trip");
+  check(tapeNextSiblingIdx(3, 0, 10, 20) == 11 && tapeSkipSubtreeBound(3, 10, 20) == 11, "subtree skip kernels");
+  check(tapeClampDepth(5000, 4096) == 4096 && tapeDepthStep(1, -1, 4096) == 0, "depth clamp kernels");
+  let (sb, ss) = tapeSparseBlockIndex(130);
+  check(sb == 2 && ss == 128 && tapeVirtualLineContribution(4, false) == 0, "sparse block & vline kernels");
+  check(tapeFoldHiddenLines(5, 25) == 20 && tapeDisplayToUnfoldedVLine(6, 20, 100) == 26, "fold kernels")
 }
 
 def testWave2cFilterLensAndTail(): Void = {
-    // 1. Verified Filter Lens & Tail kernel sanity
-    check(lensClampDispRow(-5, 10) == 0 && lensClampDispRow(99, 10) == 9 && lensClampDispRow(3, 0) == 0, "lensClampDispRow");
-    check(lensValidateMonotonicStep(2, 5, 10) && !lensValidateMonotonicStep(5, 5, 10), "lensValidateMonotonicStep");
-    check(lensMapDispColToSrcByte(100, 120, 7, 500) == 107, "lensMapDispColToSrcByte");
-    check(lensMapSrcByteToDispCol(107, 100, 120) == 7, "lensMapSrcByteToDispCol round-trip");
-    check(lensAdjustLineAfterEdit(50, 10, 10, 13, 100) == 53, "lensAdjustLineAfterEdit shift");
-    check(tailClassifyGrowth(100, 100, 0) == 0 && tailClassifyGrowth(100, 150, 10) == 1, "tailClassifyGrowth append");
-    check(tailClassifyGrowth(100, 40, 0) == 2 && tailClassifyGrowth(100, 150, 0) == 3, "tailClassifyGrowth trunc/rot");
-    check(tailComputeScrollY(420, 5000, 600, false) == 420, "tailComputeScrollY zero-jump when paused");
-    check(tailComputeScrollY(420, 5000, 600, true) == 4400, "tailComputeScrollY follow bottom");
+  // 1. Verified Filter Lens & Tail kernel sanity
+  check(lensClampDispRow(-5, 10) == 0 && lensClampDispRow(99, 10) == 9 && lensClampDispRow(3, 0) == 0, "lensClampDispRow");
+  check(lensValidateMonotonicStep(2, 5, 10) && !lensValidateMonotonicStep(5, 5, 10), "lensValidateMonotonicStep");
+  check(lensMapDispColToSrcByte(100, 120, 7, 500) == 107, "lensMapDispColToSrcByte");
+  check(lensMapSrcByteToDispCol(107, 100, 120) == 7, "lensMapSrcByteToDispCol round-trip");
+  check(lensAdjustLineAfterEdit(50, 10, 10, 13, 100) == 53, "lensAdjustLineAfterEdit shift");
+  check(tailClassifyGrowth(100, 100, 0) == 0 && tailClassifyGrowth(100, 150, 10) == 1, "tailClassifyGrowth append");
+  check(tailClassifyGrowth(100, 40, 0) == 2 && tailClassifyGrowth(100, 150, 0) == 3, "tailClassifyGrowth trunc/rot");
+  check(tailComputeScrollY(420, 5000, 600, false) == 420, "tailComputeScrollY zero-jump when paused");
+  check(tailComputeScrollY(420, 5000, 600, true) == 4400, "tailComputeScrollY follow bottom");
 
-    // 2. Thompson NFA regex: literals, classes, alternation, anchors, invalid syntax, ReDoS immunity
-    match regexCompile("ERROR.*status=[45]\\d\\d", true) {
-        Err(e) -> panic("regex compile failed: " + e),
-        Ok(pr) -> {
-            check(pr.requiredLit == "status=", "regex SIMD prefilter extracted longest required literal 'status='");
-            check(regexMatchLineStr(pr, "2026-12-30 ERROR req status=503 timeout"), "regex matched 503");
-            check(!regexMatchLineStr(pr, "2026-12-30 ERROR req status=200 ok"), "regex rejected 200")
-        },
-    };
-    match regexCompile("FATAL|PANIC", true) {
-        Err(e) -> panic(e),
-        Ok(pr) -> {
-            check(regexMatchLineStr(pr, "node PANIC at 0x0"), "alt regex matched PANIC");
-            check(!regexMatchLineStr(pr, "node INFO ok"), "alt regex rejected INFO")
-        },
-    };
-    match regexCompile("[unclosed", true) {
-        Err(_) -> (),
-        Ok(_) -> panic("invalid regex must return Err"),
-    };
-    // Classic catastrophic-backtracking ReDoS pattern `(a+)+b` finishes instantaneously in Thompson NFA!
-    match regexCompile("(a+)+b", true) {
-        Err(e) -> panic(e),
-        Ok(pr) -> {
-            let t0 = monotonicNanos();
-            check(!regexMatchLineStr(pr, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"), "ReDoS non-match");
-            check((monotonicNanos() - t0) < 50000000, "Thompson NFA immune to ReDoS (<50ms)")
-        },
-    };
+  // 2. Thompson NFA regex: literals, classes, alternation, anchors, invalid syntax, ReDoS immunity
+  match regexCompile("ERROR.*status=[45]\\d\\d", true) {
+    Err(e) -> panic("regex compile failed: " + e),
+    Ok(pr) -> {
+      check(pr.requiredLit == "status=", "regex SIMD prefilter extracted longest required literal 'status='");
+      check(regexMatchLineStr(pr, "2026-12-30 ERROR req status=503 timeout"), "regex matched 503");
+      check(!regexMatchLineStr(pr, "2026-12-30 ERROR req status=200 ok"), "regex rejected 200")
+    },
+  };
+  match regexCompile("FATAL|PANIC", true) {
+    Err(e) -> panic(e),
+    Ok(pr) -> {
+      check(regexMatchLineStr(pr, "node PANIC at 0x0"), "alt regex matched PANIC");
+      check(!regexMatchLineStr(pr, "node INFO ok"), "alt regex rejected INFO")
+    },
+  };
+  match regexCompile("[unclosed", true) {
+    Err(_) -> (),
+    Ok(_) -> panic("invalid regex must return Err"),
+  };
+  // Classic catastrophic-backtracking ReDoS pattern `(a+)+b` finishes instantaneously in Thompson NFA!
+  match regexCompile("(a+)+b", true) {
+    Err(e) -> panic(e),
+    Ok(pr) -> {
+      let t0 = monotonicNanos();
+      check(!regexMatchLineStr(pr, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"), "ReDoS non-match");
+      check((monotonicNanos() - t0) < 50000000, "Thompson NFA immune to ReDoS (<50ms)")
+    },
+  };
 
-    // 3. Editable Live Filter Lens: SIMD search -> bidirectional map -> direct edit + batch replace -> exit -> 1-step Undo!
-    let logSrc = "INFO boot ok\nERROR disk full id=1\nDEBUG ping\nERROR timeout id=2\nINFO heartbeat\nERROR oom id=3\nINFO done";
-    let buf = bufFromString(logSrc);
-    let lens = filterLensStateNew();
-    match lensApplyFilter(lens, buf, "ERROR", false, true) {
-        Err(e) -> panic("lensApplyFilter failed: " + e),
-        Ok(cnt) -> check(cnt == 3, "matched 3 ERROR lines"),
-    };
-    check(lensIsActive(lens) && lensDisplayLineCount(lens) == 3, "3 projected lines");
-    check(lensDispRowToSrcLine(lens, 0, 7) == 1 && lensDispRowToSrcLine(lens, 1, 7) == 3 && lensDispRowToSrcLine(lens, 2, 7) == 5, "projected source lines [1,3,5]");
+  // 3. Editable Live Filter Lens: SIMD search -> bidirectional map -> direct edit + batch replace -> exit -> 1-step Undo!
+  let logSrc = "INFO boot ok\nERROR disk full id=1\nDEBUG ping\nERROR timeout id=2\nINFO heartbeat\nERROR oom id=3\nINFO done";
+  let buf = bufFromString(logSrc);
+  let lens = filterLensStateNew();
+  match lensApplyFilter(lens, buf, "ERROR", false, true) {
+    Err(e) -> panic("lensApplyFilter failed: " + e),
+    Ok(cnt) -> check(cnt == 3, "matched 3 ERROR lines"),
+  };
+  check(lensIsActive(lens) && lensDisplayLineCount(lens) == 3, "3 projected lines");
+  check(lensDispRowToSrcLine(lens, 0, 7) == 1 && lensDispRowToSrcLine(lens, 1, 7) == 3 && lensDispRowToSrcLine(lens, 2, 7) == 5, "projected source lines [1,3,5]");
 
-    // Bidirectional round-trip check
-    let srcOff = lensDispPointToSrcByte(lens, buf, 1, 6);
-    let (hit, rtRow, rtCol) = lensSrcByteToDispPoint(lens, buf, srcOff);
-    check(hit && rtRow == 1 && rtCol == 6, "Filter Lens bidirectional mapping exact");
+  // Bidirectional round-trip check
+  let srcOff = lensDispPointToSrcByte(lens, buf, 1, 6);
+  let (hit, rtRow, rtCol) = lensSrcByteToDispPoint(lens, buf, srcOff);
+  check(hit && rtRow == 1 && rtCol == 6, "Filter Lens bidirectional mapping exact");
 
-    // Batch Multi-Select Replace ONLY in projected lines (`ERROR` -> `CRITICAL`) -> single atomic Undo!
-    let repCnt = lensReplaceAllInProjected(lens, buf, "ERROR", "CRITICAL", false, true);
-    check(repCnt == 3, "replaced 3 occurrences inside Filter Lens");
-    lensExit(lens);
-    check(!lensIsActive(lens), "exited Filter Lens");
-    check(strContains(bufText(buf), "CRITICAL disk full") && strContains(bufText(buf), "CRITICAL oom") && strContains(bufText(buf), "INFO boot ok"), "edits persisted into SumTree after exiting Lens");
-    check(bufUndo(buf), "single-step Undo reversed Filter Lens batch edit");
-    check(bufText(buf) == logSrc, "exact original text restored by single Undo");
+  // Batch Multi-Select Replace ONLY in projected lines (`ERROR` -> `CRITICAL`) -> single atomic Undo!
+  let repCnt = lensReplaceAllInProjected(lens, buf, "ERROR", "CRITICAL", false, true);
+  check(repCnt == 3, "replaced 3 occurrences inside Filter Lens");
+  lensExit(lens);
+  check(!lensIsActive(lens), "exited Filter Lens");
+  check(strContains(bufText(buf), "CRITICAL disk full") && strContains(bufText(buf), "CRITICAL oom") && strContains(bufText(buf), "INFO boot ok"), "edits persisted into SumTree after exiting Lens");
+  check(bufUndo(buf), "single-step Undo reversed Filter Lens batch edit");
+  check(bufText(buf) == logSrc, "exact original text restored by single Undo");
 
-    // 4. Live `tail -f` append (trickle + truncation + >64KB zero-copy mmap burst + Filter Lens live sync + viewport stability + rotation!)
-    let tailPath = "tamp_spec_wave2c_tail.log";
-    let rotPath = "tamp_spec_wave2c_tail_old.log";
-    match writeFile(tailPath, "INFO line0\nERROR line1\n") { Err(e) -> panic(e), Ok(_) -> () };
-    let tbuf = match bufOpenFile(tailPath) { Err(e) -> panic(e), Ok(b) -> b };
-    let tlens = filterLensStateNew();
-    match lensApplyFilter(tlens, tbuf, "ERROR", false, true) {
-        Err(e) -> panic(e),
-        Ok(c) -> check(c == 1, "initial tail lens has 1 ERROR"),
-    };
-    let tail = tailFollowStateNew();
-    match tailStart(tail, tailPath, tbuf) { Err(e) -> panic(e), Ok(_) -> () };
+  // 4. Live `tail -f` append (trickle + truncation + >64KB zero-copy mmap burst + Filter Lens live sync + viewport stability + rotation!)
+  let tailPath = "tamp_spec_wave2c_tail.log";
+  let rotPath = "tamp_spec_wave2c_tail_old.log";
+  match writeFile(tailPath, "INFO line0\nERROR line1\n") { Err(e) -> panic(e), Ok(_) -> () };
+  let tbuf = match bufOpenFile(tailPath) { Err(e) -> panic(e), Ok(b) -> b };
+  let tlens = filterLensStateNew();
+  match lensApplyFilter(tlens, tbuf, "ERROR", false, true) {
+    Err(e) -> panic(e),
+    Ok(c) -> check(c == 1, "initial tail lens has 1 ERROR"),
+  };
+  let tail = tailFollowStateNew();
+  match tailStart(tail, tailPath, tbuf) { Err(e) -> panic(e), Ok(_) -> () };
 
-    // Pause followTail (user inspecting history) -> verify ZERO viewport jump & live Lens sync!
-    tailSetFollow(tail, false);
-    // (a) `tailPollTick` with no change -> eventKind == 0
-    let r0 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
-    check(r0.eventKind == 0 && r0.nextScrollY == 120, "no-change tick preserves scrollY");
+  // Pause followTail (user inspecting history) -> verify ZERO viewport jump & live Lens sync!
+  tailSetFollow(tail, false);
+  // (a) `tailPollTick` with no change -> eventKind == 0
+  let r0 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
+  check(r0.eventKind == 0 && r0.nextScrollY == 120, "no-change tick preserves scrollY");
 
-    // (b) Same-file grow (<64KB trickle read via ReadFd)
-    let grown = "INFO line0\nERROR line1\nINFO line2\nERROR line3\n";
-    match writeFile(tailPath, grown) { Err(e) -> panic(e), Ok(_) -> () };
-    let r1 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
-    check(r1.eventKind == 1 && r1.bytesDelta > 0, "tail detected incremental append");
-    check(r1.nextScrollY == 120, "paused followTail kept scrollY strictly at 120 (zero jump)");
-    check(lensDisplayLineCount(tlens) == 2, "active Filter Lens incrementally picked up ERROR line3!");
-    check(bufText(tbuf) == grown, "tailed buffer matches disk content");
+  // (b) Same-file grow (<64KB trickle read via ReadFd)
+  let grown = "INFO line0\nERROR line1\nINFO line2\nERROR line3\n";
+  match writeFile(tailPath, grown) { Err(e) -> panic(e), Ok(_) -> () };
+  let r1 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
+  check(r1.eventKind == 1 && r1.bytesDelta > 0, "tail detected incremental append");
+  check(r1.nextScrollY == 120, "paused followTail kept scrollY strictly at 120 (zero jump)");
+  check(lensDisplayLineCount(tlens) == 2, "active Filter Lens incrementally picked up ERROR line3!");
+  check(bufText(tbuf) == grown, "tailed buffer matches disk content");
 
-    // (c) Truncation detection (`eventKind == 2`) before >64KB mmap burst
-    match writeFile(tailPath, "INFO truncated_fresh\n") { Err(e) -> panic(e), Ok(_) -> () };
-    let r2 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
-    check(r2.eventKind == 2 && bufText(tbuf) == "INFO truncated_fresh\n", "tail detected truncation and reloaded");
+  // (c) Truncation detection (`eventKind == 2`) before >64KB mmap burst
+  match writeFile(tailPath, "INFO truncated_fresh\n") { Err(e) -> panic(e), Ok(_) -> () };
+  let r2 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
+  check(r2.eventKind == 2 && bufText(tbuf) == "INFO truncated_fresh\n", "tail detected truncation and reloaded");
 
-    // (d) Re-enable followTail + >64KB burst append -> zero-copy `SrcTail` mmapBytes slice!
-    tailSetFollow(tail, true);
-    let bigB = bytesNew();
-    bytesPushStr(bigB, "INFO truncated_fresh\n");
-    for (bi = 0) {
-        if (bi < 1800) {
-            bytesPushStr(bigB, "INFO burst_log_entry_0123456789abcdefghijklmnopqrstuvwxyz\n");
-            continue(bi + 1)
-        }
-    };
-    bytesPushStr(bigB, "ERROR burst_final_marker\n");
-    let bigStr = bytesToString(bigB);
-    match writeFile(tailPath, bigStr) { Err(e) -> panic(e), Ok(_) -> () };
-    let r3 = tailPollTick(tail, tbuf, tlens, 120, 21, 400);
-    check(r3.eventKind == 1 && r3.bytesDelta > 65536, "tail burst >64KB appended via zero-copy SrcTail");
-    check(lensDisplayLineCount(tlens) == 1, "Filter Lens caught ERROR burst_final_marker");
-    check(bufLen(tbuf) == strLen(bigStr), "exact byte len after burst");
+  // (d) Re-enable followTail + >64KB burst append -> zero-copy `SrcTail` mmapBytes slice!
+  tailSetFollow(tail, true);
+  let bigB = bytesNew();
+  bytesPushStr(bigB, "INFO truncated_fresh\n");
+  for (bi = 0) {
+    if (bi < 1800) {
+      bytesPushStr(bigB, "INFO burst_log_entry_0123456789abcdefghijklmnopqrstuvwxyz\n");
+      continue(bi + 1)
+    }
+  };
+  bytesPushStr(bigB, "ERROR burst_final_marker\n");
+  let bigStr = bytesToString(bigB);
+  match writeFile(tailPath, bigStr) { Err(e) -> panic(e), Ok(_) -> () };
+  let r3 = tailPollTick(tail, tbuf, tlens, 120, 21, 400);
+  check(r3.eventKind == 1 && r3.bytesDelta > 65536, "tail burst >64KB appended via zero-copy SrcTail");
+  check(lensDisplayLineCount(tlens) == 1, "Filter Lens caught ERROR burst_final_marker");
+  check(bufLen(tbuf) == strLen(bigStr), "exact byte len after burst");
 
-    // (e) Log rotation detection (`eventKind == 3`: rename old file away and write larger new file!)
-    let _ = renameFile(tailPath, rotPath);
-    let rotStr = bigStr + "INFO rotated_new_inode_file_longer_than_before\nERROR rotated_hit\n";
-    match writeFile(tailPath, rotStr) { Err(e) -> panic(e), Ok(_) -> () };
-    let r4 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
-    check(r4.eventKind == 3 && lensDisplayLineCount(tlens) == 2, "tail detected rotation via ReadFd EOF + fileSize");
-    tailStop(tail);
-    let _ = removeFile(tailPath);
-    let _ = removeFile(rotPath);
-    let _ = removeFile(tailPath + ".tmp")
+  // (e) Log rotation detection (`eventKind == 3`: rename old file away and write larger new file!)
+  let _ = renameFile(tailPath, rotPath);
+  let rotStr = bigStr + "INFO rotated_new_inode_file_longer_than_before\nERROR rotated_hit\n";
+  match writeFile(tailPath, rotStr) { Err(e) -> panic(e), Ok(_) -> () };
+  let r4 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
+  check(r4.eventKind == 3 && lensDisplayLineCount(tlens) == 2, "tail detected rotation via ReadFd EOF + fileSize");
+  tailStop(tail);
+  let _ = removeFile(tailPath);
+  let _ = removeFile(rotPath);
+  let _ = removeFile(tailPath + ".tmp")
 }
 
 def testWave2cSideBySideDiffAndFuzz(): Void = {
-    // 1. Verified Diff kernel sanity
-    check(diffHunkUnifiedRows(3, 5) == 5 && diffHunkUnifiedRows(4, 1) == 4, "diffHunkUnifiedRows");
-    check(diffMapUnifiedRowToSide(2, 2, 10, 100) == -1 && diffMapUnifiedRowToSide(1, 2, 10, 100) == 11, "diffMapUnifiedRowToSide");
-    check(diffEqualSpanSyncLine(10, 4, 20, 100) == 14, "diffEqualSpanSyncLine");
-    let (ld, hd, tr) = diffCollapseLayout(50, 3, true, true);
-    check(ld == 3 && hd == 44 && tr == 3 && ld + hd + tr == 50, "diffCollapseLayout conservation");
-    check(diffWrapHunkIndex(2, 1, 3) == 0 && diffWrapHunkIndex(0, -1, 3) == 2 && diffWrapHunkIndex(0, 1, 0) == -1, "diffWrapHunkIndex");
-    let (cs, ce) = diffIntraHighlightClamp(-3, 999, 20);
-    check(cs == 0 && ce == 20, "diffIntraHighlightClamp");
-    check(diffAdjustHunkStartAfterEdit(40, 10, 10, 15, 100) == 45, "diffAdjustHunkStartAfterEdit");
+  // 1. Verified Diff kernel sanity
+  check(diffHunkUnifiedRows(3, 5) == 5 && diffHunkUnifiedRows(4, 1) == 4, "diffHunkUnifiedRows");
+  check(diffMapUnifiedRowToSide(2, 2, 10, 100) == -1 && diffMapUnifiedRowToSide(1, 2, 10, 100) == 11, "diffMapUnifiedRowToSide");
+  check(diffEqualSpanSyncLine(10, 4, 20, 100) == 14, "diffEqualSpanSyncLine");
+  let (ld, hd, tr) = diffCollapseLayout(50, 3, true, true);
+  check(ld == 3 && hd == 44 && tr == 3 && ld + hd + tr == 50, "diffCollapseLayout conservation");
+  check(diffWrapHunkIndex(2, 1, 3) == 0 && diffWrapHunkIndex(0, -1, 3) == 2 && diffWrapHunkIndex(0, 1, 0) == -1, "diffWrapHunkIndex");
+  let (cs, ce) = diffIntraHighlightClamp(-3, 999, 20);
+  check(cs == 0 && ce == 20, "diffIntraHighlightClamp");
+  check(diffAdjustHunkStartAfterEdit(40, 10, 10, 15, 100) == 45, "diffAdjustHunkStartAfterEdit");
 
-    // 2. xxHash64 exact parity between `ImmBytes` and `String`
-    let samples = ["", "a", "hello world", "0123456789abcdef0123456789abcdef_long_line_over_32_bytes_🚀"];
-    for s in samples {
-        let ib = immBytesFromString(s);
-        check(xxh64ImmSlice(ib, 0, strLen(s)) == xxh64Str(s), "xxh64 parity for: " + s)
-    };
+  // 2. xxHash64 exact parity between `ImmBytes` and `String`
+  let samples = ["", "a", "hello world", "0123456789abcdef0123456789abcdef_long_line_over_32_bytes_🚀"];
+  for s in samples {
+    let ib = immBytesFromString(s);
+    check(xxh64ImmSlice(ib, 0, strLen(s)) == xxh64Str(s), "xxh64 parity for: " + s)
+  };
 
-    // 3. Parallel xxHash64 + Histogram Diff + Synchronized Display Segments + Context Collapse + Intra-Line Diff + Live Incremental Re-Diff!
-    let lB = bytesNew();
-    let rB = bytesNew();
-    for (idx = 0) {
-        if (idx < 120) {
-            if (idx == 10) {
-                bytesPushStr(lB, "let timeout = 1000; // old value\n");
-                bytesPushStr(rB, "let timeout = 5000; // tuned value\n")
-            } else if (idx == 60) {
-                bytesPushStr(lB, "deleted_left_only_line\n")
-            } else if (idx == 95) {
-                bytesPushStr(lB, "common_line_95\n");
-                bytesPushStr(rB, "common_line_95\n");
-                bytesPushStr(rB, "inserted_right_only_line_1\n");
-                bytesPushStr(rB, "inserted_right_only_line_2\n")
-            } else {
-                bytesPushStr(lB, "common_line_" + intToStr(idx) + "\n");
-                bytesPushStr(rB, "common_line_" + intToStr(idx) + "\n")
-            };
-            continue(idx + 1)
-        }
-    };
-    let lBuf = bufFromString(bytesToString(lB));
-    let rBuf = bufFromString(bytesToString(rB));
-    let ds = diffSessionCreate("left.sdr", "left.sdr", "sidra", lBuf, "right.sdr", "right.sdr", "sidra", rBuf);
-    check(peek(ds.hunkCount) == 3, "exact 3 hunks found (modify, delete, insert)");
-    check(peek(ds.addedLines) == 3 && peek(ds.removedLines) == 2, "exact +3 / -2 diff line counts");
+  // 3. Parallel xxHash64 + Histogram Diff + Synchronized Display Segments + Context Collapse + Intra-Line Diff + Live Incremental Re-Diff!
+  let lB = bytesNew();
+  let rB = bytesNew();
+  for (idx = 0) {
+    if (idx < 120) {
+      if (idx == 10) {
+        bytesPushStr(lB, "let timeout = 1000; // old value\n");
+        bytesPushStr(rB, "let timeout = 5000; // tuned value\n")
+      } else if (idx == 60) {
+        bytesPushStr(lB, "deleted_left_only_line\n")
+      } else if (idx == 95) {
+        bytesPushStr(lB, "common_line_95\n");
+        bytesPushStr(rB, "common_line_95\n");
+        bytesPushStr(rB, "inserted_right_only_line_1\n");
+        bytesPushStr(rB, "inserted_right_only_line_2\n")
+      } else {
+        bytesPushStr(lB, "common_line_" + intToStr(idx) + "\n");
+        bytesPushStr(rB, "common_line_" + intToStr(idx) + "\n")
+      };
+      continue(idx + 1)
+    }
+  };
+  let lBuf = bufFromString(bytesToString(lB));
+  let rBuf = bufFromString(bytesToString(rB));
+  let ds = diffSessionCreate("left.sdr", "left.sdr", "sidra", lBuf, "right.sdr", "right.sdr", "sidra", rBuf);
+  check(peek(ds.hunkCount) == 3, "exact 3 hunks found (modify, delete, insert)");
+  check(peek(ds.addedLines) == 3 && peek(ds.removedLines) == 2, "exact +3 / -2 diff line counts");
 
-    // Collapse unchanged context -> shrinks total display rows dramatically!
-    let fullRows = peek(ds.totalDisplayRows);
-    check(diffToggleCollapseContext(ds), "collapse unchanged context enabled");
-    let collapsedRows = peek(ds.totalDisplayRows);
-    check(collapsedRows < fullRows / 2, "collapsed display rows shrank sharply");
-    // Click-to-expand a collapsed banner
-    let foundBanner = for (ri = 0) {
-        if (ri < collapsedRows) {
-            let vr = diffResolveDisplayRow(@(ds.segments), ri, bufLineCount(lBuf), bufLineCount(rBuf));
-            if (vr.rowKind == 1) vr.collapseId else continue(ri + 1)
-        } else -1
-    };
-    check(foundBanner > 0, "found clickable collapsed context banner");
-    diffExpandCollapseId(ds, foundBanner);
-    check(peek(ds.totalDisplayRows) > collapsedRows, "expanding banner increased display rows");
-    let _ = diffToggleCollapseContext(ds); // expand all again
+  // Collapse unchanged context -> shrinks total display rows dramatically!
+  let fullRows = peek(ds.totalDisplayRows);
+  check(diffToggleCollapseContext(ds), "collapse unchanged context enabled");
+  let collapsedRows = peek(ds.totalDisplayRows);
+  check(collapsedRows < fullRows / 2, "collapsed display rows shrank sharply");
+  // Click-to-expand a collapsed banner
+  let foundBanner = for (ri = 0) {
+    if (ri < collapsedRows) {
+      let vr = diffResolveDisplayRow(@(ds.segments), ri, bufLineCount(lBuf), bufLineCount(rBuf));
+      if (vr.rowKind == 1) vr.collapseId else continue(ri + 1)
+    } else -1
+  };
+  check(foundBanner > 0, "found clickable collapsed context banner");
+  diffExpandCollapseId(ds, foundBanner);
+  check(peek(ds.totalDisplayRows) > collapsedRows, "expanding banner increased display rows");
+  let _ = diffToggleCollapseContext(ds); // expand all again
 
-    // Viewport intra-line word/character diff on line 10
-    let (lSp, rSp) = diffComputeIntraLine("let timeout = 1000; // old value", "let timeout = 5000; // tuned value");
-    check(vecLen(lSp) >= 2 && vecLen(rSp) >= 2, "intra-line diff pinpointed changed tokens ('1000'/'old' vs '5000'/'tuned')");
+  // Viewport intra-line word/character diff on line 10
+  let (lSp, rSp) = diffComputeIntraLine("let timeout = 1000; // old value", "let timeout = 5000; // tuned value");
+  check(vecLen(lSp) >= 2 && vecLen(rSp) >= 2, "intra-line diff pinpointed changed tokens ('1000'/'old' vs '5000'/'tuned')");
 
-    // Live in-place edit inside Left pane -> incremental Hunk update!
-    let (ls10, le10) = bufLineRange(lBuf, 10);
-    bufSetSelection(lBuf, ls10, le10);
-    bufInsertText(lBuf, "let timeout = 5000; // tuned value");
-    check(diffSyncAfterEdit(ds), "incremental re-diff ran on edit");
-    check(peek(ds.hunkCount) == 2, "resolving line 10 diff reduced hunk count from 3 to 2!");
-    check(bufUndo(lBuf), "undo edit on left diff pane");
-    check(diffSyncAfterEdit(ds) && peek(ds.hunkCount) == 3, "incremental re-diff restored 3 hunks after Undo");
+  // Live in-place edit inside Left pane -> incremental Hunk update!
+  let (ls10, le10) = bufLineRange(lBuf, 10);
+  bufSetSelection(lBuf, ls10, le10);
+  bufInsertText(lBuf, "let timeout = 5000; // tuned value");
+  check(diffSyncAfterEdit(ds), "incremental re-diff ran on edit");
+  check(peek(ds.hunkCount) == 2, "resolving line 10 diff reduced hunk count from 3 to 2!");
+  check(bufUndo(lBuf), "undo edit on left diff pane");
+  check(diffSyncAfterEdit(ds) && peek(ds.hunkCount) == 3, "incremental re-diff restored 3 hunks after Undo");
 
-    // 4. Pathological Fuzz Immunity: Emoji/ZWJ, corrupted UTF-8 bytes, NUL bytes, 5000-level deep JSON!
-    let fuzzB = bytesNew();
-    bytesPushStr(fuzzB, "valid emoji 👨‍👩‍👧‍👦 🏳️‍🌈 CJK 中文\n");
-    // Corrupted UTF-8 bytes: 0xFF, 0xFE, overlong 0xC0 0xAF, truncated 3-byte lead 0xE2 0x82, NUL 0x00
-    bytesPushByte(fuzzB, 255);
-    bytesPushByte(fuzzB, 254);
-    bytesPushByte(fuzzB, 192);
-    bytesPushByte(fuzzB, 175);
-    bytesPushByte(fuzzB, 226);
-    bytesPushByte(fuzzB, 130);
-    bytesPushByte(fuzzB, 0);
-    bytesPushStr(fuzzB, "ERROR_FUZZ_NEEDLE_OK\n");
-    let fuzzBuf = bufFromString(bytesToString(fuzzB));
-    let (ws, we, wt) = sliceViewportWindow(fuzzBuf, 1, 0, 64);
-    check(we >= ws && strLen(wt) >= 0, "sliceViewportWindow safe on corrupted UTF-8 + NUL");
-    match lensSearchBuffer(fuzzBuf, "ERROR_FUZZ_NEEDLE_OK", false, true) {
-        Err(e) -> panic(e),
-        Ok(hits) -> check(vecLen(hits) == 1 && vecAt(hits, 0) == 1, "SIMD Filter Lens safe on corrupted UTF-8 + NUL"),
-    };
-    let hlFuzz = lineHighlightCacheNew();
-    let _ = highlightViewportWindow(hlFuzz, fuzzBuf, "json", 0, 0, bufLen(fuzzBuf));
+  // 4. Pathological Fuzz Immunity: Emoji/ZWJ, corrupted UTF-8 bytes, NUL bytes, 5000-level deep JSON!
+  let fuzzB = bytesNew();
+  bytesPushStr(fuzzB, "valid emoji 👨‍👩‍👧‍👦 🏳️‍🌈 CJK 中文\n");
+  // Corrupted UTF-8 bytes: 0xFF, 0xFE, overlong 0xC0 0xAF, truncated 3-byte lead 0xE2 0x82, NUL 0x00
+  bytesPushByte(fuzzB, 255);
+  bytesPushByte(fuzzB, 254);
+  bytesPushByte(fuzzB, 192);
+  bytesPushByte(fuzzB, 175);
+  bytesPushByte(fuzzB, 226);
+  bytesPushByte(fuzzB, 130);
+  bytesPushByte(fuzzB, 0);
+  bytesPushStr(fuzzB, "ERROR_FUZZ_NEEDLE_OK\n");
+  let fuzzBuf = bufFromString(bytesToString(fuzzB));
+  let (ws, we, wt) = sliceViewportWindow(fuzzBuf, 1, 0, 64);
+  check(we >= ws && strLen(wt) >= 0, "sliceViewportWindow safe on corrupted UTF-8 + NUL");
+  match lensSearchBuffer(fuzzBuf, "ERROR_FUZZ_NEEDLE_OK", false, true) {
+    Err(e) -> panic(e),
+    Ok(hits) -> check(vecLen(hits) == 1 && vecAt(hits, 0) == 1, "SIMD Filter Lens safe on corrupted UTF-8 + NUL"),
+  };
+  let hlFuzz = lineHighlightCacheNew();
+  let _ = highlightViewportWindow(hlFuzz, fuzzBuf, "json", 0, 0, bufLen(fuzzBuf));
 
-    // Deeply nested JSON (5000 levels > 4096 max depth) must return clean Err(code=7), ZERO stack overflow!
-    let deepB = bytesNew();
-    for (dk = 0) { if (dk < 5000) { bytesPushByte(deepB, 91); continue(dk + 1) } };
-    for (dm = 0) { if (dm < 5000) { bytesPushByte(deepB, 93); continue(dm + 1) } };
-    let deepBuf = bufFromString(bytesToString(deepB));
-    match buildJsonTapeFromBuffer(deepBuf) {
-        Ok(_) -> panic("5000-deep JSON should hit depth limit 4096"),
-        Err(te) -> check(te.code == 7, "5000-deep JSON cleanly rejected with code 7 (no stack overflow)"),
-    };
+  // Deeply nested JSON (5000 levels > 4096 max depth) must return clean Err(code=7), ZERO stack overflow!
+  let deepB = bytesNew();
+  for (dk = 0) { if (dk < 5000) { bytesPushByte(deepB, 91); continue(dk + 1) } };
+  for (dm = 0) { if (dm < 5000) { bytesPushByte(deepB, 93); continue(dm + 1) } };
+  let deepBuf = bufFromString(bytesToString(deepB));
+  match buildJsonTapeFromBuffer(deepBuf) {
+    Ok(_) -> panic("5000-deep JSON should hit depth limit 4096"),
+    Err(te) -> check(te.code == 7, "5000-deep JSON cleanly rejected with code 7 (no stack overflow)"),
+  };
 
-    // 5. Headless Carafe UI smoke test: Filter Lens + Side-by-Side Diff toolbar & canvas!
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let _ = appOpenVirtual(app, "app.log", "INFO a\nERROR b\nINFO c\nERROR d\n");
-    set(app.lensQueryInput, "ERROR");
-    check(appApplyFilterLens(app) == 2, "UI Filter Lens matched 2 lines");
-    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
-    let _ = testerStep(tUi);
-    let _ = appOpenDiffBuffers(app, "L.sdr", "L.sdr", lBuf, "R.sdr", "R.sdr", rBuf);
-    let _ = testerStep(tUi);
-    check(testerClickTag(tUi, "tamp-diff-next"), "clicked Diff Next Hunk button");
-    let _ = testerStep(tUi);
-    check(testerClickTag(tUi, "tamp-diff-collapse"), "clicked Diff Collapse toggle");
-    let _ = testerStep(tUi);
-    let _ = testerScrollAt(tUi, 400.0, 300.0, 0.0, 80.0);
-    let _ = testerStep(tUi);
-    check(testerClickTag(tUi, "tamp-diff-close"), "clicked Diff Close button");
-    let _ = testerStep(tUi);
-    check(match peek(app.diffSession) { None -> true, Some(_) -> false }, "Diff view closed cleanly")
+  // 5. Headless Carafe UI smoke test: Filter Lens + Side-by-Side Diff toolbar & canvas!
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let _ = appOpenVirtual(app, "app.log", "INFO a\nERROR b\nINFO c\nERROR d\n");
+  set(app.lensQueryInput, "ERROR");
+  check(appApplyFilterLens(app) == 2, "UI Filter Lens matched 2 lines");
+  let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
+  let _ = testerStep(tUi);
+  let _ = appOpenDiffBuffers(app, "L.sdr", "L.sdr", lBuf, "R.sdr", "R.sdr", rBuf);
+  let _ = testerStep(tUi);
+  check(testerClickTag(tUi, "tamp-diff-next"), "clicked Diff Next Hunk button");
+  let _ = testerStep(tUi);
+  check(testerClickTag(tUi, "tamp-diff-collapse"), "clicked Diff Collapse toggle");
+  let _ = testerStep(tUi);
+  let _ = testerScrollAt(tUi, 400.0, 300.0, 0.0, 80.0);
+  let _ = testerStep(tUi);
+  check(testerClickTag(tUi, "tamp-diff-close"), "clicked Diff Close button");
+  let _ = testerStep(tUi);
+  check(match peek(app.diffSession) { None -> true, Some(_) -> false }, "Diff view closed cleanly")
 }
 
 def testNativeDesktopFeatures(): Void = {
-    // 1. Settings JSON persistence round-trip (including colorScheme + fontFamily)
-    let tmpCfg = "/tmp/tamp_test_settings_spec.json";
-    let s1 = settingsNew();
-    set(s1.themePref, ThemeDark);
-    set(s1.colorScheme, "tokyo-night");
-    set(s1.fontFamily, "JetBrains Mono");
-    set(s1.fontSize, 16);
-    set(s1.lineHeightPct, 175);
-    set(s1.indentSize, 4);
-    set(s1.useTabs, true);
-    set(s1.wordWrap, true);
-    set(s1.showMinimap, false);
-    set(s1.vimEnabled, true);
-    set(s1.showLineNumbers, false);
-    check(settingsSaveToPath(s1, tmpCfg), "save settings json");
-    let s2 = settingsNew();
-    check(settingsLoadFromPath(s2, tmpCfg), "load settings json");
-    check(peek(s2.themePref) == ThemeDark, "restored themePref");
-    check(peek(s2.colorScheme) == "tokyo-night", "restored colorScheme");
-    check(peek(s2.fontFamily) == "JetBrains Mono", "restored fontFamily");
-    check(peek(s2.fontSize) == 16, "restored fontSize");
-    check(peek(s2.lineHeightPct) == 175, "restored lineHeightPct");
-    check(peek(s2.indentSize) == 4, "restored indentSize");
-    check(peek(s2.useTabs), "restored useTabs");
-    check(peek(s2.wordWrap), "restored wordWrap");
-    check(!peek(s2.showMinimap), "restored showMinimap");
-    check(peek(s2.vimEnabled), "restored vimEnabled");
-    check(!peek(s2.showLineNumbers), "restored showLineNumbers");
-    let _ = removeFile(tmpCfg);
+  // 1. Settings JSON persistence round-trip (including colorScheme + fontFamily)
+  let tmpCfg = "/tmp/tamp_test_settings_spec.json";
+  let s1 = settingsNew();
+  set(s1.themePref, ThemeDark);
+  set(s1.colorScheme, "tokyo-night");
+  set(s1.fontFamily, "JetBrains Mono");
+  set(s1.fontSize, 16);
+  set(s1.lineHeightPct, 175);
+  set(s1.indentSize, 4);
+  set(s1.useTabs, true);
+  set(s1.wordWrap, true);
+  set(s1.showMinimap, false);
+  set(s1.vimEnabled, true);
+  set(s1.showLineNumbers, false);
+  check(settingsSaveToPath(s1, tmpCfg), "save settings json");
+  let s2 = settingsNew();
+  check(settingsLoadFromPath(s2, tmpCfg), "load settings json");
+  check(peek(s2.themePref) == ThemeDark, "restored themePref");
+  check(peek(s2.colorScheme) == "tokyo-night", "restored colorScheme");
+  check(peek(s2.fontFamily) == "JetBrains Mono", "restored fontFamily");
+  check(peek(s2.fontSize) == 16, "restored fontSize");
+  check(peek(s2.lineHeightPct) == 175, "restored lineHeightPct");
+  check(peek(s2.indentSize) == 4, "restored indentSize");
+  check(peek(s2.useTabs), "restored useTabs");
+  check(peek(s2.wordWrap), "restored wordWrap");
+  check(!peek(s2.showMinimap), "restored showMinimap");
+  check(peek(s2.vimEnabled), "restored vimEnabled");
+  check(!peek(s2.showLineNumbers), "restored showLineNumbers");
+  let _ = removeFile(tmpCfg);
 
-    // 2. Real `.txt` files (including spaces & CJK) + Lazy Folder Tree sorting & noise skip
-    let dirRoot = "/tmp/tamp_test_folder_spec";
-    let _ = removeDirAll(dirRoot);
-    let _ = mkdirAll(dirRoot + "/sub_dir");
-    let _ = mkdirAll(dirRoot + "/.git");
-    let txtPath = dirRoot + "/中文 笔记.txt";
-    let _ = writeFile(txtPath, "Hello Tamp!\n第二行内容\n");
-    let _ = writeFile(dirRoot + "/sub_dir/inside.txt", "nested file\n");
-    let _ = writeFile(dirRoot + "/.git/HEAD", "ref: refs/heads/main\n");
+  // 2. Real `.txt` files (including spaces & CJK) + Lazy Folder Tree sorting & noise skip
+  let dirRoot = "/tmp/tamp_test_folder_spec";
+  let _ = removeDirAll(dirRoot);
+  let _ = mkdirAll(dirRoot + "/sub_dir");
+  let _ = mkdirAll(dirRoot + "/.git");
+  let txtPath = dirRoot + "/中文 笔记.txt";
+  let _ = writeFile(txtPath, "Hello Tamp!\n第二行内容\n");
+  let _ = writeFile(dirRoot + "/sub_dir/inside.txt", "nested file\n");
+  let _ = writeFile(dirRoot + "/.git/HEAD", "ref: refs/heads/main\n");
 
-    let ft = folderTreeNew();
-    check(folderOpenRoot(ft, dirRoot), "open folder root");
-    let r0 = @(ft.rows);
-    check(vecLen(r0) == 2, "noise .git skipped, 1 dir + 1 file shown");
-    check(match vecGet(r0, 0) { Some(r) -> r.isDir && r.name == "sub_dir", None -> false }, "directory sorted first");
-    check(match vecGet(r0, 1) { Some(r) -> !r.isDir && r.name == "中文 笔记.txt", None -> false }, "file sorted after dir");
-    folderToggleDir(ft, dirRoot + "/sub_dir");
-    check(vecLen(@(ft.rows)) == 3, "lazy expand revealed nested file");
+  let ft = folderTreeNew();
+  check(folderOpenRoot(ft, dirRoot), "open folder root");
+  let r0 = @(ft.rows);
+  check(vecLen(r0) == 2, "noise .git skipped, 1 dir + 1 file shown");
+  check(match vecGet(r0, 0) { Some(r) -> r.isDir && r.name == "sub_dir", None -> false }, "directory sorted first");
+  check(match vecGet(r0, 1) { Some(r) -> !r.isDir && r.name == "中文 笔记.txt", None -> false }, "file sorted after dir");
+  folderToggleDir(ft, dirRoot + "/sub_dir");
+  check(vecLen(@(ft.rows)) == 3, "lazy expand revealed nested file");
 
-    // 3. Native Open/Folder/Save path dialogs + onOpenFilePath + Command Palette focus & context filtering
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
-    onOpenFilePath(p -> { let _ = appOpenPathOrFolder(app, p); () });
-    let _ = testerStep(t);
+  // 3. Native Open/Folder/Save path dialogs + onOpenFilePath + Command Palette focus & context filtering
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
+  onOpenFilePath(p -> { let _ = appOpenPathOrFolder(app, p); () });
+  let _ = testerStep(t);
 
-    // Plain scratch tab must NOT be classified as JSON or Structured
-    match appActiveTab(app) {
-        Some(tab) -> {
-            check(!appTabIsJson(tab), "blank scratch is not JSON");
-            check(!appTabIsStructured(tab), "blank scratch is not Structured")
-        },
-        None -> check(false, "active tab exists"),
-    };
+  // Plain scratch tab must NOT be classified as JSON or Structured
+  match appActiveTab(app) {
+    Some(tab) -> {
+      check(!appTabIsJson(tab), "blank scratch is not JSON");
+      check(!appTabIsStructured(tab), "blank scratch is not Structured")
+    },
+    None -> check(false, "active tab exists"),
+  };
 
-    // Cmd+O directly triggers native OS openFilePathDialog (NO fake File Path modal!)
-    let _ = appHandleEditorKey(app, "o", false, true);
-    let _ = testerStep(t);
-    let oReqs = testerOpenPathRequests(t);
-    check(vecLen(oReqs) == 1, "Cmd+O dispatched native openFilePathDialog");
-    match vecGet(oReqs, 0) {
-        Some(r) -> {
-            check(!r.directories && r.multiple, "Cmd+O opens multi-file picker");
-            testerDeliverPathDialog(t, r.id, txtPath, true, "")
-        },
-        None -> check(false, "open req present"),
-    };
-    match appActiveTab(app) {
-        Some(tab) -> {
-            check(peek(tab.filePath) == txtPath, "picked txt file opened in tab");
-            check(strContains(bufText(tab.buf), "第二行内容"), "txt file content loaded accurately")
-        },
-        None -> check(false, "txt tab active"),
-    };
+  // Cmd+O directly triggers native OS openFilePathDialog (NO fake File Path modal!)
+  let _ = appHandleEditorKey(app, "o", false, true);
+  let _ = testerStep(t);
+  let oReqs = testerOpenPathRequests(t);
+  check(vecLen(oReqs) == 1, "Cmd+O dispatched native openFilePathDialog");
+  match vecGet(oReqs, 0) {
+    Some(r) -> {
+      check(!r.directories && r.multiple, "Cmd+O opens multi-file picker");
+      testerDeliverPathDialog(t, r.id, txtPath, true, "")
+    },
+    None -> check(false, "open req present"),
+  };
+  match appActiveTab(app) {
+    Some(tab) -> {
+      check(peek(tab.filePath) == txtPath, "picked txt file opened in tab");
+      check(strContains(bufText(tab.buf), "第二行内容"), "txt file content loaded accurately")
+    },
+    None -> check(false, "txt tab active"),
+  };
 
-    // Cmd+Shift+O triggers native folder dialog -> opens sidebar tree
-    let _ = appHandleEditorKey(app, "o", true, true);
-    let _ = testerStep(t);
-    check(vecLen(testerOpenPathRequests(t)) == 2, "Cmd+Shift+O dispatched openFolderPathDialog");
-    match vecGet(testerOpenPathRequests(t), 1) {
-        Some(r) -> {
-            check(r.directories, "Cmd+Shift+O requests directories");
-            testerDeliverPathDialog(t, r.id, dirRoot, true, "")
-        },
-        None -> check(false, "folder req present"),
-    };
-    check(peek(app.folderTree.sidebarOpen) && peek(app.folderTree.rootPath) == dirRoot, "sidebar opened folder");
+  // Cmd+Shift+O triggers native folder dialog -> opens sidebar tree
+  let _ = appHandleEditorKey(app, "o", true, true);
+  let _ = testerStep(t);
+  check(vecLen(testerOpenPathRequests(t)) == 2, "Cmd+Shift+O dispatched openFolderPathDialog");
+  match vecGet(testerOpenPathRequests(t), 1) {
+    Some(r) -> {
+      check(r.directories, "Cmd+Shift+O requests directories");
+      testerDeliverPathDialog(t, r.id, dirRoot, true, "")
+    },
+    None -> check(false, "folder req present"),
+  };
+  check(peek(app.folderTree.sidebarOpen) && peek(app.folderTree.rootPath) == dirRoot, "sidebar opened folder");
 
-    // Cmd+Shift+S triggers native saveFilePathDialog
-    let _ = appHandleEditorKey(app, "s", true, true);
-    let _ = testerStep(t);
-    let sReqs = testerSavePathRequests(t);
-    check(vecLen(sReqs) == 1, "Cmd+Shift+S dispatched native saveFilePathDialog");
-    let savedCopy = dirRoot + "/saved_copy.txt";
-    match vecGet(sReqs, 0) {
-        Some(r) -> testerDeliverPathDialog(t, r.id, savedCopy, true, ""),
-        None -> check(false, "save req present"),
-    };
-    match readFile(savedCopy) {
-        Ok(c) -> check(strContains(c, "Hello Tamp!"), "saved file written atomically via native Save As"),
-        Err(e) -> panic("saved copy missing: " + e),
-    };
+  // Cmd+Shift+S triggers native saveFilePathDialog
+  let _ = appHandleEditorKey(app, "s", true, true);
+  let _ = testerStep(t);
+  let sReqs = testerSavePathRequests(t);
+  check(vecLen(sReqs) == 1, "Cmd+Shift+S dispatched native saveFilePathDialog");
+  let savedCopy = dirRoot + "/saved_copy.txt";
+  match vecGet(sReqs, 0) {
+    Some(r) -> testerDeliverPathDialog(t, r.id, savedCopy, true, ""),
+    None -> check(false, "save req present"),
+  };
+  match readFile(savedCopy) {
+    Ok(c) -> check(strContains(c, "Hello Tamp!"), "saved file written atomically via native Save As"),
+    Err(e) -> panic("saved copy missing: " + e),
+  };
 
-    // OS-initiated open (Finder Open With / Drag-Drop) opens nested file immediately
-    check(testerDeliverOpenFilePath(t, dirRoot + "/sub_dir/inside.txt"), "onOpenFilePath handled");
-    match appActiveTab(app) {
-        Some(tab) -> check(strContains(bufText(tab.buf), "nested file"), "dropped/opened file active"),
-        None -> check(false, "dropped tab active"),
-    };
+  // OS-initiated open (Finder Open With / Drag-Drop) opens nested file immediately
+  check(testerDeliverOpenFilePath(t, dirRoot + "/sub_dir/inside.txt"), "onOpenFilePath handled");
+  match appActiveTab(app) {
+    Some(tab) -> check(strContains(bufText(tab.buf), "nested file"), "dropped/opened file active"),
+    None -> check(false, "dropped tab active"),
+  };
 
-    // Cmd+P opens Command Palette AND auto-focuses its search input on frame 1 (type works immediately!)
-    let _ = appHandleEditorKey(app, "p", false, true);
-    let _ = testerStep(t);
-    testerType(t, "vim");
-    let _ = testerStep(t);
-    check(testerImeText(t) == "vim", "Cmd+P auto-focused palette search input on frame 1");
-    let _ = appHandleEditorKey(app, "Escape", false, false);
-    let _ = testerStep(t);
+  // Cmd+P opens Command Palette AND auto-focuses its search input on frame 1 (type works immediately!)
+  let _ = appHandleEditorKey(app, "p", false, true);
+  let _ = testerStep(t);
+  testerType(t, "vim");
+  let _ = testerStep(t);
+  check(testerImeText(t) == "vim", "Cmd+P auto-focused palette search input on frame 1");
+  let _ = appHandleEditorKey(app, "Escape", false, false);
+  let _ = testerStep(t);
 
-    // Settings opens as a dedicated Tab via Cmd+, (not a modal!), switches color scheme & font, and closes via Cmd+W
-    let _ = appHandleEditorKey(app, ",", false, true);
-    let _ = testerStep(t);
-    check(peek(app.settingsOpen), "Cmd+, opened Settings tab");
-    match appActiveTab(app) {
-        Some(stTab) -> check(stTab.isSettingsTab && peek(stTab.title) == "Settings", "active tab is dedicated Settings tab"),
-        None -> check(false, "Settings tab active"),
-    };
-    check(testerClickTag(t, "tamp-scheme-tokyo-night"), "clicked Tokyo Night scheme card");
-    let _ = testerStep(t);
-    check((peekColorScheme()).id == "tokyo-night" && peek(app.settings.colorScheme) == "tokyo-night", "Tokyo Night scheme applied live");
-    check(testerClickTag(t, "tamp-font-Menlo"), "clicked Menlo font preset");
-    let _ = testerStep(t);
-    check(peek(app.settings.fontFamily) == "Menlo", "Menlo font applied live");
-    // Cmd+W closes Settings tab and returns focus to document tab
-    let _ = appHandleEditorKey(app, "w", false, true);
-    let _ = testerStep(t);
-    check(!peek(app.settingsOpen), "Cmd+W closed Settings tab");
-    match appActiveTab(app) {
-        Some(docTab) -> check(!docTab.isSettingsTab, "focus returned to document tab"),
-        None -> check(false, "doc tab active"),
-    };
-    // Restore default scheme & system mono after test
-    appSetColorScheme(app, "system");
-    appSetFontFamily(app, "");
+  // Settings opens as a dedicated Tab via Cmd+, (not a modal!), switches color scheme & font, and closes via Cmd+W
+  let _ = appHandleEditorKey(app, ",", false, true);
+  let _ = testerStep(t);
+  check(peek(app.settingsOpen), "Cmd+, opened Settings tab");
+  match appActiveTab(app) {
+    Some(stTab) -> check(stTab.isSettingsTab && peek(stTab.title) == "Settings", "active tab is dedicated Settings tab"),
+    None -> check(false, "Settings tab active"),
+  };
+  check(testerClickTag(t, "tamp-scheme-tokyo-night"), "clicked Tokyo Night scheme card");
+  let _ = testerStep(t);
+  check((peekColorScheme()).id == "tokyo-night" && peek(app.settings.colorScheme) == "tokyo-night", "Tokyo Night scheme applied live");
+  check(testerClickTag(t, "tamp-font-Menlo"), "clicked Menlo font preset");
+  let _ = testerStep(t);
+  check(peek(app.settings.fontFamily) == "Menlo", "Menlo font applied live");
+  // Cmd+W closes Settings tab and returns focus to document tab
+  let _ = appHandleEditorKey(app, "w", false, true);
+  let _ = testerStep(t);
+  check(!peek(app.settingsOpen), "Cmd+W closed Settings tab");
+  match appActiveTab(app) {
+    Some(docTab) -> check(!docTab.isSettingsTab, "focus returned to document tab"),
+    None -> check(false, "doc tab active"),
+  };
+  // Restore default scheme & system mono after test
+  appSetColorScheme(app, "system");
+  appSetFontFamily(app, "");
 
-    let _ = removeDirAll(dirRoot);
-    ()
+  let _ = removeDirAll(dirRoot);
+  ()
 }
 
 def testClickAlignmentAndCaretBlink(): Void = {
-    // 1. Verified single-source-of-truth row <-> screenY round-trip across originY, scrollY, lineH
-    for originY in Cons(0, Cons(52, Cons(92, Nil))) {
-        for scrollY in Cons(0, Cons(17, Cons(110, Nil))) {
-            for lineH in Cons(22, Cons(28, Nil)) {
-                for (r = 0) {
-                    if (r < 10) {
-                        let yTop = editorRowTopY(originY, 10, scrollY, lineH, r);
-                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop) == r, "row top exact inverse");
-                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH / 2) == r, "row mid exact inverse");
-                        check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH - 1) == r, "row bottom exact inverse");
-                        continue(r + 1)
-                    } else ()
-                }
-            }
+  // 1. Verified single-source-of-truth row <-> screenY round-trip across originY, scrollY, lineH
+  for originY in Cons(0, Cons(52, Cons(92, Nil))) {
+    for scrollY in Cons(0, Cons(17, Cons(110, Nil))) {
+      for lineH in Cons(22, Cons(28, Nil)) {
+        for (r = 0) {
+          if (r < 10) {
+            let yTop = editorRowTopY(originY, 10, scrollY, lineH, r);
+            check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop) == r, "row top exact inverse");
+            check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH / 2) == r, "row mid exact inverse");
+            check(editorScreenYToRow(originY, 10, scrollY, lineH, 10, yTop + lineH - 1) == r, "row bottom exact inverse");
+            continue(r + 1)
+          } else ()
         }
-    };
-
-    // 2. End-to-end real window-coordinate clicks, CJK mixed X precision, drag selection,
-    //    Shift+Click, Double-Click word, Triple-Click line, Cmd+C/X/Backspace, edge auto-scroll & caret blink
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let shiftHeld = cell false;
-    let cjkMeasure = (s: String, _: Float) -> {
-        let n = strLen(s);
-        for (i = 0, w = 0.0) {
-            if (i < n) {
-                let b = strByteAt(s, i) & 255;
-                if (b < 128) continue(i + 1, w + 8.0)
-                else if (b >= 224) continue(i + 3, w + 16.0)
-                else if (b >= 192) continue(i + 2, w + 12.0)
-                else continue(i + 1, w + 8.0)
-            } else w
-        }
-    };
-    let sample = "Line 1: alpha beta\n中文AB测试 end\nLine 3: 120 Hz Metal GPU\nLine 4: delta\nLine 5: epsilon\nLine 6: zeta\n";
-    let _ = appOpenVirtual(app, "click_test.txt", sample);
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, cjkMeasure, () -> false, () -> @shiftHeld));
-    let _ = testerStep(t);
-
-    let cb = testerBounds(t, "tamp-editor-canvas");
-    check(cb.y >= 36.0 && cb.y <= 44.0, "editor canvas sits cleanly below compact tab bar (40px macOS / 36px Linux+Windows)");
-
-    match appActiveTab(app) {
-        Some(tab) -> {
-            let lh = @(tab.vp.lineHeight);
-            let gw = editorGutterWidth(bufLineCount(tab.buf));
-            let codeLeft = cb.x + gw + 16.0;
-            let clickX = codeLeft + 40.0; // 5 ASCII chars into line
-
-            // Click Line 1 (row 0)
-            testerClickAt(t, clickX, cb.y + 10.0 + lh * 0.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 1, "clicking Line 1 places cursor on Line 1 (not Line 3!)");
-            check(peek(tab.cursorCol) == 6, "clicking col 5 places cursor at col 6");
-
-            // Click Line 2 (mixed CJK+ASCII: "中文AB测试 end", widths: 中=16, 文=16, A=8, B=8 -> 48px = after "中文AB")
-            testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 1.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 2 && peek(tab.cursorCol) == 5, "mixed CJK+ASCII click landed exactly after '中文AB'");
-
-            // Click Line 3 (row 2)
-            testerClickAt(t, clickX, cb.y + 10.0 + lh * 2.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 3, "clicking Line 3 places cursor on Line 3");
-
-            // Click Line 6 (row 5)
-            testerClickAt(t, clickX, cb.y + 10.0 + lh * 5.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 6, "clicking Line 6 places cursor on Line 6");
-
-            // 3. Forward & backward mouse drag selection + multi-line drag selection
-            let dragY = cb.y + 10.0 + lh * 2.5;
-            testerDrag(t, codeLeft, dragY, codeLeft + 48.0, dragY);
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "Line 3", "forward drag selected exact 'Line 3'");
-
-            // Backward drag from col 13 to col 8 on Line 1 -> "alpha"
-            let l1Y = cb.y + 10.0 + lh * 0.5;
-            testerDrag(t, codeLeft + 104.0, l1Y, codeLeft + 64.0, l1Y);
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "alpha", "backward drag selected exact 'alpha'");
-
-            // Multi-line drag from Line 1 col 8 ("alpha...") down to Line 2 after "中文" (32px)
-            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 32.0, cb.y + 10.0 + lh * 1.5);
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "alpha beta\n中文", "multi-line CJK drag selection exact");
-
-            // 4. Shift+Click extends selection cleanly
-            testerClickAt(t, codeLeft, cb.y + 10.0 + lh * 2.5); // start of Line 3
-            shiftHeld <- true;
-            testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 2.5); // after "Line 3"
-            shiftHeld <- false;
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "Line 3", "Shift+Click extended selection to 'Line 3'");
-
-            // 5. Double-Click word selection & Triple-Click full-line selection
-            testerDoubleClickAt(t, codeLeft + 80.0, l1Y); // inside "alpha"
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "alpha", "double-click selected word 'alpha'");
-
-            testerTripleClickAt(t, codeLeft + 24.0, cb.y + 10.0 + lh * 2.5); // Line 3
-            let _ = testerStep(t);
-            check(bufSelectedText(tab.buf) == "Line 3: 120 Hz Metal GPU\n", "triple-click selected full Line 3 with newline");
-
-            // 6. Selection editing: Cmd+C copy, Cmd+X cut, typing replacement, Backspace deletion
-            let _ = appHandleEditorKey(app, "c", false, true);
-            let _ = testerStep(t);
-            check(testerClipboard(t) == "Line 3: 120 Hz Metal GPU\n", "Cmd+C copied selected line");
-            let _ = appHandleEditorKey(app, "x", false, true);
-            let _ = testerStep(t);
-            check(!strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+X cut selected line");
-            let _ = appHandleEditorKey(app, "z", false, true); // undo restore
-            let _ = testerStep(t);
-            check(strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+Z restored cut line");
-
-            // Drag select "alpha" -> type "OMEGA" replaces selection -> select "OMEGA" -> Backspace deletes it
-            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
-            let _ = testerStep(t);
-            appHandleEditorText(app, "OMEGA");
-            check(strContains(bufText(tab.buf), "Line 1: OMEGA beta"), "typing replaced drag selection");
-            testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
-            let _ = testerStep(t);
-            let _ = appHandleEditorKey(app, "Backspace", false, false);
-            check(strContains(bufText(tab.buf), "Line 1:  beta"), "Backspace deleted drag selection");
-            let _ = appHandleEditorKey(app, "z", false, true);
-            let _ = appHandleEditorKey(app, "z", false, true);
-            let _ = testerStep(t);
-
-            // 7. Open Sidebar (shifts canvas X by ~240px) AND Find bar (shifts canvas Y down ~40px)
-            appToggleSidebar(app);
-            appOpenFind(app);
-            let _ = testerSettleAnims(t);
-            let cb2 = testerBounds(t, "tamp-editor-canvas");
-            check(cb2.x >= 200.0 && cb2.y > cb.y + 20.0, "sidebar & find bar shifted canvas origin");
-
-            let clickX2 = cb2.x + gw + 16.0 + 32.0; // 4 chars into line
-            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 0.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 1 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 1 exact");
-
-            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 2.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 3 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 3 exact");
-
-            testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 5.5);
-            let _ = testerStep(t);
-            check(peek(tab.cursorLine) == 6 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 6 exact");
-
-            // 8. Caret blink toggle & immediate solid-ON reset on activity
-            check(@(tab.vp.caretBlinkOn), "caret starts solid ON after click");
-            let gen0 = @(tab.vp.caretBlinkGen);
-            editorToggleCaretBlink(tab.vp);
-            check(!(@(tab.vp.caretBlinkOn)), "blink tick flips caret OFF");
-            editorToggleCaretBlink(tab.vp);
-            check(@(tab.vp.caretBlinkOn), "second blink tick flips caret back ON");
-            editorToggleCaretBlink(tab.vp);
-            check(!(@(tab.vp.caretBlinkOn)), "caret is OFF before keystroke");
-            appHandleEditorText(app, "x");
-            check(@(tab.vp.caretBlinkOn) && @(tab.vp.caretBlinkGen) > gen0, "typing immediately resets caret solid ON and bumps gen")
-        },
-        None -> check(false, "active tab exists"),
+      }
     }
+  };
+
+  // 2. End-to-end real window-coordinate clicks, CJK mixed X precision, drag selection,
+  //    Shift+Click, Double-Click word, Triple-Click line, Cmd+C/X/Backspace, edge auto-scroll & caret blink
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let shiftHeld = cell false;
+  let cjkMeasure = (s: String, _: Float) -> {
+    let n = strLen(s);
+    for (i = 0, w = 0.0) {
+      if (i < n) {
+        let b = strByteAt(s, i) & 255;
+        if (b < 128) continue(i + 1, w + 8.0)
+        else if (b >= 224) continue(i + 3, w + 16.0)
+        else if (b >= 192) continue(i + 2, w + 12.0)
+        else continue(i + 1, w + 8.0)
+      } else w
+    }
+  };
+  let sample = "Line 1: alpha beta\n中文AB测试 end\nLine 3: 120 Hz Metal GPU\nLine 4: delta\nLine 5: epsilon\nLine 6: zeta\n";
+  let _ = appOpenVirtual(app, "click_test.txt", sample);
+  let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, cjkMeasure, () -> false, () -> @shiftHeld));
+  let _ = testerStep(t);
+
+  let cb = testerBounds(t, "tamp-editor-canvas");
+  check(cb.y >= 36.0 && cb.y <= 44.0, "editor canvas sits cleanly below compact tab bar (40px macOS / 36px Linux+Windows)");
+
+  match appActiveTab(app) {
+    Some(tab) -> {
+      let lh = @(tab.vp.lineHeight);
+      let gw = editorGutterWidth(bufLineCount(tab.buf));
+      let codeLeft = cb.x + gw + 16.0;
+      let clickX = codeLeft + 40.0; // 5 ASCII chars into line
+
+      // Click Line 1 (row 0)
+      testerClickAt(t, clickX, cb.y + 10.0 + lh * 0.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 1, "clicking Line 1 places cursor on Line 1 (not Line 3!)");
+      check(peek(tab.cursorCol) == 6, "clicking col 5 places cursor at col 6");
+
+      // Click Line 2 (mixed CJK+ASCII: "中文AB测试 end", widths: 中=16, 文=16, A=8, B=8 -> 48px = after "中文AB")
+      testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 1.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 2 && peek(tab.cursorCol) == 5, "mixed CJK+ASCII click landed exactly after '中文AB'");
+
+      // Click Line 3 (row 2)
+      testerClickAt(t, clickX, cb.y + 10.0 + lh * 2.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 3, "clicking Line 3 places cursor on Line 3");
+
+      // Click Line 6 (row 5)
+      testerClickAt(t, clickX, cb.y + 10.0 + lh * 5.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 6, "clicking Line 6 places cursor on Line 6");
+
+      // 3. Forward & backward mouse drag selection + multi-line drag selection
+      let dragY = cb.y + 10.0 + lh * 2.5;
+      testerDrag(t, codeLeft, dragY, codeLeft + 48.0, dragY);
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "Line 3", "forward drag selected exact 'Line 3'");
+
+      // Backward drag from col 13 to col 8 on Line 1 -> "alpha"
+      let l1Y = cb.y + 10.0 + lh * 0.5;
+      testerDrag(t, codeLeft + 104.0, l1Y, codeLeft + 64.0, l1Y);
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "alpha", "backward drag selected exact 'alpha'");
+
+      // Multi-line drag from Line 1 col 8 ("alpha...") down to Line 2 after "中文" (32px)
+      testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 32.0, cb.y + 10.0 + lh * 1.5);
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "alpha beta\n中文", "multi-line CJK drag selection exact");
+
+      // 4. Shift+Click extends selection cleanly
+      testerClickAt(t, codeLeft, cb.y + 10.0 + lh * 2.5); // start of Line 3
+      shiftHeld <- true;
+      testerClickAt(t, codeLeft + 48.0, cb.y + 10.0 + lh * 2.5); // after "Line 3"
+      shiftHeld <- false;
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "Line 3", "Shift+Click extended selection to 'Line 3'");
+
+      // 5. Double-Click word selection & Triple-Click full-line selection
+      testerDoubleClickAt(t, codeLeft + 80.0, l1Y); // inside "alpha"
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "alpha", "double-click selected word 'alpha'");
+
+      testerTripleClickAt(t, codeLeft + 24.0, cb.y + 10.0 + lh * 2.5); // Line 3
+      let _ = testerStep(t);
+      check(bufSelectedText(tab.buf) == "Line 3: 120 Hz Metal GPU\n", "triple-click selected full Line 3 with newline");
+
+      // 6. Selection editing: Cmd+C copy, Cmd+X cut, typing replacement, Backspace deletion
+      let _ = appHandleEditorKey(app, "c", false, true);
+      let _ = testerStep(t);
+      check(testerClipboard(t) == "Line 3: 120 Hz Metal GPU\n", "Cmd+C copied selected line");
+      let _ = appHandleEditorKey(app, "x", false, true);
+      let _ = testerStep(t);
+      check(!strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+X cut selected line");
+      let _ = appHandleEditorKey(app, "z", false, true); // undo restore
+      let _ = testerStep(t);
+      check(strContains(bufText(tab.buf), "120 Hz Metal GPU"), "Cmd+Z restored cut line");
+
+      // Drag select "alpha" -> type "OMEGA" replaces selection -> select "OMEGA" -> Backspace deletes it
+      testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
+      let _ = testerStep(t);
+      appHandleEditorText(app, "OMEGA");
+      check(strContains(bufText(tab.buf), "Line 1: OMEGA beta"), "typing replaced drag selection");
+      testerDrag(t, codeLeft + 64.0, l1Y, codeLeft + 104.0, l1Y);
+      let _ = testerStep(t);
+      let _ = appHandleEditorKey(app, "Backspace", false, false);
+      check(strContains(bufText(tab.buf), "Line 1:  beta"), "Backspace deleted drag selection");
+      let _ = appHandleEditorKey(app, "z", false, true);
+      let _ = appHandleEditorKey(app, "z", false, true);
+      let _ = testerStep(t);
+
+      // 7. Open Sidebar (shifts canvas X by ~240px) AND Find bar (shifts canvas Y down ~40px)
+      appToggleSidebar(app);
+      appOpenFind(app);
+      let _ = testerSettleAnims(t);
+      let cb2 = testerBounds(t, "tamp-editor-canvas");
+      check(cb2.x >= 200.0 && cb2.y > cb.y + 20.0, "sidebar & find bar shifted canvas origin");
+
+      let clickX2 = cb2.x + gw + 16.0 + 32.0; // 4 chars into line
+      testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 0.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 1 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 1 exact");
+
+      testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 2.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 3 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 3 exact");
+
+      testerClickAt(t, clickX2, cb2.y + 10.0 + lh * 5.5);
+      let _ = testerStep(t);
+      check(peek(tab.cursorLine) == 6 && peek(tab.cursorCol) == 5, "sidebar+find open: clicking Line 6 exact");
+
+      // 8. Caret blink toggle & immediate solid-ON reset on activity
+      check(@(tab.vp.caretBlinkOn), "caret starts solid ON after click");
+      let gen0 = @(tab.vp.caretBlinkGen);
+      editorToggleCaretBlink(tab.vp);
+      check(!(@(tab.vp.caretBlinkOn)), "blink tick flips caret OFF");
+      editorToggleCaretBlink(tab.vp);
+      check(@(tab.vp.caretBlinkOn), "second blink tick flips caret back ON");
+      editorToggleCaretBlink(tab.vp);
+      check(!(@(tab.vp.caretBlinkOn)), "caret is OFF before keystroke");
+      appHandleEditorText(app, "x");
+      check(@(tab.vp.caretBlinkOn) && @(tab.vp.caretBlinkGen) > gen0, "typing immediately resets caret solid ON and bumps gen")
+    },
+    None -> check(false, "active tab exists"),
+  }
 }
 
 def testMicroAnimationsAndCursors(): Void = {
-    // 1. Verified animation kernel invariants
-    check(animClampPermille(-50) == 0 && animClampPermille(500) == 500 && animClampPermille(1200) == 1000, "animClampPermille");
-    check(animEaseOutCubicPermille(0) == 0 && animEaseOutCubicPermille(1000) == 1000, "easeOut endpoints");
-    let eMid = animEaseOutCubicPermille(500);
-    check(eMid > 800 && eMid < 950, "easeOut cubic accelerates smoothly (~875 at t=0.5)");
-    check(animLerpPermille(1000, 0, 0) == 1000 && animLerpPermille(1000, 0, 1000) == 0, "lerp endpoints");
-    let (ne1, ep1, act1) = animStepProgressPermille(0, 50, 150);
-    check(act1 && ne1 == 50 && ep1 > 0 && ep1 < 1000, "step in flight");
-    let (ne2, ep2, act2) = animStepProgressPermille(ne1, 200, 150);
-    check(!act2 && ne2 == 150 && ep2 == 1000, "step snaps cleanly to terminal state");
-    check(animCollapsibleHeightPx(120, 0) == 0 && animCollapsibleHeightPx(120, 500) == 60 && animCollapsibleHeightPx(120, 1000) == 120, "collapsible height bounds");
-    check(animSidebarWidthPx(240, 0) == 0 && animSidebarWidthPx(240, 500) == 120 && animSidebarWidthPx(240, 1000) == 240, "sidebar width bounds");
-    check(!tabDragExceededThreshold(4, 3, 5) && tabDragExceededThreshold(5, 0, 5) && tabDragExceededThreshold(0, 6, 5), "drag threshold");
-    check(tabDragClampIndex(-3, 4) == 0 && tabDragClampIndex(9, 4) == 3 && tabDragClampIndex(0, 0) == 0, "drag clamp index");
-    check(tabDragSlideShiftPx(1, 0, 2, 100) == -100 && tabDragSlideShiftPx(2, 0, 2, 100) == -100 && tabDragSlideShiftPx(0, 0, 2, 100) == 0, "slide left on drag right");
-    check(tabDragSlideShiftPx(0, 2, 0, 100) == 100 && tabDragSlideShiftPx(1, 2, 0, 100) == 100 && tabDragSlideShiftPx(2, 2, 0, 100) == 0, "slide right on drag left");
-    check(animShouldStopPump(0) && !animShouldStopPump(2), "idle pump stop guard");
-    check(tabOffsetShouldSnapZero(0, 0) && !tabOffsetShouldSnapZero(2, 0), "offset snap guard");
+  // 1. Verified animation kernel invariants
+  check(animClampPermille(-50) == 0 && animClampPermille(500) == 500 && animClampPermille(1200) == 1000, "animClampPermille");
+  check(animEaseOutCubicPermille(0) == 0 && animEaseOutCubicPermille(1000) == 1000, "easeOut endpoints");
+  let eMid = animEaseOutCubicPermille(500);
+  check(eMid > 800 && eMid < 950, "easeOut cubic accelerates smoothly (~875 at t=0.5)");
+  check(animLerpPermille(1000, 0, 0) == 1000 && animLerpPermille(1000, 0, 1000) == 0, "lerp endpoints");
+  let (ne1, ep1, act1) = animStepProgressPermille(0, 50, 150);
+  check(act1 && ne1 == 50 && ep1 > 0 && ep1 < 1000, "step in flight");
+  let (ne2, ep2, act2) = animStepProgressPermille(ne1, 200, 150);
+  check(!act2 && ne2 == 150 && ep2 == 1000, "step snaps cleanly to terminal state");
+  check(animCollapsibleHeightPx(120, 0) == 0 && animCollapsibleHeightPx(120, 500) == 60 && animCollapsibleHeightPx(120, 1000) == 120, "collapsible height bounds");
+  check(animSidebarWidthPx(240, 0) == 0 && animSidebarWidthPx(240, 500) == 120 && animSidebarWidthPx(240, 1000) == 240, "sidebar width bounds");
+  check(!tabDragExceededThreshold(4, 3, 5) && tabDragExceededThreshold(5, 0, 5) && tabDragExceededThreshold(0, 6, 5), "drag threshold");
+  check(tabDragClampIndex(-3, 4) == 0 && tabDragClampIndex(9, 4) == 3 && tabDragClampIndex(0, 0) == 0, "drag clamp index");
+  check(tabDragSlideShiftPx(1, 0, 2, 100) == -100 && tabDragSlideShiftPx(2, 0, 2, 100) == -100 && tabDragSlideShiftPx(0, 0, 2, 100) == 0, "slide left on drag right");
+  check(tabDragSlideShiftPx(0, 2, 0, 100) == 100 && tabDragSlideShiftPx(1, 2, 0, 100) == 100 && tabDragSlideShiftPx(2, 2, 0, 100) == 0, "slide right on drag left");
+  check(animShouldStopPump(0) && !animShouldStopPump(2), "idle pump stop guard");
+  check(tabOffsetShouldSnapZero(0, 0) && !tabOffsetShouldSnapZero(2, 0), "offset snap guard");
 
-    // 2. Folder tree expand/collapse animation, mid-flight reversal & zero-idle settle
-    let dirRoot = "/tmp/tamp_anim_tree_test";
-    let _ = removeDirAll(dirRoot);
-    let _ = mkdirAll(dirRoot + "/sub");
-    let _ = writeFile(dirRoot + "/sub/a.txt", "alpha\n");
-    let _ = writeFile(dirRoot + "/root.txt", "root\n");
+  // 2. Folder tree expand/collapse animation, mid-flight reversal & zero-idle settle
+  let dirRoot = "/tmp/tamp_anim_tree_test";
+  let _ = removeDirAll(dirRoot);
+  let _ = mkdirAll(dirRoot + "/sub");
+  let _ = writeFile(dirRoot + "/sub/a.txt", "alpha\n");
+  let _ = writeFile(dirRoot + "/root.txt", "root\n");
 
-    let ft = folderTreeNew();
-    check(folderOpenRoot(ft, dirRoot), "open anim root");
-    check(folderHasActiveAnims(ft), "sidebar open animation started");
-    for (s = 0) {
-        if (s < 20) {
-            let _ = folderStepAnims(ft, 16);
-            continue(s + 1)
-        } else ()
-    };
-    check(!folderHasActiveAnims(ft) && peek(ft.sidebarAnimP) == 1000, "sidebar open animation settled cleanly");
+  let ft = folderTreeNew();
+  check(folderOpenRoot(ft, dirRoot), "open anim root");
+  check(folderHasActiveAnims(ft), "sidebar open animation started");
+  for (s = 0) {
+    if (s < 20) {
+      let _ = folderStepAnims(ft, 16);
+      continue(s + 1)
+    } else ()
+  };
+  check(!folderHasActiveAnims(ft) && peek(ft.sidebarAnimP) == 1000, "sidebar open animation settled cleanly");
 
-    // Manual drag cancels any in-flight sidebar toggle animation cleanly
-    let _ = folderToggleSidebar(ft);
-    check(folderHasActiveAnims(ft), "sidebar close anim started");
-    folderSetSidebarDragging(ft, true);
-    check(!(@(ft.sidebarAnimActive)), "manual drag preempted sidebar anim");
-    folderSetSidebarDragging(ft, false);
+  // Manual drag cancels any in-flight sidebar toggle animation cleanly
+  let _ = folderToggleSidebar(ft);
+  check(folderHasActiveAnims(ft), "sidebar close anim started");
+  folderSetSidebarDragging(ft, true);
+  check(!(@(ft.sidebarAnimActive)), "manual drag preempted sidebar anim");
+  folderSetSidebarDragging(ft, false);
 
-    // Expand directory -> animate -> reverse mid-flight -> collapse -> unmount children
-    let subPath = dirRoot + "/sub";
-    folderToggleDir(ft, subPath);
-    check(vecLen(@(ft.rows)) == 3, "expanding dir immediately mounts children");
-    check(folderHasActiveAnims(ft) && folderDirProgressPermille(ft, subPath) == 0, "dir expand starts at 0");
-    let _ = folderStepAnims(ft, 48);
-    let pMid = folderDirProgressPermille(ft, subPath);
-    check(pMid > 0 && pMid < 1000, "dir expand interpolates smoothly mid-flight");
-    // Reverse mid-flight!
-    folderToggleDir(ft, subPath);
-    check(vecLen(@(ft.rows)) == 3, "collapsing dir keeps children mounted while animating shut");
-    let _ = folderStepAnims(ft, 48);
-    let pRev = folderDirProgressPermille(ft, subPath);
-    check(pRev < pMid, "mid-flight reversal smoothly decreases progress");
-    for (s = 0) {
-        if (s < 20) {
-            let _ = folderStepAnims(ft, 16);
-            continue(s + 1)
-        } else ()
-    };
-    check(!folderHasActiveAnims(ft) && vecLen(@(ft.rows)) == 2, "settled collapse unmounts children with zero active anims");
+  // Expand directory -> animate -> reverse mid-flight -> collapse -> unmount children
+  let subPath = dirRoot + "/sub";
+  folderToggleDir(ft, subPath);
+  check(vecLen(@(ft.rows)) == 3, "expanding dir immediately mounts children");
+  check(folderHasActiveAnims(ft) && folderDirProgressPermille(ft, subPath) == 0, "dir expand starts at 0");
+  let _ = folderStepAnims(ft, 48);
+  let pMid = folderDirProgressPermille(ft, subPath);
+  check(pMid > 0 && pMid < 1000, "dir expand interpolates smoothly mid-flight");
+  // Reverse mid-flight!
+  folderToggleDir(ft, subPath);
+  check(vecLen(@(ft.rows)) == 3, "collapsing dir keeps children mounted while animating shut");
+  let _ = folderStepAnims(ft, 48);
+  let pRev = folderDirProgressPermille(ft, subPath);
+  check(pRev < pMid, "mid-flight reversal smoothly decreases progress");
+  for (s = 0) {
+    if (s < 20) {
+      let _ = folderStepAnims(ft, 16);
+      continue(s + 1)
+    } else ()
+  };
+  check(!folderHasActiveAnims(ft) && vecLen(@(ft.rows)) == 2, "settled collapse unmounts children with zero active anims");
 
-    // 3. Tab open, rapid consecutive Cmd+W closes, and tab drag reorder
-    installCarafeThemeBridge();
-    let app = appStateNew();
-    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
-    let _ = testerStep(t);
-    check(!appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "fresh app starts idle (0 active anims)");
+  // 3. Tab open, rapid consecutive Cmd+W closes, and tab drag reorder
+  installCarafeThemeBridge();
+  let app = appStateNew();
+  let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
+  let _ = testerStep(t);
+  check(!appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "fresh app starts idle (0 active anims)");
 
-    // Open two more tabs (id 2, 3) with enter animation
-    let t1 = match appActiveTab(app) { Some(x) -> x, None -> panic("missing initial tab") };
-    let t2 = appNewScratchTab(app);
-    let t3 = appNewScratchTab(app);
-    check(peek(t2.animOpenP) == 0 && appHasActiveAnims(app), "new tab enters from 0 with active anim");
-    testerAdvanceMs(t, 48);
-    let openMid = peek(t2.animOpenP);
-    check(openMid > 0 && openMid < 1000, "new tab width/opacity interpolates smoothly");
-    let _ = testerSettleAnims(t);
-    check(peek(t2.animOpenP) == 1000 && peek(t3.animOpenP) == 1000 && !testerIsAnimating(t), "new tab animations settle to idle (0 active anims)");
+  // Open two more tabs (id 2, 3) with enter animation
+  let t1 = match appActiveTab(app) { Some(x) -> x, None -> panic("missing initial tab") };
+  let t2 = appNewScratchTab(app);
+  let t3 = appNewScratchTab(app);
+  check(peek(t2.animOpenP) == 0 && appHasActiveAnims(app), "new tab enters from 0 with active anim");
+  testerAdvanceMs(t, 48);
+  let openMid = peek(t2.animOpenP);
+  check(openMid > 0 && openMid < 1000, "new tab width/opacity interpolates smoothly");
+  let _ = testerSettleAnims(t);
+  check(peek(t2.animOpenP) == 1000 && peek(t3.animOpenP) == 1000 && !testerIsAnimating(t), "new tab animations settle to idle (0 active anims)");
 
-    // Drag tab 0 (t1) right past tab 2 (t3) -> sibling slide-over & reorder
-    appTabDragStart(app, t1.id, 100.0, 26.0);
-    appTabDragMove(app, t1.id, 100.0, 26.0, 380.0, 26.0);
-    check(peek(app.dragTabId) == t1.id && peek(t1.animDragLift) == 1000, "drag past threshold lifts active tab");
-    let _ = appStepAnims(app, 64);
-    check(peek(t2.animDragOffsetX) < 0.0, "sibling tab slides left to make room during drag");
-    appTabDragEnd(app, t1.id, 380.0, 26.0);
-    let _ = testerSettleAnims(t);
-    let idsAfter = for (cur = peek(app.tabs), acc: List Int = Nil) {
-        match cur {
-            Nil -> acc,
-            Cons(ht, rest) -> continue(rest, Cons(ht.id, acc)),
-        }
-    };
-    check(match idsAfter { Cons(lastId, _) -> lastId == t1.id, _ -> false }, "dragged tab reordered cleanly to final slot");
-    check(peek(t1.animDragOffsetX) == 0.0 && peek(t1.animDragLift) == 0 && !testerIsAnimating(t), "drop settles offset & lift to exact 0");
+  // Drag tab 0 (t1) right past tab 2 (t3) -> sibling slide-over & reorder
+  appTabDragStart(app, t1.id, 100.0, 26.0);
+  appTabDragMove(app, t1.id, 100.0, 26.0, 380.0, 26.0);
+  check(peek(app.dragTabId) == t1.id && peek(t1.animDragLift) == 1000, "drag past threshold lifts active tab");
+  let _ = appStepAnims(app, 64);
+  check(peek(t2.animDragOffsetX) < 0.0, "sibling tab slides left to make room during drag");
+  appTabDragEnd(app, t1.id, 380.0, 26.0);
+  let _ = testerSettleAnims(t);
+  let idsAfter = for (cur = peek(app.tabs), acc: List Int = Nil) {
+    match cur {
+      Nil -> acc,
+      Cons(ht, rest) -> continue(rest, Cons(ht.id, acc)),
+    }
+  };
+  check(match idsAfter { Cons(lastId, _) -> lastId == t1.id, _ -> false }, "dragged tab reordered cleanly to final slot");
+  check(peek(t1.animDragOffsetX) == 0.0 && peek(t1.animDragLift) == 0 && !testerIsAnimating(t), "drop settles offset & lift to exact 0");
 
-    // Click tab close `×` button directly without drag interference
-    check(testerClickTag(t, "tamp-tab-close-" + intToStr(t1.id)), "clicked close X on tab 1");
-    let _ = testerSettleAnims(t);
-    check(len(peek(app.tabs)) == 2 && !testerIsAnimating(t), "close X removed tab cleanly after animation");
+  // Click tab close `×` button directly without drag interference
+  check(testerClickTag(t, "tamp-tab-close-" + intToStr(t1.id)), "clicked close X on tab 1");
+  let _ = testerSettleAnims(t);
+  check(len(peek(app.tabs)) == 2 && !testerIsAnimating(t), "close X removed tab cleanly after animation");
 
-    // Rapid consecutive Cmd+W across remaining tabs (even past last tab!) -> never loses focus, no ghost tabs
-    appCloseTab(app, t2.id);
-    appCloseTab(app, t3.id);
-    check(match appActiveTab(app) { Some(act) -> act.id != t2.id && act.id != t3.id, None -> false }, "rapid Cmd+W immediately switches focus to fresh scratch tab");
-    let _ = testerSettleAnims(t);
-    check(len(peek(app.tabs)) == 1 && !appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "rapid close settles with exactly 1 tab and 0 idle anims");
+  // Rapid consecutive Cmd+W across remaining tabs (even past last tab!) -> never loses focus, no ghost tabs
+  appCloseTab(app, t2.id);
+  appCloseTab(app, t3.id);
+  check(match appActiveTab(app) { Some(act) -> act.id != t2.id && act.id != t3.id, None -> false }, "rapid Cmd+W immediately switches focus to fresh scratch tab");
+  let _ = testerSettleAnims(t);
+  check(len(peek(app.tabs)) == 1 && !appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "rapid close settles with exactly 1 tab and 0 idle anims");
 
-    // Sidebar open/close via Tester settles to zero idle burn
-    appToggleSidebar(app);
-    check(appHasActiveAnims(app), "sidebar toggle activates pump");
-    testerAdvanceMs(t, 48);
-    let sbMid = peek(app.folderTree.sidebarAnimP);
-    check(sbMid > 0 && sbMid < 1000, "sidebar animates smoothly mid-flight");
-    let _ = testerSettleAnims(t);
-    check(peek(app.folderTree.sidebarAnimP) == 1000 && !testerIsAnimating(t), "sidebar open settles cleanly to idle");
-    appToggleSidebar(app);
-    let _ = testerSettleAnims(t);
-    check(peek(app.folderTree.sidebarAnimP) == 0 && !testerIsAnimating(t), "sidebar close settles cleanly to idle");
+  // Sidebar open/close via Tester settles to zero idle burn
+  appToggleSidebar(app);
+  check(appHasActiveAnims(app), "sidebar toggle activates pump");
+  testerAdvanceMs(t, 48);
+  let sbMid = peek(app.folderTree.sidebarAnimP);
+  check(sbMid > 0 && sbMid < 1000, "sidebar animates smoothly mid-flight");
+  let _ = testerSettleAnims(t);
+  check(peek(app.folderTree.sidebarAnimP) == 1000 && !testerIsAnimating(t), "sidebar open settles cleanly to idle");
+  appToggleSidebar(app);
+  let _ = testerSettleAnims(t);
+  check(peek(app.folderTree.sidebarAnimP) == 0 && !testerIsAnimating(t), "sidebar close settles cleanly to idle");
 
-    // 4. Cursor smoke & visual polish invariants: compact defaults, 24px status bar, legible active line on all 10 schemes
-    let cb = testerBounds(t, "tamp-editor-canvas");
-    check(cb.w > 100.0 && cb.h > 100.0, "editor canvas mounted with valid bounds");
-    let defSettings = settingsNew();
-    check(peek(defSettings.fontSize) == 13 && peek(defSettings.lineHeightPct) == 155, "default compact typography 13pt / 155%");
-    for sid in colorSchemeIds() {
-        let scDark = resolveColorScheme(sid, true);
-        let scLight = resolveColorScheme(sid, false);
-        check(colorA(scDark.activeLineBg) >= 15 && colorA(scLight.activeLineBg) >= 15, "activeLineBg legible across all schemes: " + sid)
-    };
-    let vimBtnB = testerBounds(t, "tamp-vim-toggle");
-    check(vimBtnB.h <= 18.0 && vimBtnB.y >= 736.0, "24px compact bottom status bar with 16px mode capsule");
+  // 4. Cursor smoke & visual polish invariants: compact defaults, 24px status bar, legible active line on all 10 schemes
+  let cb = testerBounds(t, "tamp-editor-canvas");
+  check(cb.w > 100.0 && cb.h > 100.0, "editor canvas mounted with valid bounds");
+  let defSettings = settingsNew();
+  check(peek(defSettings.fontSize) == 13 && peek(defSettings.lineHeightPct) == 155, "default compact typography 13pt / 155%");
+  for sid in colorSchemeIds() {
+    let scDark = resolveColorScheme(sid, true);
+    let scLight = resolveColorScheme(sid, false);
+    check(colorA(scDark.activeLineBg) >= 15 && colorA(scLight.activeLineBg) >= 15, "activeLineBg legible across all schemes: " + sid)
+  };
+  let vimBtnB = testerBounds(t, "tamp-vim-toggle");
+  check(vimBtnB.h <= 18.0 && vimBtnB.y >= 736.0, "24px compact bottom status bar with 16px mode capsule");
 
-    let _ = removeDirAll(dirRoot);
-    ()
+  let _ = removeDirAll(dirRoot);
+  ()
 }
 
 pub def main(): Void = {
-    testPieceTableCore();
-    testUndoRedo();
-    testUtf8AndCjkSafety();
-    testIndentAndFindReplace();
-    testMultiSelectAndAtomicUndo();
-    testVimModeGoldenCore();
-    testCodeMinimapGeometry();
-    testStructuredJsonYamlToml();
-    testWave2aSumTreeMmapCheckpointsMultiCursor();
-    testWave2bJsonTapeVirtualPrettyAndStructured();
-    testWave2cFilterLensAndTail();
-    testWave2cSideBySideDiffAndFuzz();
-    testLargeFilePerformance();
-    testHeadlessUiSmoke();
-    testNativeDesktopFeatures();
-    testClickAlignmentAndCaretBlink();
-    testMicroAnimationsAndCursors();
-    printLn("tamp tests: ALL PASS")
+  testPieceTableCore();
+  testUndoRedo();
+  testUtf8AndCjkSafety();
+  testIndentAndFindReplace();
+  testMultiSelectAndAtomicUndo();
+  testVimModeGoldenCore();
+  testCodeMinimapGeometry();
+  testStructuredJsonYamlToml();
+  testWave2aSumTreeMmapCheckpointsMultiCursor();
+  testWave2bJsonTapeVirtualPrettyAndStructured();
+  testWave2cFilterLensAndTail();
+  testWave2cSideBySideDiffAndFuzz();
+  testLargeFilePerformance();
+  testHeadlessUiSmoke();
+  testNativeDesktopFeatures();
+  testClickAlignmentAndCaretBlink();
+  testMicroAnimationsAndCursors();
+  printLn("tamp tests: ALL PASS")
 }

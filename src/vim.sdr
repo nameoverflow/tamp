@@ -15,242 +15,242 @@ use std.str.{intToStr, parseInt, strTrim, strStartsWith, isSpaceByte}
 use carafe.async.copyText
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
 use tamp.buffer_kernel.{
-    clampOffset, normalizeRange, clampLineIndex,
-    utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset, wrapMatchIndex
+  clampOffset, normalizeRange, clampLineIndex,
+  utf8AlignFloor, utf8StepRightOffset, utf8StepLeftOffset, wrapMatchIndex
 }
 use tamp.buffer.{
-    TextBuffer, bufLen, bufLineCount, bufLineRange, bufLineFullRange, bufGetLine, bufSlice,
-    bufCursor, bufAnchor, bufSetSelection, bufCollapseToPrimary,
-    bufOffsetToLineCol, bufLineColToOffset, bufReplaceRange, bufInsertText,
-    bufIndentLineRange, bufUndo, bufRedo, bufFindAll, bufIsWordCharByte
+  TextBuffer, bufLen, bufLineCount, bufLineRange, bufLineFullRange, bufGetLine, bufSlice,
+  bufCursor, bufAnchor, bufSetSelection, bufCollapseToPrimary,
+  bufOffsetToLineCol, bufLineColToOffset, bufReplaceRange, bufInsertText,
+  bufIndentLineRange, bufUndo, bufRedo, bufFindAll, bufIsWordCharByte
 }
 use tamp.vim_kernel.{
-    VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch,
-    VimOp, OpNone, OpDelete, OpChange, OpYank, OpIndent, OpOutdent,
-    vimAllowsIme, vimUsesBlockCursor, vimAccumCount, vimEffectiveCount,
-    vimDoubleOpIsLinewise, vimModeAfterOp, vimHalfPageDelta, vimVisualSpan
+  VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch,
+  VimOp, OpNone, OpDelete, OpChange, OpYank, OpIndent, OpOutdent,
+  vimAllowsIme, vimUsesBlockCursor, vimAccumCount, vimEffectiveCount,
+  vimDoubleOpIsLinewise, vimModeAfterOp, vimHalfPageDelta, vimVisualSpan
 }
 
 pub data VimCallbacks {
-    saveFile: () -> Bool,
-    closeTab: (Bool) -> Void,
-    jumpToLine: (Int) -> Void,
-    notify: (String) -> Void,
-    viewportLines: () -> Int,
+  saveFile: () -> Bool,
+  closeTab: (Bool) -> Void,
+  jumpToLine: (Int) -> Void,
+  notify: (String) -> Void,
+  viewportLines: () -> Int,
 }
 
 pub data VimAction {
-    ActOpMotion(VimOp, Int, String, String),       // op, count, motionKey, extraChar
-    ActOpTextObj(VimOp, Int, Bool, String),        // op, count, isAround, objChar
-    ActOpLinewise(VimOp, Int),                     // dd/cc/yy/>>/<<
-    ActOpToEol(VimOp, Int),                        // D/C/Y
-    ActDeleteChar(Int, Bool),                      // count, backward (X vs x)
-    ActReplaceChar(Int, String),                   // count, replacement char
-    ActJoinLines(Int),                             // J
-    ActPut(Int, Bool),                             // count, before (P vs p)
-    ActInsertSession(String, String, Option VimAction), // startKind ("i","I","a","A","o","O","c"), typedText, optional change-action
+  ActOpMotion(VimOp, Int, String, String), // op, count, motionKey, extraChar
+  ActOpTextObj(VimOp, Int, Bool, String), // op, count, isAround, objChar
+  ActOpLinewise(VimOp, Int), // dd/cc/yy/>>/<<
+  ActOpToEol(VimOp, Int), // D/C/Y
+  ActDeleteChar(Int, Bool), // count, backward (X vs x)
+  ActReplaceChar(Int, String), // count, replacement char
+  ActJoinLines(Int), // J
+  ActPut(Int, Bool), // count, before (P vs p)
+  ActInsertSession(String, String, Option VimAction), // startKind ("i","I","a","A","o","O","c"), typedText, optional change-action
 }
 
 pub data VimState {
-    enabled: Signal Bool,
-    mode: Signal VimMode,
-    countBuf: Cell Int,
-    pendingOp: Cell VimOp,
-    pendingPrefix: Cell String, // "", "g", "r", "f", "F", "t", "T", "i", "a"
-    visualAnchor: Cell Int,
-    cmdPrefix: Signal String,   // ":" or "/"
-    cmdInput: Signal String,
-    statusPending: Signal String,
-    lastSearch: Cell String,
-    lastFindKind: Cell String,  // "f", "F", "t", "T"
-    lastFindChar: Cell String,
-    registerText: Cell String,
-    registerLinewise: Cell Bool,
-    lastAction: Cell (Option VimAction),
-    recordingInsert: Cell Bool,
-    insertStartKind: Cell String,
-    insertBuf: Cell String,
-    pendingChangeAct: Cell (Option VimAction),
+  enabled: Signal Bool,
+  mode: Signal VimMode,
+  countBuf: Cell Int,
+  pendingOp: Cell VimOp,
+  pendingPrefix: Cell String, // "", "g", "r", "f", "F", "t", "T", "i", "a"
+  visualAnchor: Cell Int,
+  cmdPrefix: Signal String, // ":" or "/"
+  cmdInput: Signal String,
+  statusPending: Signal String,
+  lastSearch: Cell String,
+  lastFindKind: Cell String, // "f", "F", "t", "T"
+  lastFindChar: Cell String,
+  registerText: Cell String,
+  registerLinewise: Cell Bool,
+  lastAction: Cell (Option VimAction),
+  recordingInsert: Cell Bool,
+  insertStartKind: Cell String,
+  insertBuf: Cell String,
+  pendingChangeAct: Cell (Option VimAction),
 }
 
 pub def vimStateNew(): VimState = VimState {
-    enabled: signal(false),
-    mode: signal(VimNormal),
-    countBuf: cell 0,
-    pendingOp: cell OpNone,
-    pendingPrefix: cell "",
-    visualAnchor: cell 0,
-    cmdPrefix: signal(":"),
-    cmdInput: signal(""),
-    statusPending: signal(""),
-    lastSearch: cell "",
-    lastFindKind: cell "",
-    lastFindChar: cell "",
-    registerText: cell "",
-    registerLinewise: cell false,
-    lastAction: cell None,
-    recordingInsert: cell false,
-    insertStartKind: cell "",
-    insertBuf: cell "",
-    pendingChangeAct: cell None,
+  enabled: signal(false),
+  mode: signal(VimNormal),
+  countBuf: cell 0,
+  pendingOp: cell OpNone,
+  pendingPrefix: cell "",
+  visualAnchor: cell 0,
+  cmdPrefix: signal(":"),
+  cmdInput: signal(""),
+  statusPending: signal(""),
+  lastSearch: cell "",
+  lastFindKind: cell "",
+  lastFindChar: cell "",
+  registerText: cell "",
+  registerLinewise: cell false,
+  lastAction: cell None,
+  recordingInsert: cell false,
+  insertStartKind: cell "",
+  insertBuf: cell "",
+  pendingChangeAct: cell None,
 }
 
 pub def vimModeBadge(m: VimMode): String = match m {
-    VimNormal -> "NORMAL",
-    VimInsert -> "INSERT",
-    VimVisualChar -> "VISUAL",
-    VimVisualLine -> "V-LINE",
-    VimCmdLine -> "CMD",
-    VimSearch -> "SEARCH",
+  VimNormal -> "NORMAL",
+  VimInsert -> "INSERT",
+  VimVisualChar -> "VISUAL",
+  VimVisualLine -> "V-LINE",
+  VimCmdLine -> "CMD",
+  VimSearch -> "SEARCH",
 }
 
 pub def vimIsEnabled(v: VimState): Bool = peek(v.enabled)
 pub def vimCurrentMode(v: VimState): VimMode = peek(v.mode)
 
 pub def vimSetEnabled(v: VimState, on: Bool): Void = {
-    let _ = setEq(v.enabled, on);
-    vimResetPending(v);
-    let _ = setEq(v.mode, VimNormal);
-    v.recordingInsert <- false
+  let _ = setEq(v.enabled, on);
+  vimResetPending(v);
+  let _ = setEq(v.mode, VimNormal);
+  v.recordingInsert <- false
 }
 
 pub def vimToggleEnabled(v: VimState): Bool = {
-    let next = !peek(v.enabled);
-    vimSetEnabled(v, next);
-    next
+  let next = !peek(v.enabled);
+  vimSetEnabled(v, next);
+  next
 }
 
 pub def vimShouldAllowIme(v: VimState): Bool =
-    vimAllowsIme(peek(v.enabled), peek(v.mode))
+  vimAllowsIme(peek(v.enabled), peek(v.mode))
 
 pub def vimShouldUseBlockCursor(v: VimState): Bool =
-    vimUsesBlockCursor(peek(v.enabled), peek(v.mode))
+  vimUsesBlockCursor(peek(v.enabled), peek(v.mode))
 
 def updatePendingDisplay(v: VimState): Void = {
-    let c = @(v.countBuf);
-    let cStr = if (c > 0) intToStr(c) else "";
-    let opStr = match @(v.pendingOp) {
-        OpNone -> "",
-        OpDelete -> "d",
-        OpChange -> "c",
-        OpYank -> "y",
-        OpIndent -> ">",
-        OpOutdent -> "<",
-    };
-    let _ = setEq(v.statusPending, cStr + opStr + @(v.pendingPrefix));
-    ()
+  let c = @(v.countBuf);
+  let cStr = if (c > 0) intToStr(c) else "";
+  let opStr = match @(v.pendingOp) {
+    OpNone -> "",
+    OpDelete -> "d",
+    OpChange -> "c",
+    OpYank -> "y",
+    OpIndent -> ">",
+    OpOutdent -> "<",
+  };
+  let _ = setEq(v.statusPending, cStr + opStr + @(v.pendingPrefix));
+  ()
 }
 
 pub def vimResetPending(v: VimState): Void = {
-    v.countBuf <- 0;
-    v.pendingOp <- OpNone;
-    v.pendingPrefix <- "";
-    let _ = setEq(v.statusPending, "");
-    ()
+  v.countBuf <- 0;
+  v.pendingOp <- OpNone;
+  v.pendingPrefix <- "";
+  let _ = setEq(v.statusPending, "");
+  ()
 }
 
 /// Record typed text while in Insert mode so `.` (dot-repeat) can replay it faithfully.
 pub def vimRecordInsertText(v: VimState, txt: String): Void = {
-    if (peek(v.enabled) && peek(v.mode) == VimInsert && @(v.recordingInsert)) {
-        v.insertBuf <- @(v.insertBuf) + txt
-    }
+  if (peek(v.enabled) && peek(v.mode) == VimInsert && @(v.recordingInsert)) {
+    v.insertBuf <- @(v.insertBuf) + txt
+  }
 }
 
 pub def vimRecordInsertBackspace(v: VimState): Void = {
-    if (peek(v.enabled) && peek(v.mode) == VimInsert && @(v.recordingInsert)) {
-        let cur = @(v.insertBuf);
-        let n = strLen(cur);
-        if (n > 0) {
-            let prev = utf8StepLeftOffset(cur, n);
-            v.insertBuf <- strSlice(cur, 0, prev)
-        }
+  if (peek(v.enabled) && peek(v.mode) == VimInsert && @(v.recordingInsert)) {
+    let cur = @(v.insertBuf);
+    let n = strLen(cur);
+    if (n > 0) {
+      let prev = utf8StepLeftOffset(cur, n);
+      v.insertBuf <- strSlice(cur, 0, prev)
     }
+  }
 }
 
 def enterInsertMode(v: VimState, startKind: String, changeAct: Option VimAction): Void = {
-    vimResetPending(v);
-    let _ = setEq(v.mode, VimInsert);
-    v.recordingInsert <- true;
-    v.insertStartKind <- startKind;
-    v.insertBuf <- "";
-    v.pendingChangeAct <- changeAct
+  vimResetPending(v);
+  let _ = setEq(v.mode, VimInsert);
+  v.recordingInsert <- true;
+  v.insertStartKind <- startKind;
+  v.insertBuf <- "";
+  v.pendingChangeAct <- changeAct
 }
 
 def exitInsertToNormal(v: VimState, buf: TextBuffer): Void = {
-    if (@(v.recordingInsert)) {
-        v.recordingInsert <- false;
-        v.lastAction <- Some(ActInsertSession(@(v.insertStartKind), @(v.insertBuf), @(v.pendingChangeAct)));
-        v.pendingChangeAct <- None;
-        v.insertBuf <- ""
-    };
-    vimResetPending(v);
-    let _ = setEq(v.mode, VimNormal);
-    // Classic Vim: leaving Insert steps caret back 1 char if not at column 0
-    let cur = bufCursor(buf);
-    let (ln, _) = bufOffsetToLineCol(buf, cur);
-    let (ls, le) = bufLineRange(buf, ln);
-    if (cur > ls) {
-        let lineText = bufSlice(buf, ls, le);
-        let rel = clampOffset(cur - ls, strLen(lineText));
-        let prev = utf8StepLeftOffset(lineText, rel);
-        bufSetSelection(buf, ls + prev, ls + prev)
-    } else {
-        bufCollapseToPrimary(buf)
-    }
+  if (@(v.recordingInsert)) {
+    v.recordingInsert <- false;
+    v.lastAction <- Some(ActInsertSession(@(v.insertStartKind), @(v.insertBuf), @(v.pendingChangeAct)));
+    v.pendingChangeAct <- None;
+    v.insertBuf <- ""
+  };
+  vimResetPending(v);
+  let _ = setEq(v.mode, VimNormal);
+  // Classic Vim: leaving Insert steps caret back 1 char if not at column 0
+  let cur = bufCursor(buf);
+  let (ln, _) = bufOffsetToLineCol(buf, cur);
+  let (ls, le) = bufLineRange(buf, ln);
+  if (cur > ls) {
+    let lineText = bufSlice(buf, ls, le);
+    let rel = clampOffset(cur - ls, strLen(lineText));
+    let prev = utf8StepLeftOffset(lineText, rel);
+    bufSetSelection(buf, ls + prev, ls + prev)
+  } else {
+    bufCollapseToPrimary(buf)
+  }
 }
 
 def clampNormalCaret(buf: TextBuffer, rawOff: Int): Int = {
-    let total = bufLen(buf);
-    let off = clampOffset(rawOff, total);
-    let (ln, _) = bufOffsetToLineCol(buf, off);
-    let (ls, le) = bufLineRange(buf, ln);
-    if (le <= ls) ls
-    else if (off >= le) {
-        let lineText = bufSlice(buf, ls, le);
-        ls + utf8StepLeftOffset(lineText, strLen(lineText))
-    } else {
-        let lineText = bufSlice(buf, ls, le);
-        ls + utf8AlignFloor(lineText, clampOffset(off - ls, strLen(lineText)))
-    }
+  let total = bufLen(buf);
+  let off = clampOffset(rawOff, total);
+  let (ln, _) = bufOffsetToLineCol(buf, off);
+  let (ls, le) = bufLineRange(buf, ln);
+  if (le <= ls) ls
+  else if (off >= le) {
+    let lineText = bufSlice(buf, ls, le);
+    ls + utf8StepLeftOffset(lineText, strLen(lineText))
+  } else {
+    let lineText = bufSlice(buf, ls, le);
+    ls + utf8AlignFloor(lineText, clampOffset(off - ls, strLen(lineText)))
+  }
 }
 
 def setNormalCaret(buf: TextBuffer, rawOff: Int): Void = {
-    let p = clampNormalCaret(buf, rawOff);
-    bufSetSelection(buf, p, p)
+  let p = clampNormalCaret(buf, rawOff);
+  bufSetSelection(buf, p, p)
 }
 
 def updateVisualSelection(v: VimState, buf: TextBuffer, newCursor: Int): Void = {
-    let total = bufLen(buf);
-    let cur = clampNormalCaret(buf, newCursor);
-    let anc = clampOffset(@(v.visualAnchor), total);
-    let isLine = peek(v.mode) == VimVisualLine;
-    let (lo0, hi0) = normalizeRange(anc, cur, total);
-    let (loLn, _) = bufOffsetToLineCol(buf, lo0);
-    let (hiLn, _) = bufOffsetToLineCol(buf, hi0);
-    let (lineLo, _) = bufLineRange(buf, loLn);
-    let (_, lineHi) = bufLineRange(buf, hiLn);
-    let (hLs, hLe) = bufLineRange(buf, hiLn);
-    let hiNext = if (hi0 < hLe) {
-        let lt = bufSlice(buf, hLs, hLe);
-        hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt)))
-    } else hi0;
-    let (vLo, vHi) = vimVisualSpan(anc, cur, hiNext, lineLo, lineHi, total, isLine);
-    if (cur < anc) bufSetSelection(buf, vHi, vLo)
-    else bufSetSelection(buf, vLo, vHi)
+  let total = bufLen(buf);
+  let cur = clampNormalCaret(buf, newCursor);
+  let anc = clampOffset(@(v.visualAnchor), total);
+  let isLine = peek(v.mode) == VimVisualLine;
+  let (lo0, hi0) = normalizeRange(anc, cur, total);
+  let (loLn, _) = bufOffsetToLineCol(buf, lo0);
+  let (hiLn, _) = bufOffsetToLineCol(buf, hi0);
+  let (lineLo, _) = bufLineRange(buf, loLn);
+  let (_, lineHi) = bufLineRange(buf, hiLn);
+  let (hLs, hLe) = bufLineRange(buf, hiLn);
+  let hiNext = if (hi0 < hLe) {
+    let lt = bufSlice(buf, hLs, hLe);
+    hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt)))
+  } else hi0;
+  let (vLo, vHi) = vimVisualSpan(anc, cur, hiNext, lineLo, lineHi, total, isLine);
+  if (cur < anc) bufSetSelection(buf, vHi, vLo)
+  else bufSetSelection(buf, vLo, vHi)
 }
 
 def visualCaretOffset(v: VimState, buf: TextBuffer): Int = {
-    let total = bufLen(buf);
-    let anc = clampOffset(@(v.visualAnchor), total);
-    let cur = bufCursor(buf);
-    if (cur > anc) {
-        let (ln, _) = bufOffsetToLineCol(buf, cur);
-        let (ls, le) = bufLineRange(buf, ln);
-        if (cur > ls && cur <= le) {
-            let lt = bufSlice(buf, ls, le);
-            ls + utf8StepLeftOffset(lt, clampOffset(cur - ls, strLen(lt)))
-        } else cur
+  let total = bufLen(buf);
+  let anc = clampOffset(@(v.visualAnchor), total);
+  let cur = bufCursor(buf);
+  if (cur > anc) {
+    let (ln, _) = bufOffsetToLineCol(buf, cur);
+    let (ls, le) = bufLineRange(buf, ln);
+    if (cur > ls && cur <= le) {
+      let lt = bufSlice(buf, ls, le);
+      ls + utf8StepLeftOffset(lt, clampOffset(cur - ls, strLen(lt)))
     } else cur
+  } else cur
 }
 
 // ============================================================================
@@ -258,293 +258,293 @@ def visualCaretOffset(v: VimState, buf: TextBuffer): Int = {
 // ============================================================================
 
 def charClass(b: Int): Int =
-    if (b == 32 || b == 9 || b == 10 || b == 13) 0
-    else if (bufIsWordCharByte(b)) 1
-    else 2
+  if (b == 32 || b == 9 || b == 10 || b == 13) 0
+  else if (bufIsWordCharByte(b)) 1
+  else 2
 
 def stepWordForward(text: String, startOff: Int): Int = {
-    let n = strLen(text);
-    let p0 = clampOffset(startOff, n);
-    if (p0 >= n) n
-    else {
-        let c0 = charClass(strByteAt(text, p0) & 255);
-        let p1 = if (c0 != 0) {
-            for (p = p0) {
-                if (p < n && charClass(strByteAt(text, p) & 255) == c0)
-                    continue(utf8StepRightOffset(text, p))
-                else p
-            }
-        } else p0;
-        for (p = p1) {
-            if (p < n && charClass(strByteAt(text, p) & 255) == 0)
-                continue(utf8StepRightOffset(text, p))
-            else p
-        }
+  let n = strLen(text);
+  let p0 = clampOffset(startOff, n);
+  if (p0 >= n) n
+  else {
+    let c0 = charClass(strByteAt(text, p0) & 255);
+    let p1 = if (c0 != 0) {
+      for (p = p0) {
+        if (p < n && charClass(strByteAt(text, p) & 255) == c0)
+          continue(utf8StepRightOffset(text, p))
+        else p
+      }
+    } else p0;
+    for (p = p1) {
+      if (p < n && charClass(strByteAt(text, p) & 255) == 0)
+        continue(utf8StepRightOffset(text, p))
+      else p
     }
+  }
 }
 
 def stepWordEnd(text: String, startOff: Int): Int = {
-    let n = strLen(text);
-    if (n == 0) 0
+  let n = strLen(text);
+  if (n == 0) 0
+  else {
+    let p0 = utf8StepRightOffset(text, clampOffset(startOff, n));
+    let p1 = for (p = p0) {
+      if (p < n && charClass(strByteAt(text, p) & 255) == 0)
+        continue(utf8StepRightOffset(text, p))
+      else p
+    };
+    if (p1 >= n) utf8StepLeftOffset(text, n)
     else {
-        let p0 = utf8StepRightOffset(text, clampOffset(startOff, n));
-        let p1 = for (p = p0) {
-            if (p < n && charClass(strByteAt(text, p) & 255) == 0)
-                continue(utf8StepRightOffset(text, p))
-            else p
-        };
-        if (p1 >= n) utf8StepLeftOffset(text, n)
-        else {
-            let cls = charClass(strByteAt(text, p1) & 255);
-            for (p = p1) {
-                let nxt = utf8StepRightOffset(text, p);
-                if (nxt >= n || charClass(strByteAt(text, nxt) & 255) != cls) p
-                else continue(nxt)
-            }
-        }
+      let cls = charClass(strByteAt(text, p1) & 255);
+      for (p = p1) {
+        let nxt = utf8StepRightOffset(text, p);
+        if (nxt >= n || charClass(strByteAt(text, nxt) & 255) != cls) p
+        else continue(nxt)
+      }
     }
+  }
 }
 
 def stepWordBackward(text: String, startOff: Int): Int = {
-    let p0 = clampOffset(startOff, strLen(text));
-    if (p0 <= 0) 0
-    else {
-        let p1 = for (p = utf8StepLeftOffset(text, p0)) {
-            if (p > 0 && charClass(strByteAt(text, p) & 255) == 0)
-                continue(utf8StepLeftOffset(text, p))
-            else p
-        };
-        let cls = charClass(strByteAt(text, p1) & 255);
-        for (p = p1) {
-            if (p > 0) {
-                let prev = utf8StepLeftOffset(text, p);
-                if (charClass(strByteAt(text, prev) & 255) == cls) continue(prev)
-                else p
-            } else p
-        }
+  let p0 = clampOffset(startOff, strLen(text));
+  if (p0 <= 0) 0
+  else {
+    let p1 = for (p = utf8StepLeftOffset(text, p0)) {
+      if (p > 0 && charClass(strByteAt(text, p) & 255) == 0)
+        continue(utf8StepLeftOffset(text, p))
+      else p
+    };
+    let cls = charClass(strByteAt(text, p1) & 255);
+    for (p = p1) {
+      if (p > 0) {
+        let prev = utf8StepLeftOffset(text, p);
+        if (charClass(strByteAt(text, prev) & 255) == cls) continue(prev)
+        else p
+      } else p
     }
+  }
 }
 
 def findMatchingBracket(text: String, startOff: Int): Int = {
-    let n = strLen(text);
-    if (n == 0) 0
+  let n = strLen(text);
+  if (n == 0) 0
+  else {
+    let p = clampOffset(startOff, n - 1);
+    // Find bracket on current line at or after cursor if current char isn't a bracket
+    let isBracket = (b: Int) -> b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125;
+    let foundStart = for (scan = p) {
+      if (scan < n) {
+        let ch = strByteAt(text, scan) & 255;
+        if (isBracket(ch)) scan
+        else if (ch == 10) -1
+        else continue(scan + 1)
+      } else -1
+    };
+    if (foundStart < 0) p
     else {
-        let p = clampOffset(startOff, n - 1);
-        // Find bracket on current line at or after cursor if current char isn't a bracket
-        let isBracket = (b: Int) -> b == 40 || b == 41 || b == 91 || b == 93 || b == 123 || b == 125;
-        let foundStart = for (scan = p) {
-            if (scan < n) {
-                let ch = strByteAt(text, scan) & 255;
-                if (isBracket(ch)) scan
-                else if (ch == 10) -1
-                else continue(scan + 1)
-            } else -1
-        };
-        if (foundStart < 0) p
-        else {
-            let b0 = strByteAt(text, foundStart) & 255;
-            let (openB, closeB, forward) =
-                if (b0 == 40) (40, 41, true)
-                else if (b0 == 41) (40, 41, false)
-                else if (b0 == 91) (91, 93, true)
-                else if (b0 == 93) (91, 93, false)
-                else if (b0 == 123) (123, 125, true)
-                else (123, 125, false);
-            for (i = foundStart, depth = 0) {
-                let ch = strByteAt(text, i) & 255;
-                if (forward) {
-                    let nd = if (ch == openB) depth + 1 else if (ch == closeB) depth - 1 else depth;
-                    if (nd == 0) i
-                    else if (i + 1 >= n) foundStart
-                    else continue(i + 1, nd)
-                } else {
-                    let nd = if (ch == closeB) depth + 1 else if (ch == openB) depth - 1 else depth;
-                    if (nd == 0) i
-                    else if (i <= 0) foundStart
-                    else continue(i - 1, nd)
-                }
-            }
+      let b0 = strByteAt(text, foundStart) & 255;
+      let (openB, closeB, forward) =
+        if (b0 == 40) (40, 41, true)
+        else if (b0 == 41) (40, 41, false)
+        else if (b0 == 91) (91, 93, true)
+        else if (b0 == 93) (91, 93, false)
+        else if (b0 == 123) (123, 125, true)
+        else (123, 125, false);
+      for (i = foundStart, depth = 0) {
+        let ch = strByteAt(text, i) & 255;
+        if (forward) {
+          let nd = if (ch == openB) depth + 1 else if (ch == closeB) depth - 1 else depth;
+          if (nd == 0) i
+          else if (i + 1 >= n) foundStart
+          else continue(i + 1, nd)
+        } else {
+          let nd = if (ch == closeB) depth + 1 else if (ch == openB) depth - 1 else depth;
+          if (nd == 0) i
+          else if (i <= 0) foundStart
+          else continue(i - 1, nd)
         }
+      }
     }
+  }
 }
 
 def findCharOnLine(buf: TextBuffer, startOff: Int, kind: String, target: String, count: Int): Option Int = {
-    if (strLen(target) == 0) None
-    else {
-        let tb = strByteAt(target, 0) & 255;
-        let (ln, _) = bufOffsetToLineCol(buf, startOff);
-        let (ls, le) = bufLineRange(buf, ln);
-        let line = bufSlice(buf, ls, le);
-        let n = strLen(line);
-        let rel = clampOffset(startOff - ls, n);
-        let fwd = kind == "f" || kind == "t";
-        let till = kind == "t" || kind == "T";
-        let lastHit = for (pos = rel, rem = count, last = -1) {
-            if (rem > 0) {
-                if (fwd) {
-                    let hit = for (s = utf8StepRightOffset(line, pos)) {
-                        if (s < n) {
-                            if ((strByteAt(line, s) & 255) == tb) s
-                            else continue(utf8StepRightOffset(line, s))
-                        } else -1
-                    };
-                    if (hit >= 0) continue(hit, rem - 1, hit) else last
-                } else {
-                    let hit = if (pos == 0) -1 else {
-                        for (s = utf8StepLeftOffset(line, pos)) {
-                            if ((strByteAt(line, s) & 255) == tb) s
-                            else if (s == 0) -1
-                            else continue(utf8StepLeftOffset(line, s))
-                        }
-                    };
-                    if (hit >= 0) continue(hit, rem - 1, hit) else last
-                }
-            } else last
-        };
-        if (lastHit < 0) None
-        else {
-            let adj = if (!till) lastHit
-                      else if (fwd) utf8StepLeftOffset(line, lastHit)
-                      else utf8StepRightOffset(line, lastHit);
-            Some(ls + adj)
+  if (strLen(target) == 0) None
+  else {
+    let tb = strByteAt(target, 0) & 255;
+    let (ln, _) = bufOffsetToLineCol(buf, startOff);
+    let (ls, le) = bufLineRange(buf, ln);
+    let line = bufSlice(buf, ls, le);
+    let n = strLen(line);
+    let rel = clampOffset(startOff - ls, n);
+    let fwd = kind == "f" || kind == "t";
+    let till = kind == "t" || kind == "T";
+    let lastHit = for (pos = rel, rem = count, last = -1) {
+      if (rem > 0) {
+        if (fwd) {
+          let hit = for (s = utf8StepRightOffset(line, pos)) {
+            if (s < n) {
+              if ((strByteAt(line, s) & 255) == tb) s
+              else continue(utf8StepRightOffset(line, s))
+            } else -1
+          };
+          if (hit >= 0) continue(hit, rem - 1, hit) else last
+        } else {
+          let hit = if (pos == 0) -1 else {
+            for (s = utf8StepLeftOffset(line, pos)) {
+              if ((strByteAt(line, s) & 255) == tb) s
+              else if (s == 0) -1
+              else continue(utf8StepLeftOffset(line, s))
+            }
+          };
+          if (hit >= 0) continue(hit, rem - 1, hit) else last
         }
+      } else last
+    };
+    if (lastHit < 0) None
+    else {
+      let adj = if (!till) lastHit
+        else if (fwd) utf8StepLeftOffset(line, lastHit)
+        else utf8StepRightOffset(line, lastHit);
+      Some(ls + adj)
     }
+  }
 }
 
 def firstNonBlankOnLine(buf: TextBuffer, lineIdx: Int): Int = {
-    let (ls, le) = bufLineRange(buf, lineIdx);
-    let line = bufSlice(buf, ls, le);
-    let n = strLen(line);
-    let i = for (i0 = 0) {
-        if (i0 < n && ((strByteAt(line, i0) & 255) == 32 || (strByteAt(line, i0) & 255) == 9))
-            continue(i0 + 1)
-        else i0
-    };
-    ls + i
+  let (ls, le) = bufLineRange(buf, lineIdx);
+  let line = bufSlice(buf, ls, le);
+  let n = strLen(line);
+  let i = for (i0 = 0) {
+    if (i0 < n && ((strByteAt(line, i0) & 255) == 32 || (strByteAt(line, i0) & 255) == 9))
+      continue(i0 + 1)
+    else i0
+  };
+  ls + i
 }
 
 def paragraphJump(buf: TextBuffer, curLine: Int, count: Int, forward: Bool): Int = {
-    let lc = bufLineCount(buf);
-    let finalLn = for (ln = curLine, rem = count) {
-        if (rem > 0) {
-            if (forward) {
-                if (ln + 1 >= lc) ln
-                else {
-                    let l1 = for (p = ln + 1) {
-                        if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p + 1) else p
-                    };
-                    let l2 = for (p = l1) {
-                        if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p + 1) else p
-                    };
-                    continue(l2, rem - 1)
-                }
-            } else {
-                if (ln <= 0) ln
-                else {
-                    let l1 = for (p = ln - 1) {
-                        if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p - 1) else p
-                    };
-                    let l2 = for (p = l1) {
-                        if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p - 1) else p
-                    };
-                    continue(l2, rem - 1)
-                }
-            }
-        } else ln
-    };
-    let (ls, _) = bufLineRange(buf, finalLn);
-    ls
+  let lc = bufLineCount(buf);
+  let finalLn = for (ln = curLine, rem = count) {
+    if (rem > 0) {
+      if (forward) {
+        if (ln + 1 >= lc) ln
+        else {
+          let l1 = for (p = ln + 1) {
+            if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p + 1) else p
+          };
+          let l2 = for (p = l1) {
+            if (p + 1 < lc && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p + 1) else p
+          };
+          continue(l2, rem - 1)
+        }
+      } else {
+        if (ln <= 0) ln
+        else {
+          let l1 = for (p = ln - 1) {
+            if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) == 0) continue(p - 1) else p
+          };
+          let l2 = for (p = l1) {
+            if (p > 0 && strLen(strTrim(bufGetLine(buf, p))) > 0) continue(p - 1) else p
+          };
+          continue(l2, rem - 1)
+        }
+      }
+    } else ln
+  };
+  let (ls, _) = bufLineRange(buf, finalLn);
+  ls
 }
 
 /// Resolve a Vim motion starting from `fromOff`.
 /// Returns `Some((targetCaret, isInclusive, isLinewise))` or `None` if motion found nothing (e.g. `f` miss).
 def resolveMotion(
-    buf: TextBuffer,
-    fromOff: Int,
-    motionKey: String,
-    extraChar: String,
-    count: Int,
-    hasExplicitCount: Bool
+  buf: TextBuffer,
+  fromOff: Int,
+  motionKey: String,
+  extraChar: String,
+  count: Int,
+  hasExplicitCount: Bool
 ): Option (Int, Bool, Bool) = {
-    let lc = bufLineCount(buf);
-    let (curLn, curCol) = bufOffsetToLineCol(buf, fromOff);
-    let (ls, le) = bufLineRange(buf, curLn);
-    if (motionKey == "h") {
-        let line = bufSlice(buf, ls, le);
-        let p = for (cur = clampOffset(fromOff - ls, strLen(line)), k = 0) {
-            if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
-        };
-        Some((ls + p, false, false))
-    } else if (motionKey == "l") {
-        let line = bufSlice(buf, ls, le);
-        let n = strLen(line);
-        let p = for (cur = clampOffset(fromOff - ls, n), k = 0) {
-            if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
-        };
-        Some((ls + p, false, false))
-    } else if (motionKey == "j") {
-        let targetLn = clampLineIndex(curLn + count, lc);
-        Some((bufLineColToOffset(buf, targetLn, curCol), false, true))
-    } else if (motionKey == "k") {
-        let targetLn = clampLineIndex(curLn - count, lc);
-        Some((bufLineColToOffset(buf, targetLn, curCol), false, true))
-    } else if (motionKey == "0") {
-        Some((ls, false, false))
-    } else if (motionKey == "^") {
-        Some((firstNonBlankOnLine(buf, curLn), false, false))
-    } else if (motionKey == "$") {
-        let targetLn = clampLineIndex(curLn + count - 1, lc);
-        let (_, tle) = bufLineRange(buf, targetLn);
-        Some((tle, true, false))
-    } else if (motionKey == "gg") {
-        let targetLn = clampLineIndex(if (hasExplicitCount) count - 1 else 0, lc);
-        Some((firstNonBlankOnLine(buf, targetLn), false, true))
-    } else if (motionKey == "G") {
-        let targetLn = clampLineIndex(if (hasExplicitCount) count - 1 else lc - 1, lc);
-        Some((firstNonBlankOnLine(buf, targetLn), false, true))
-    } else if (motionKey == "w") {
-        let total = bufLen(buf);
-        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
-        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
-        let text = bufSlice(buf, winLo, winHi);
-        let p = for (cur = fromOff - winLo, k = 0) {
-            if (k < count) continue(stepWordForward(text, cur), k + 1) else cur
-        };
-        Some((winLo + p, false, false))
-    } else if (motionKey == "e") {
-        let total = bufLen(buf);
-        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
-        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
-        let text = bufSlice(buf, winLo, winHi);
-        let p = for (cur = fromOff - winLo, k = 0) {
-            if (k < count) continue(stepWordEnd(text, cur), k + 1) else cur
-        };
-        Some((winLo + p, true, false))
-    } else if (motionKey == "b") {
-        let total = bufLen(buf);
-        let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
-        let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
-        let text = bufSlice(buf, winLo, winHi);
-        let p = for (cur = fromOff - winLo, k = 0) {
-            if (k < count) continue(stepWordBackward(text, cur), k + 1) else cur
-        };
-        Some((winLo + p, false, false))
-    } else if (motionKey == "%") {
-        let total = bufLen(buf);
-        let winLo = if (total > 262144 && fromOff > 65536) fromOff - 65536 else 0;
-        let winHi = if (total > 262144 && fromOff + 65536 < total) fromOff + 65536 else total;
-        let text = bufSlice(buf, winLo, winHi);
-        Some((winLo + findMatchingBracket(text, fromOff - winLo), true, false))
-    } else if (motionKey == "{") {
-        Some((paragraphJump(buf, curLn, count, false), false, true))
-    } else if (motionKey == "}") {
-        Some((paragraphJump(buf, curLn, count, true), false, true))
-    } else if (motionKey == "f" || motionKey == "F" || motionKey == "t" || motionKey == "T") {
-        match findCharOnLine(buf, fromOff, motionKey, extraChar, count) {
-            Some(pos) -> Some((pos, motionKey == "f" || motionKey == "t", false)),
-            None -> None,
-        }
-    } else None
+  let lc = bufLineCount(buf);
+  let (curLn, curCol) = bufOffsetToLineCol(buf, fromOff);
+  let (ls, le) = bufLineRange(buf, curLn);
+  if (motionKey == "h") {
+    let line = bufSlice(buf, ls, le);
+    let p = for (cur = clampOffset(fromOff - ls, strLen(line)), k = 0) {
+      if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
+    };
+    Some((ls + p, false, false))
+  } else if (motionKey == "l") {
+    let line = bufSlice(buf, ls, le);
+    let n = strLen(line);
+    let p = for (cur = clampOffset(fromOff - ls, n), k = 0) {
+      if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
+    };
+    Some((ls + p, false, false))
+  } else if (motionKey == "j") {
+    let targetLn = clampLineIndex(curLn + count, lc);
+    Some((bufLineColToOffset(buf, targetLn, curCol), false, true))
+  } else if (motionKey == "k") {
+    let targetLn = clampLineIndex(curLn - count, lc);
+    Some((bufLineColToOffset(buf, targetLn, curCol), false, true))
+  } else if (motionKey == "0") {
+    Some((ls, false, false))
+  } else if (motionKey == "^") {
+    Some((firstNonBlankOnLine(buf, curLn), false, false))
+  } else if (motionKey == "$") {
+    let targetLn = clampLineIndex(curLn + count - 1, lc);
+    let (_, tle) = bufLineRange(buf, targetLn);
+    Some((tle, true, false))
+  } else if (motionKey == "gg") {
+    let targetLn = clampLineIndex(if (hasExplicitCount) count - 1 else 0, lc);
+    Some((firstNonBlankOnLine(buf, targetLn), false, true))
+  } else if (motionKey == "G") {
+    let targetLn = clampLineIndex(if (hasExplicitCount) count - 1 else lc - 1, lc);
+    Some((firstNonBlankOnLine(buf, targetLn), false, true))
+  } else if (motionKey == "w") {
+    let total = bufLen(buf);
+    let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+    let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+    let text = bufSlice(buf, winLo, winHi);
+    let p = for (cur = fromOff - winLo, k = 0) {
+      if (k < count) continue(stepWordForward(text, cur), k + 1) else cur
+    };
+    Some((winLo + p, false, false))
+  } else if (motionKey == "e") {
+    let total = bufLen(buf);
+    let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+    let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+    let text = bufSlice(buf, winLo, winHi);
+    let p = for (cur = fromOff - winLo, k = 0) {
+      if (k < count) continue(stepWordEnd(text, cur), k + 1) else cur
+    };
+    Some((winLo + p, true, false))
+  } else if (motionKey == "b") {
+    let total = bufLen(buf);
+    let winLo = if (fromOff > 32768) fromOff - 32768 else 0;
+    let winHi = if (fromOff + 32768 < total) fromOff + 32768 else total;
+    let text = bufSlice(buf, winLo, winHi);
+    let p = for (cur = fromOff - winLo, k = 0) {
+      if (k < count) continue(stepWordBackward(text, cur), k + 1) else cur
+    };
+    Some((winLo + p, false, false))
+  } else if (motionKey == "%") {
+    let total = bufLen(buf);
+    let winLo = if (total > 262144 && fromOff > 65536) fromOff - 65536 else 0;
+    let winHi = if (total > 262144 && fromOff + 65536 < total) fromOff + 65536 else total;
+    let text = bufSlice(buf, winLo, winHi);
+    Some((winLo + findMatchingBracket(text, fromOff - winLo), true, false))
+  } else if (motionKey == "{") {
+    Some((paragraphJump(buf, curLn, count, false), false, true))
+  } else if (motionKey == "}") {
+    Some((paragraphJump(buf, curLn, count, true), false, true))
+  } else if (motionKey == "f" || motionKey == "F" || motionKey == "t" || motionKey == "T") {
+    match findCharOnLine(buf, fromOff, motionKey, extraChar, count) {
+      Some(pos) -> Some((pos, motionKey == "f" || motionKey == "t", false)),
+      None -> None,
+    }
+  } else None
 }
 
 // ============================================================================
@@ -552,447 +552,447 @@ def resolveMotion(
 // ============================================================================
 
 def resolveWordTextObj(buf: TextBuffer, off: Int, isAround: Bool): Option (Int, Int) = {
-    let (ln, _) = bufOffsetToLineCol(buf, off);
-    let (ls, le) = bufLineRange(buf, ln);
-    let line = bufSlice(buf, ls, le);
-    let n = strLen(line);
-    if (n == 0) None
-    else {
-        let rel = utf8AlignFloor(line, clampOffset(off - ls, n));
-        let idx = if (rel >= n) utf8StepLeftOffset(line, n) else rel;
-        let cls = charClass(strByteAt(line, idx) & 255);
-        let lo0 = for (lo = idx) {
-            if (lo > 0) {
-                let prev = utf8StepLeftOffset(line, lo);
-                if (charClass(strByteAt(line, prev) & 255) == cls) continue(prev) else lo
-            } else lo
+  let (ln, _) = bufOffsetToLineCol(buf, off);
+  let (ls, le) = bufLineRange(buf, ln);
+  let line = bufSlice(buf, ls, le);
+  let n = strLen(line);
+  if (n == 0) None
+  else {
+    let rel = utf8AlignFloor(line, clampOffset(off - ls, n));
+    let idx = if (rel >= n) utf8StepLeftOffset(line, n) else rel;
+    let cls = charClass(strByteAt(line, idx) & 255);
+    let lo0 = for (lo = idx) {
+      if (lo > 0) {
+        let prev = utf8StepLeftOffset(line, lo);
+        if (charClass(strByteAt(line, prev) & 255) == cls) continue(prev) else lo
+      } else lo
+    };
+    let hi0 = for (hi = utf8StepRightOffset(line, idx)) {
+      if (hi < n && charClass(strByteAt(line, hi) & 255) == cls)
+        continue(utf8StepRightOffset(line, hi))
+      else hi
+    };
+    let (finalLo, finalHi) = if (isAround && cls != 0) {
+      // Include trailing spaces, or leading spaces if at end of line
+      let trail = for (t = hi0) {
+        if (t < n && ((strByteAt(line, t) & 255) == 32 || (strByteAt(line, t) & 255) == 9))
+          continue(t + 1)
+        else t
+      };
+      if (trail > hi0) (lo0, trail)
+      else {
+        let lead = for (l = lo0) {
+          if (l > 0 && ((strByteAt(line, l - 1) & 255) == 32 || (strByteAt(line, l - 1) & 255) == 9))
+            continue(l - 1)
+          else l
         };
-        let hi0 = for (hi = utf8StepRightOffset(line, idx)) {
-            if (hi < n && charClass(strByteAt(line, hi) & 255) == cls)
-                continue(utf8StepRightOffset(line, hi))
-            else hi
-        };
-        let (finalLo, finalHi) = if (isAround && cls != 0) {
-            // Include trailing spaces, or leading spaces if at end of line
-            let trail = for (t = hi0) {
-                if (t < n && ((strByteAt(line, t) & 255) == 32 || (strByteAt(line, t) & 255) == 9))
-                    continue(t + 1)
-                else t
-            };
-            if (trail > hi0) (lo0, trail)
-            else {
-                let lead = for (l = lo0) {
-                    if (l > 0 && ((strByteAt(line, l - 1) & 255) == 32 || (strByteAt(line, l - 1) & 255) == 9))
-                        continue(l - 1)
-                    else l
-                };
-                (lead, hi0)
-            }
-        } else (lo0, hi0);
-        Some((ls + finalLo, ls + finalHi))
-    }
+        (lead, hi0)
+      }
+    } else (lo0, hi0);
+    Some((ls + finalLo, ls + finalHi))
+  }
 }
 
 def resolveQuoteTextObj(buf: TextBuffer, off: Int, quoteByte: Int, isAround: Bool): Option (Int, Int) = {
-    let (ln, _) = bufOffsetToLineCol(buf, off);
-    let (ls, le) = bufLineRange(buf, ln);
-    let line = bufSlice(buf, ls, le);
-    let n = strLen(line);
-    let rel = clampOffset(off - ls, n);
-    // Find all unescaped quote positions on the current line
-    let (openPos, closePos) = for (i = 0, curOpen = -1) {
-        if (i < n) {
-            let b = strByteAt(line, i) & 255;
-            if (b == 92 && i + 1 < n) {
-                continue(i + 2, curOpen)
-            } else if (b == quoteByte) {
-                if (curOpen < 0) {
-                    continue(i + 1, i)
-                } else {
-                    // Found pair [curOpen, i]; accept if cursor is inside or before this pair
-                    if (rel <= i) (curOpen, i)
-                    else continue(i + 1, -1)
-                }
-            } else {
-                continue(i + 1, curOpen)
-            }
-        } else (-1, -1)
-    };
-    if (openPos >= 0 && closePos > openPos) {
-        if (isAround) Some((ls + openPos, ls + closePos + 1))
-        else Some((ls + openPos + 1, ls + closePos))
-    } else None
+  let (ln, _) = bufOffsetToLineCol(buf, off);
+  let (ls, le) = bufLineRange(buf, ln);
+  let line = bufSlice(buf, ls, le);
+  let n = strLen(line);
+  let rel = clampOffset(off - ls, n);
+  // Find all unescaped quote positions on the current line
+  let (openPos, closePos) = for (i = 0, curOpen = -1) {
+    if (i < n) {
+      let b = strByteAt(line, i) & 255;
+      if (b == 92 && i + 1 < n) {
+        continue(i + 2, curOpen)
+      } else if (b == quoteByte) {
+        if (curOpen < 0) {
+          continue(i + 1, i)
+        } else {
+          // Found pair [curOpen, i]; accept if cursor is inside or before this pair
+          if (rel <= i) (curOpen, i)
+          else continue(i + 1, -1)
+        }
+      } else {
+        continue(i + 1, curOpen)
+      }
+    } else (-1, -1)
+  };
+  if (openPos >= 0 && closePos > openPos) {
+    if (isAround) Some((ls + openPos, ls + closePos + 1))
+    else Some((ls + openPos + 1, ls + closePos))
+  } else None
 }
 
 def resolvePairTextObj(buf: TextBuffer, off: Int, openB: Int, closeB: Int, isAround: Bool): Option (Int, Int) = {
-    let total = bufLen(buf);
-    let winLo = if (total > 262144 && off > 65536) off - 65536 else 0;
-    let winHi = if (total > 262144 && off + 65536 < total) off + 65536 else total;
-    let text = bufSlice(buf, winLo, winHi);
-    let n = strLen(text);
-    if (n == 0) None
-    else {
-        let cur = clampOffset(off - winLo, n - 1);
-        // Walk backward to find enclosing unmatched openB
-        let openIdx = if ((strByteAt(text, cur) & 255) == openB) {
-            cur
+  let total = bufLen(buf);
+  let winLo = if (total > 262144 && off > 65536) off - 65536 else 0;
+  let winHi = if (total > 262144 && off + 65536 < total) off + 65536 else total;
+  let text = bufSlice(buf, winLo, winHi);
+  let n = strLen(text);
+  if (n == 0) None
+  else {
+    let cur = clampOffset(off - winLo, n - 1);
+    // Walk backward to find enclosing unmatched openB
+    let openIdx = if ((strByteAt(text, cur) & 255) == openB) {
+      cur
+    } else {
+      for (i = cur, depth = 0) {
+        let b = strByteAt(text, i) & 255;
+        if (b == closeB && i != cur) {
+          if (i == 0) -1 else continue(i - 1, depth + 1)
+        } else if (b == openB) {
+          if (depth == 0) i
+          else if (i == 0) -1
+          else continue(i - 1, depth - 1)
         } else {
-            for (i = cur, depth = 0) {
-                let b = strByteAt(text, i) & 255;
-                if (b == closeB && i != cur) {
-                    if (i == 0) -1 else continue(i - 1, depth + 1)
-                } else if (b == openB) {
-                    if (depth == 0) i
-                    else if (i == 0) -1
-                    else continue(i - 1, depth - 1)
-                } else {
-                    if (i == 0) -1 else continue(i - 1, depth)
-                }
-            }
-        };
-        if (openIdx < 0) None
-        else {
-            // Walk forward to find matching closeB
-            let closeIdx = for (j = openIdx + 1, d2 = 1) {
-                if (j < n) {
-                    let b = strByteAt(text, j) & 255;
-                    if (b == openB) continue(j + 1, d2 + 1)
-                    else if (b == closeB) {
-                        if (d2 - 1 == 0) j else continue(j + 1, d2 - 1)
-                    } else continue(j + 1, d2)
-                } else -1
-            };
-            if (closeIdx > openIdx) {
-                if (isAround) Some((winLo + openIdx, winLo + closeIdx + 1))
-                else Some((winLo + openIdx + 1, winLo + closeIdx))
-            } else None
+          if (i == 0) -1 else continue(i - 1, depth)
         }
+      }
+    };
+    if (openIdx < 0) None
+    else {
+      // Walk forward to find matching closeB
+      let closeIdx = for (j = openIdx + 1, d2 = 1) {
+        if (j < n) {
+          let b = strByteAt(text, j) & 255;
+          if (b == openB) continue(j + 1, d2 + 1)
+          else if (b == closeB) {
+            if (d2 - 1 == 0) j else continue(j + 1, d2 - 1)
+          } else continue(j + 1, d2)
+        } else -1
+      };
+      if (closeIdx > openIdx) {
+        if (isAround) Some((winLo + openIdx, winLo + closeIdx + 1))
+        else Some((winLo + openIdx + 1, winLo + closeIdx))
+      } else None
     }
+  }
 }
 
 pub def resolveTextObject(buf: TextBuffer, off: Int, isAround: Bool, objChar: String): Option (Int, Int) =
-    if (objChar == "w") resolveWordTextObj(buf, off, isAround)
-    else if (objChar == "\"") resolveQuoteTextObj(buf, off, 34, isAround)
-    else if (objChar == "'") resolveQuoteTextObj(buf, off, 39, isAround)
-    else if (objChar == "(" || objChar == ")" || objChar == "b") resolvePairTextObj(buf, off, 40, 41, isAround)
-    else if (objChar == "[" || objChar == "]") resolvePairTextObj(buf, off, 91, 93, isAround)
-    else if (objChar == "{" || objChar == "}" || objChar == "B") resolvePairTextObj(buf, off, 123, 125, isAround)
-    else None
+  if (objChar == "w") resolveWordTextObj(buf, off, isAround)
+  else if (objChar == "\"") resolveQuoteTextObj(buf, off, 34, isAround)
+  else if (objChar == "'") resolveQuoteTextObj(buf, off, 39, isAround)
+  else if (objChar == "(" || objChar == ")" || objChar == "b") resolvePairTextObj(buf, off, 40, 41, isAround)
+  else if (objChar == "[" || objChar == "]") resolvePairTextObj(buf, off, 91, 93, isAround)
+  else if (objChar == "{" || objChar == "}" || objChar == "B") resolvePairTextObj(buf, off, 123, 125, isAround)
+  else None
 
 // ============================================================================
 // Operator Execution & Register Sync
 // ============================================================================
 
 def yankRegister(v: VimState, text: String, linewise: Bool): Void = {
-    v.registerText <- text;
-    v.registerLinewise <- linewise;
-    if (strLen(text) > 0) { copyText(text) }
+  v.registerText <- text;
+  v.registerLinewise <- linewise;
+  if (strLen(text) > 0) { copyText(text) }
 }
 
 def executeOpOnRange(
-    v: VimState,
-    buf: TextBuffer,
-    op: VimOp,
-    rawLo: Int,
-    rawHi: Int,
-    linewise: Bool,
-    recordAct: Option VimAction
+  v: VimState,
+  buf: TextBuffer,
+  op: VimOp,
+  rawLo: Int,
+  rawHi: Int,
+  linewise: Bool,
+  recordAct: Option VimAction
 ): Void = {
-    let total = bufLen(buf);
-    let (lo, hi) = normalizeRange(rawLo, rawHi, total);
-    let nextMode = vimModeAfterOp(op);
-    match op {
-        OpNone -> (),
-        OpYank -> {
-            yankRegister(v, bufSlice(buf, lo, hi), linewise);
-            setNormalCaret(buf, lo);
-            let _ = setEq(v.mode, nextMode);
-            ()
-        },
-        OpDelete -> {
-            yankRegister(v, bufSlice(buf, lo, hi), linewise);
-            if (hi > lo) { bufReplaceRange(buf, lo, hi, "") };
-            setNormalCaret(buf, lo);
-            match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
-            let _ = setEq(v.mode, nextMode);
-            ()
-        },
-        OpChange -> {
-            yankRegister(v, bufSlice(buf, lo, hi), linewise);
-            if (linewise) {
-                // Keep trailing newline when changing lines (`cc`), keep indentation
-                let (ln, _) = bufOffsetToLineCol(buf, lo);
-                let (endLn0, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
-                let (blkS, _) = bufLineRange(buf, ln);
-                let (_, blkE) = bufLineRange(buf, endLn0);
-                let firstNon = firstNonBlankOnLine(buf, ln);
-                let indent = bufSlice(buf, blkS, firstNon);
-                bufReplaceRange(buf, blkS, blkE, indent);
-                bufSetSelection(buf, blkS + strLen(indent), blkS + strLen(indent))
-            } else {
-                if (hi > lo) { bufReplaceRange(buf, lo, hi, "") };
-                bufSetSelection(buf, lo, lo)
-            };
-            enterInsertMode(v, "c", recordAct)
-        },
-        OpIndent -> {
-            let (sLn, _) = bufOffsetToLineCol(buf, lo);
-            let (eLn, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
-            bufIndentLineRange(buf, sLn, eLn, false);
-            setNormalCaret(buf, firstNonBlankOnLine(buf, sLn));
-            match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
-            let _ = setEq(v.mode, nextMode);
-            ()
-        },
-        OpOutdent -> {
-            let (sLn, _) = bufOffsetToLineCol(buf, lo);
-            let (eLn, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
-            bufIndentLineRange(buf, sLn, eLn, true);
-            setNormalCaret(buf, firstNonBlankOnLine(buf, sLn));
-            match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
-            let _ = setEq(v.mode, nextMode);
-            ()
-        },
-    }
+  let total = bufLen(buf);
+  let (lo, hi) = normalizeRange(rawLo, rawHi, total);
+  let nextMode = vimModeAfterOp(op);
+  match op {
+    OpNone -> (),
+    OpYank -> {
+      yankRegister(v, bufSlice(buf, lo, hi), linewise);
+      setNormalCaret(buf, lo);
+      let _ = setEq(v.mode, nextMode);
+      ()
+    },
+    OpDelete -> {
+      yankRegister(v, bufSlice(buf, lo, hi), linewise);
+      if (hi > lo) { bufReplaceRange(buf, lo, hi, "") };
+      setNormalCaret(buf, lo);
+      match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
+      let _ = setEq(v.mode, nextMode);
+      ()
+    },
+    OpChange -> {
+      yankRegister(v, bufSlice(buf, lo, hi), linewise);
+      if (linewise) {
+        // Keep trailing newline when changing lines (`cc`), keep indentation
+        let (ln, _) = bufOffsetToLineCol(buf, lo);
+        let (endLn0, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
+        let (blkS, _) = bufLineRange(buf, ln);
+        let (_, blkE) = bufLineRange(buf, endLn0);
+        let firstNon = firstNonBlankOnLine(buf, ln);
+        let indent = bufSlice(buf, blkS, firstNon);
+        bufReplaceRange(buf, blkS, blkE, indent);
+        bufSetSelection(buf, blkS + strLen(indent), blkS + strLen(indent))
+      } else {
+        if (hi > lo) { bufReplaceRange(buf, lo, hi, "") };
+        bufSetSelection(buf, lo, lo)
+      };
+      enterInsertMode(v, "c", recordAct)
+    },
+    OpIndent -> {
+      let (sLn, _) = bufOffsetToLineCol(buf, lo);
+      let (eLn, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
+      bufIndentLineRange(buf, sLn, eLn, false);
+      setNormalCaret(buf, firstNonBlankOnLine(buf, sLn));
+      match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
+      let _ = setEq(v.mode, nextMode);
+      ()
+    },
+    OpOutdent -> {
+      let (sLn, _) = bufOffsetToLineCol(buf, lo);
+      let (eLn, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
+      bufIndentLineRange(buf, sLn, eLn, true);
+      setNormalCaret(buf, firstNonBlankOnLine(buf, sLn));
+      match recordAct { Some(a) -> { v.lastAction <- Some(a) }, None -> () };
+      let _ = setEq(v.mode, nextMode);
+      ()
+    },
+  }
 }
 
 def executeLinewiseOp(v: VimState, buf: TextBuffer, op: VimOp, count: Int, record: Bool): Void = {
-    let lc = bufLineCount(buf);
-    let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
-    let endLn = clampLineIndex(curLn + count - 1, lc);
-    let (s0, _) = bufLineFullRange(buf, curLn);
-    let (_, e0) = bufLineFullRange(buf, endLn);
-    // If deleting the last line and there's a preceding newline, delete preceding newline too
-    let (lo, hi) = if (op == OpDelete && endLn == lc - 1 && curLn > 0 && s0 > 0) (s0 - 1, e0) else (s0, e0);
-    let act = if (record) Some(ActOpLinewise(op, count)) else None;
-    executeOpOnRange(v, buf, op, lo, hi, true, act)
+  let lc = bufLineCount(buf);
+  let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
+  let endLn = clampLineIndex(curLn + count - 1, lc);
+  let (s0, _) = bufLineFullRange(buf, curLn);
+  let (_, e0) = bufLineFullRange(buf, endLn);
+  // If deleting the last line and there's a preceding newline, delete preceding newline too
+  let (lo, hi) = if (op == OpDelete && endLn == lc - 1 && curLn > 0 && s0 > 0) (s0 - 1, e0) else (s0, e0);
+  let act = if (record) Some(ActOpLinewise(op, count)) else None;
+  executeOpOnRange(v, buf, op, lo, hi, true, act)
 }
 
 def executeOpToEol(v: VimState, buf: TextBuffer, op: VimOp, count: Int, record: Bool): Void = {
-    let cur = bufCursor(buf);
-    let lc = bufLineCount(buf);
-    let (curLn, _) = bufOffsetToLineCol(buf, cur);
-    let endLn = clampLineIndex(curLn + count - 1, lc);
-    let (_, le) = bufLineRange(buf, endLn);
-    let act = if (record) Some(ActOpToEol(op, count)) else None;
-    executeOpOnRange(v, buf, op, cur, le, false, act)
+  let cur = bufCursor(buf);
+  let lc = bufLineCount(buf);
+  let (curLn, _) = bufOffsetToLineCol(buf, cur);
+  let endLn = clampLineIndex(curLn + count - 1, lc);
+  let (_, le) = bufLineRange(buf, endLn);
+  let act = if (record) Some(ActOpToEol(op, count)) else None;
+  executeOpOnRange(v, buf, op, cur, le, false, act)
 }
 
 def executeDeleteChars(v: VimState, buf: TextBuffer, count: Int, backward: Bool, record: Bool): Void = {
-    let cur = bufCursor(buf);
-    let (ln, _) = bufOffsetToLineCol(buf, cur);
-    let (ls, le) = bufLineRange(buf, ln);
-    let line = bufSlice(buf, ls, le);
-    let n = strLen(line);
-    let rel = clampOffset(cur - ls, n);
-    let (lo, hi) = if (backward) {
-        let p = for (cur = rel, k = 0) {
-            if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
-        };
-        (ls + p, ls + rel)
-    } else {
-        let p = for (cur = rel, k = 0) {
-            if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
-        };
-        (ls + rel, ls + p)
+  let cur = bufCursor(buf);
+  let (ln, _) = bufOffsetToLineCol(buf, cur);
+  let (ls, le) = bufLineRange(buf, ln);
+  let line = bufSlice(buf, ls, le);
+  let n = strLen(line);
+  let rel = clampOffset(cur - ls, n);
+  let (lo, hi) = if (backward) {
+    let p = for (cur = rel, k = 0) {
+      if (k < count && cur > 0) continue(utf8StepLeftOffset(line, cur), k + 1) else cur
     };
-    if (hi > lo) {
-        yankRegister(v, bufSlice(buf, lo, hi), false);
-        bufReplaceRange(buf, lo, hi, "");
-        setNormalCaret(buf, lo);
-        if (record) { v.lastAction <- Some(ActDeleteChar(count, backward)) }
-    }
+    (ls + p, ls + rel)
+  } else {
+    let p = for (cur = rel, k = 0) {
+      if (k < count && cur < n) continue(utf8StepRightOffset(line, cur), k + 1) else cur
+    };
+    (ls + rel, ls + p)
+  };
+  if (hi > lo) {
+    yankRegister(v, bufSlice(buf, lo, hi), false);
+    bufReplaceRange(buf, lo, hi, "");
+    setNormalCaret(buf, lo);
+    if (record) { v.lastAction <- Some(ActDeleteChar(count, backward)) }
+  }
 }
 
 def executeReplaceChar(v: VimState, buf: TextBuffer, count: Int, ch: String, record: Bool): Void = {
-    let cur = bufCursor(buf);
-    let (ln, _) = bufOffsetToLineCol(buf, cur);
-    let (ls, le) = bufLineRange(buf, ln);
-    let line = bufSlice(buf, ls, le);
-    let n = strLen(line);
-    let rel = clampOffset(cur - ls, n);
-    let out = bytesNew();
-    let (endP, doneCount) = for (p = rel, k = 0) {
-        if (k < count && p < n) {
-            bytesPushStr(out, ch);
-            continue(utf8StepRightOffset(line, p), k + 1)
-        } else (p, k)
-    };
-    if (doneCount == count && endP > rel) {
-        let rep = bytesToString(out);
-        bufReplaceRange(buf, ls + rel, ls + endP, rep);
-        setNormalCaret(buf, ls + rel + strLen(rep) - strLen(ch));
-        if (record) { v.lastAction <- Some(ActReplaceChar(count, ch)) }
-    }
+  let cur = bufCursor(buf);
+  let (ln, _) = bufOffsetToLineCol(buf, cur);
+  let (ls, le) = bufLineRange(buf, ln);
+  let line = bufSlice(buf, ls, le);
+  let n = strLen(line);
+  let rel = clampOffset(cur - ls, n);
+  let out = bytesNew();
+  let (endP, doneCount) = for (p = rel, k = 0) {
+    if (k < count && p < n) {
+      bytesPushStr(out, ch);
+      continue(utf8StepRightOffset(line, p), k + 1)
+    } else (p, k)
+  };
+  if (doneCount == count && endP > rel) {
+    let rep = bytesToString(out);
+    bufReplaceRange(buf, ls + rel, ls + endP, rep);
+    setNormalCaret(buf, ls + rel + strLen(rep) - strLen(ch));
+    if (record) { v.lastAction <- Some(ActReplaceChar(count, ch)) }
+  }
 }
 
 def executeJoinLines(v: VimState, buf: TextBuffer, count: Int, record: Bool): Void = {
-    let lc = bufLineCount(buf);
-    let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
-    let joins = if (count <= 1) 1 else count - 1;
-    let endLn = clampLineIndex(curLn + joins, lc);
-    if (endLn > curLn) {
-        let (s0, _) = bufLineRange(buf, curLn);
-        let (_, eEnd) = bufLineRange(buf, endLn);
-        let out = bytesNew();
-        let lastJoinPos = for (ln = curLn, lastPos = 0) {
-            if (ln <= endLn) {
-                let line = bufGetLine(buf, ln);
-                let nextPos = if (ln == curLn) {
-                    bytesPushStr(out, line);
-                    lastPos
-                } else {
-                    let trimmed = strTrim(line);
-                    if (strLen(trimmed) > 0) {
-                        let p = strLen(bytesToString(out));
-                        bytesPushByte(out, 32);
-                        bytesPushStr(out, trimmed);
-                        p
-                    } else lastPos
-                };
-                continue(ln + 1, nextPos)
-            } else lastPos
+  let lc = bufLineCount(buf);
+  let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
+  let joins = if (count <= 1) 1 else count - 1;
+  let endLn = clampLineIndex(curLn + joins, lc);
+  if (endLn > curLn) {
+    let (s0, _) = bufLineRange(buf, curLn);
+    let (_, eEnd) = bufLineRange(buf, endLn);
+    let out = bytesNew();
+    let lastJoinPos = for (ln = curLn, lastPos = 0) {
+      if (ln <= endLn) {
+        let line = bufGetLine(buf, ln);
+        let nextPos = if (ln == curLn) {
+          bytesPushStr(out, line);
+          lastPos
+        } else {
+          let trimmed = strTrim(line);
+          if (strLen(trimmed) > 0) {
+            let p = strLen(bytesToString(out));
+            bytesPushByte(out, 32);
+            bytesPushStr(out, trimmed);
+            p
+          } else lastPos
         };
-        let joined = bytesToString(out);
-        bufReplaceRange(buf, s0, eEnd, joined);
-        setNormalCaret(buf, s0 + lastJoinPos);
-        if (record) { v.lastAction <- Some(ActJoinLines(count)) }
-    }
+        continue(ln + 1, nextPos)
+      } else lastPos
+    };
+    let joined = bytesToString(out);
+    bufReplaceRange(buf, s0, eEnd, joined);
+    setNormalCaret(buf, s0 + lastJoinPos);
+    if (record) { v.lastAction <- Some(ActJoinLines(count)) }
+  }
 }
 
 def executePut(v: VimState, buf: TextBuffer, count: Int, before: Bool, record: Bool): Void = {
-    let reg = @(v.registerText);
-    if (strLen(reg) == 0) ()
-    else {
-        let linewise = @(v.registerLinewise);
-        let rep = bytesNew();
-        for (k = 0) {
-            if (k < count) {
-                bytesPushStr(rep, reg);
-                continue(k + 1)
-            } else ()
+  let reg = @(v.registerText);
+  if (strLen(reg) == 0) ()
+  else {
+    let linewise = @(v.registerLinewise);
+    let rep = bytesNew();
+    for (k = 0) {
+      if (k < count) {
+        bytesPushStr(rep, reg);
+        continue(k + 1)
+      } else ()
+    };
+    let payload = bytesToString(rep);
+    if (linewise) {
+      let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
+      let (ls, le) = bufLineRange(buf, curLn);
+      // Strip single trailing newline from payload for clean insertion
+      let pLen = strLen(payload);
+      let clean = if (pLen > 0 && (strByteAt(payload, pLen - 1) & 255) == 10) {
+        strSlice(payload, 0, pLen - 1)
+      } else payload;
+      if (before) {
+        bufReplaceRange(buf, ls, ls, clean + "\n");
+        setNormalCaret(buf, firstNonBlankOnLine(buf, curLn))
+      } else {
+        bufReplaceRange(buf, le, le, "\n" + clean);
+        setNormalCaret(buf, firstNonBlankOnLine(buf, curLn + 1))
+      }
+    } else {
+      let cur = bufCursor(buf);
+      let (ln, _) = bufOffsetToLineCol(buf, cur);
+      let (ls, le) = bufLineRange(buf, ln);
+      let insPos = if (before || le <= ls) cur
+        else {
+          let lt = bufSlice(buf, ls, le);
+          ls + utf8StepRightOffset(lt, clampOffset(cur - ls, strLen(lt)))
         };
-        let payload = bytesToString(rep);
-        if (linewise) {
-            let (curLn, _) = bufOffsetToLineCol(buf, bufCursor(buf));
-            let (ls, le) = bufLineRange(buf, curLn);
-            // Strip single trailing newline from payload for clean insertion
-            let pLen = strLen(payload);
-            let clean = if (pLen > 0 && (strByteAt(payload, pLen - 1) & 255) == 10) {
-                strSlice(payload, 0, pLen - 1)
-            } else payload;
-            if (before) {
-                bufReplaceRange(buf, ls, ls, clean + "\n");
-                setNormalCaret(buf, firstNonBlankOnLine(buf, curLn))
-            } else {
-                bufReplaceRange(buf, le, le, "\n" + clean);
-                setNormalCaret(buf, firstNonBlankOnLine(buf, curLn + 1))
-            }
-        } else {
-            let cur = bufCursor(buf);
-            let (ln, _) = bufOffsetToLineCol(buf, cur);
-            let (ls, le) = bufLineRange(buf, ln);
-            let insPos = if (before || le <= ls) cur
-                         else {
-                             let lt = bufSlice(buf, ls, le);
-                             ls + utf8StepRightOffset(lt, clampOffset(cur - ls, strLen(lt)))
-                         };
-            bufReplaceRange(buf, insPos, insPos, payload);
-            setNormalCaret(buf, insPos + strLen(payload) - 1)
-        };
-        if (record) { v.lastAction <- Some(ActPut(count, before)) }
-    }
+      bufReplaceRange(buf, insPos, insPos, payload);
+      setNormalCaret(buf, insPos + strLen(payload) - 1)
+    };
+    if (record) { v.lastAction <- Some(ActPut(count, before)) }
+  }
 }
 
 def executeStartInsertKind(buf: TextBuffer, startKind: String): Void = {
-    let cur = bufCursor(buf);
-    let (ln, _) = bufOffsetToLineCol(buf, cur);
-    let (ls, le) = bufLineRange(buf, ln);
-    if (startKind == "i") {
-        bufSetSelection(buf, cur, cur)
-    } else if (startKind == "I") {
-        let p = firstNonBlankOnLine(buf, ln);
-        bufSetSelection(buf, p, p)
-    } else if (startKind == "a") {
-        let p = if (cur < le) {
-            let lt = bufSlice(buf, ls, le);
-            ls + utf8StepRightOffset(lt, clampOffset(cur - ls, strLen(lt)))
-        } else le;
-        bufSetSelection(buf, p, p)
-    } else if (startKind == "A") {
-        bufSetSelection(buf, le, le)
-    } else if (startKind == "o") {
-        let indent = bufSlice(buf, ls, firstNonBlankOnLine(buf, ln));
-        bufReplaceRange(buf, le, le, "\n" + indent);
-        let p = le + 1 + strLen(indent);
-        bufSetSelection(buf, p, p)
-    } else if (startKind == "O") {
-        let indent = bufSlice(buf, ls, firstNonBlankOnLine(buf, ln));
-        bufReplaceRange(buf, ls, ls, indent + "\n");
-        let p = ls + strLen(indent);
-        bufSetSelection(buf, p, p)
-    }
+  let cur = bufCursor(buf);
+  let (ln, _) = bufOffsetToLineCol(buf, cur);
+  let (ls, le) = bufLineRange(buf, ln);
+  if (startKind == "i") {
+    bufSetSelection(buf, cur, cur)
+  } else if (startKind == "I") {
+    let p = firstNonBlankOnLine(buf, ln);
+    bufSetSelection(buf, p, p)
+  } else if (startKind == "a") {
+    let p = if (cur < le) {
+      let lt = bufSlice(buf, ls, le);
+      ls + utf8StepRightOffset(lt, clampOffset(cur - ls, strLen(lt)))
+    } else le;
+    bufSetSelection(buf, p, p)
+  } else if (startKind == "A") {
+    bufSetSelection(buf, le, le)
+  } else if (startKind == "o") {
+    let indent = bufSlice(buf, ls, firstNonBlankOnLine(buf, ln));
+    bufReplaceRange(buf, le, le, "\n" + indent);
+    let p = le + 1 + strLen(indent);
+    bufSetSelection(buf, p, p)
+  } else if (startKind == "O") {
+    let indent = bufSlice(buf, ls, firstNonBlankOnLine(buf, ln));
+    bufReplaceRange(buf, ls, ls, indent + "\n");
+    let p = ls + strLen(indent);
+    bufSetSelection(buf, p, p)
+  }
 }
 
 /// Replay the last recorded editing action (`.` dot-repeat).
 def replayAction(v: VimState, buf: TextBuffer, act: VimAction, overrideCount: Int): Void = {
-    let useCount = (orig: Int) -> if (overrideCount > 0) overrideCount else orig;
-    match act {
-        ActOpMotion(op, c, mk, ex) -> {
-            let cur = bufCursor(buf);
-            match resolveMotion(buf, cur, mk, ex, useCount(c), overrideCount > 0) {
-                Some((target, incl, linewise)) -> {
-                    let (lo0, hi0) = normalizeRange(cur, target, bufLen(buf));
-                    let (lo, hi) = if (linewise) {
-                        let (l1, _) = bufOffsetToLineCol(buf, lo0);
-                        let (l2, _) = bufOffsetToLineCol(buf, hi0);
-                        let (s, _) = bufLineFullRange(buf, l1);
-                        let (_, e) = bufLineFullRange(buf, l2);
-                        (s, e)
-                    } else if (incl && hi0 < bufLen(buf)) {
-                        let (hLn, _) = bufOffsetToLineCol(buf, hi0);
-                        let (hLs, hLe) = bufLineRange(buf, hLn);
-                        if (hi0 < hLe) {
-                            let lt = bufSlice(buf, hLs, hLe);
-                            (lo0, hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt))))
-                        } else (lo0, hi0)
-                    } else (lo0, hi0);
-                    executeOpOnRange(v, buf, op, lo, hi, linewise, None)
-                },
-                None -> (),
-            }
+  let useCount = (orig: Int) -> if (overrideCount > 0) overrideCount else orig;
+  match act {
+    ActOpMotion(op, c, mk, ex) -> {
+      let cur = bufCursor(buf);
+      match resolveMotion(buf, cur, mk, ex, useCount(c), overrideCount > 0) {
+        Some((target, incl, linewise)) -> {
+          let (lo0, hi0) = normalizeRange(cur, target, bufLen(buf));
+          let (lo, hi) = if (linewise) {
+            let (l1, _) = bufOffsetToLineCol(buf, lo0);
+            let (l2, _) = bufOffsetToLineCol(buf, hi0);
+            let (s, _) = bufLineFullRange(buf, l1);
+            let (_, e) = bufLineFullRange(buf, l2);
+            (s, e)
+          } else if (incl && hi0 < bufLen(buf)) {
+            let (hLn, _) = bufOffsetToLineCol(buf, hi0);
+            let (hLs, hLe) = bufLineRange(buf, hLn);
+            if (hi0 < hLe) {
+              let lt = bufSlice(buf, hLs, hLe);
+              (lo0, hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt))))
+            } else (lo0, hi0)
+          } else (lo0, hi0);
+          executeOpOnRange(v, buf, op, lo, hi, linewise, None)
         },
-        ActOpTextObj(op, c, isAround, objChar) -> {
-            let _ = c;
-            match resolveTextObject(buf, bufCursor(buf), isAround, objChar) {
-                Some((lo, hi)) -> executeOpOnRange(v, buf, op, lo, hi, false, None),
-                None -> (),
-            }
+        None -> (),
+      }
+    },
+    ActOpTextObj(op, c, isAround, objChar) -> {
+      let _ = c;
+      match resolveTextObject(buf, bufCursor(buf), isAround, objChar) {
+        Some((lo, hi)) -> executeOpOnRange(v, buf, op, lo, hi, false, None),
+        None -> (),
+      }
+    },
+    ActOpLinewise(op, c) -> executeLinewiseOp(v, buf, op, useCount(c), false),
+    ActOpToEol(op, c) -> executeOpToEol(v, buf, op, useCount(c), false),
+    ActDeleteChar(c, back) -> executeDeleteChars(v, buf, useCount(c), back, false),
+    ActReplaceChar(c, ch) -> executeReplaceChar(v, buf, useCount(c), ch, false),
+    ActJoinLines(c) -> executeJoinLines(v, buf, useCount(c), false),
+    ActPut(c, before) -> executePut(v, buf, useCount(c), before, false),
+    ActInsertSession(startKind, typed, changeOpt) -> {
+      match changeOpt {
+        Some(chAct) -> {
+          replayAction(v, buf, chAct, overrideCount);
+          if (strLen(typed) > 0) { bufInsertText(buf, typed) };
+          v.recordingInsert <- false;
+          let _ = setEq(v.mode, VimNormal);
+          setNormalCaret(buf, bufCursor(buf))
         },
-        ActOpLinewise(op, c) -> executeLinewiseOp(v, buf, op, useCount(c), false),
-        ActOpToEol(op, c) -> executeOpToEol(v, buf, op, useCount(c), false),
-        ActDeleteChar(c, back) -> executeDeleteChars(v, buf, useCount(c), back, false),
-        ActReplaceChar(c, ch) -> executeReplaceChar(v, buf, useCount(c), ch, false),
-        ActJoinLines(c) -> executeJoinLines(v, buf, useCount(c), false),
-        ActPut(c, before) -> executePut(v, buf, useCount(c), before, false),
-        ActInsertSession(startKind, typed, changeOpt) -> {
-            match changeOpt {
-                Some(chAct) -> {
-                    replayAction(v, buf, chAct, overrideCount);
-                    if (strLen(typed) > 0) { bufInsertText(buf, typed) };
-                    v.recordingInsert <- false;
-                    let _ = setEq(v.mode, VimNormal);
-                    setNormalCaret(buf, bufCursor(buf))
-                },
-                None -> {
-                    executeStartInsertKind(buf, startKind);
-                    if (strLen(typed) > 0) { bufInsertText(buf, typed) };
-                    let _ = setEq(v.mode, VimNormal);
-                    setNormalCaret(buf, if (bufCursor(buf) > 0) bufCursor(buf) - 1 else 0)
-                },
-            }
+        None -> {
+          executeStartInsertKind(buf, startKind);
+          if (strLen(typed) > 0) { bufInsertText(buf, typed) };
+          let _ = setEq(v.mode, VimNormal);
+          setNormalCaret(buf, if (bufCursor(buf) > 0) bufCursor(buf) - 1 else 0)
         },
-    }
+      }
+    },
+  }
 }
 
 // ============================================================================
@@ -1000,83 +1000,83 @@ def replayAction(v: VimState, buf: TextBuffer, act: VimAction, overrideCount: In
 // ============================================================================
 
 def jumpSearchMatch(v: VimState, buf: TextBuffer, backward: Bool, cb: VimCallbacks): Void = {
-    let q = @(v.lastSearch);
-    if (strLen(q) == 0) {
-        cb.notify("No previous search pattern")
+  let q = @(v.lastSearch);
+  if (strLen(q) == 0) {
+    cb.notify("No previous search pattern")
+  } else {
+    let matches = bufFindAll(buf, q, true);
+    let n = vecLen(matches);
+    if (n == 0) {
+      cb.notify("Pattern not found: " + q)
     } else {
-        let matches = bufFindAll(buf, q, true);
-        let n = vecLen(matches);
-        if (n == 0) {
-            cb.notify("Pattern not found: " + q)
-        } else {
-            let cur = bufCursor(buf);
-            let targetIdx = if (!backward) {
-                let found = for (i = 0) {
-                    if (i < n) {
-                        match vecGet(matches, i) {
-                            Some((s, _)) if (s > cur) -> i,
-                            _ -> continue(i + 1),
-                        }
-                    } else -1
-                };
-                if (found < 0) 0 else found
-            } else {
-                let found = for (i = n - 1) {
-                    if (i >= 0) {
-                        match vecGet(matches, i) {
-                            Some((s, _)) if (s < cur) -> i,
-                            _ -> continue(i - 1),
-                        }
-                    } else -1
-                };
-                if (found < 0) n - 1 else found
-            };
-            let idx = wrapMatchIndex(targetIdx, 0, n);
-            let _ = idx;
-            match vecGet(matches, targetIdx) {
-                Some((s, _)) -> {
-                    if (peek(v.mode) == VimVisualChar || peek(v.mode) == VimVisualLine) {
-                        updateVisualSelection(v, buf, s)
-                    } else {
-                        setNormalCaret(buf, s)
-                    }
-                },
-                None -> (),
+      let cur = bufCursor(buf);
+      let targetIdx = if (!backward) {
+        let found = for (i = 0) {
+          if (i < n) {
+            match vecGet(matches, i) {
+              Some((s, _)) if (s > cur) -> i,
+              _ -> continue(i + 1),
             }
-        }
+          } else -1
+        };
+        if (found < 0) 0 else found
+      } else {
+        let found = for (i = n - 1) {
+          if (i >= 0) {
+            match vecGet(matches, i) {
+              Some((s, _)) if (s < cur) -> i,
+              _ -> continue(i - 1),
+            }
+          } else -1
+        };
+        if (found < 0) n - 1 else found
+      };
+      let idx = wrapMatchIndex(targetIdx, 0, n);
+      let _ = idx;
+      match vecGet(matches, targetIdx) {
+        Some((s, _)) -> {
+          if (peek(v.mode) == VimVisualChar || peek(v.mode) == VimVisualLine) {
+            updateVisualSelection(v, buf, s)
+          } else {
+            setNormalCaret(buf, s)
+          }
+        },
+        None -> (),
+      }
     }
+  }
 }
 
 /// Submit the active `:` command or `/` search prompt.
 pub def vimSubmitCommandLine(v: VimState, buf: TextBuffer, cb: VimCallbacks): Void = {
-    let mode = peek(v.mode);
-    let raw = strTrim(peek(v.cmdInput));
-    let _ = setEq(v.mode, VimNormal);
-    let _ = setEq(v.cmdInput, "");
-    vimResetPending(v);
-    if (mode == VimSearch) {
-        if (strLen(raw) > 0) {
-            v.lastSearch <- raw;
-            jumpSearchMatch(v, buf, false, cb)
-        }
-    } else if (mode == VimCmdLine) {
-        if (strLen(raw) == 0) ()
-        else if (raw == "w") {
-            let _ = cb.saveFile();
-            ()
-        } else if (raw == "q") {
-            cb.closeTab(false)
-        } else if (raw == "q!") {
-            cb.closeTab(true)
-        } else if (raw == "wq" || raw == "x") {
-            if (cb.saveFile()) { cb.closeTab(false) }
-        } else {
-            match parseInt(raw) {
-                Ok(line1) if (line1 >= 1) -> cb.jumpToLine(line1),
-                _ -> cb.notify("Not a Vim command: :" + raw),
-            }
-        }
+  let mode = peek(v.mode);
+  let raw = strTrim(peek(v.cmdInput));
+  let _ = setEq(v.mode, VimNormal);
+  let _ = setEq(v.cmdInput, "");
+  vimResetPending(v);
+  if (mode == VimSearch) {
+    if (strLen(raw) > 0) {
+      v.lastSearch <- raw;
+      jumpSearchMatch(v, buf, false, cb)
     }
+  } else if (mode == VimCmdLine) {
+    if (strLen(raw) == 0) ()
+    else if (raw == "w") {
+      let _ = cb.saveFile();
+      ()
+    } else if (raw == "q") {
+      cb.closeTab(false)
+    } else if (raw == "q!") {
+      cb.closeTab(true)
+    } else if (raw == "wq" || raw == "x") {
+      if (cb.saveFile()) { cb.closeTab(false) }
+    } else {
+      match parseInt(raw) {
+        Ok(line1) if (line1 >= 1) -> cb.jumpToLine(line1),
+        _ -> cb.notify("Not a Vim command: :" + raw),
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -1084,379 +1084,379 @@ pub def vimSubmitCommandLine(v: VimState, buf: TextBuffer, cb: VimCallbacks): Vo
 // ============================================================================
 
 def applyMotionOrOp(
-    v: VimState,
-    buf: TextBuffer,
-    motionKey: String,
-    extraChar: String,
-    rawCount: Int
+  v: VimState,
+  buf: TextBuffer,
+  motionKey: String,
+  extraChar: String,
+  rawCount: Int
 ): Bool = {
-    let count = vimEffectiveCount(rawCount);
-    let hasExplicit = rawCount > 0;
-    let mode = peek(v.mode);
-    let op = @(v.pendingOp);
-    let fromOff = if (mode == VimVisualChar || mode == VimVisualLine) visualCaretOffset(v, buf) else bufCursor(buf);
-    vimResetPending(v);
-    match resolveMotion(buf, fromOff, motionKey, extraChar, count, hasExplicit) {
-        None -> true,
-        Some((target, incl, linewise)) -> {
-            if (mode == VimVisualChar || mode == VimVisualLine) {
-                updateVisualSelection(v, buf, target);
-                true
-            } else if (op == OpNone) {
-                setNormalCaret(buf, target);
-                true
-            } else {
-                let (lo0, hi0) = normalizeRange(fromOff, target, bufLen(buf));
-                let (lo, hi) = if (linewise) {
-                    let (l1, _) = bufOffsetToLineCol(buf, lo0);
-                    let (l2, _) = bufOffsetToLineCol(buf, hi0);
-                    let (s, _) = bufLineFullRange(buf, l1);
-                    let (_, e) = bufLineFullRange(buf, l2);
-                    (s, e)
-                } else if (incl && hi0 < bufLen(buf)) {
-                    let (hLn, _) = bufOffsetToLineCol(buf, hi0);
-                    let (hLs, hLe) = bufLineRange(buf, hLn);
-                    if (hi0 < hLe) {
-                        let lt = bufSlice(buf, hLs, hLe);
-                        (lo0, hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt))))
-                    } else (lo0, hi0)
-                } else (lo0, hi0);
-                executeOpOnRange(v, buf, op, lo, hi, linewise, Some(ActOpMotion(op, count, motionKey, extraChar)));
-                true
-            }
-        },
-    }
+  let count = vimEffectiveCount(rawCount);
+  let hasExplicit = rawCount > 0;
+  let mode = peek(v.mode);
+  let op = @(v.pendingOp);
+  let fromOff = if (mode == VimVisualChar || mode == VimVisualLine) visualCaretOffset(v, buf) else bufCursor(buf);
+  vimResetPending(v);
+  match resolveMotion(buf, fromOff, motionKey, extraChar, count, hasExplicit) {
+    None -> true,
+    Some((target, incl, linewise)) -> {
+      if (mode == VimVisualChar || mode == VimVisualLine) {
+        updateVisualSelection(v, buf, target);
+        true
+      } else if (op == OpNone) {
+        setNormalCaret(buf, target);
+        true
+      } else {
+        let (lo0, hi0) = normalizeRange(fromOff, target, bufLen(buf));
+        let (lo, hi) = if (linewise) {
+          let (l1, _) = bufOffsetToLineCol(buf, lo0);
+          let (l2, _) = bufOffsetToLineCol(buf, hi0);
+          let (s, _) = bufLineFullRange(buf, l1);
+          let (_, e) = bufLineFullRange(buf, l2);
+          (s, e)
+        } else if (incl && hi0 < bufLen(buf)) {
+          let (hLn, _) = bufOffsetToLineCol(buf, hi0);
+          let (hLs, hLe) = bufLineRange(buf, hLn);
+          if (hi0 < hLe) {
+            let lt = bufSlice(buf, hLs, hLe);
+            (lo0, hLs + utf8StepRightOffset(lt, clampOffset(hi0 - hLs, strLen(lt))))
+          } else (lo0, hi0)
+        } else (lo0, hi0);
+        executeOpOnRange(v, buf, op, lo, hi, linewise, Some(ActOpMotion(op, count, motionKey, extraChar)));
+        true
+      }
+    },
+  }
 }
 
 def opFromKey(key: String): VimOp =
-    if (key == "d") OpDelete
-    else if (key == "c") OpChange
-    else if (key == "y") OpYank
-    else if (key == ">") OpIndent
-    else if (key == "<") OpOutdent
-    else OpNone
+  if (key == "d") OpDelete
+  else if (key == "c") OpChange
+  else if (key == "y") OpYank
+  else if (key == ">") OpIndent
+  else if (key == "<") OpOutdent
+  else OpNone
 
 /// Process a key event inside Vim Mode. Returns `true` if Vim consumed the key.
 pub def vimHandleKey(
-    v: VimState,
-    buf: TextBuffer,
-    key: String,
-    shift: Bool,
-    ctrlOnly: Bool,
-    cmd: Bool,
-    cb: VimCallbacks
+  v: VimState,
+  buf: TextBuffer,
+  key: String,
+  shift: Bool,
+  ctrlOnly: Bool,
+  cmd: Bool,
+  cb: VimCallbacks
 ): Bool = {
-    if (!peek(v.enabled)) false
-    else {
-        let mode = peek(v.mode);
-        // 1. Insert mode: only Escape exits to Normal; all other keys pass through to normal editor
-        if (mode == VimInsert) {
-            if (key == "Escape") {
-                exitInsertToNormal(v, buf);
-                true
-            } else false
-        } else if (mode == VimCmdLine || mode == VimSearch) {
-            // 2. Command-line (`:` / `/`) mode
-            if (key == "Escape") {
-                let _ = setEq(v.mode, VimNormal);
-                let _ = setEq(v.cmdInput, "");
+  if (!peek(v.enabled)) false
+  else {
+    let mode = peek(v.mode);
+    // 1. Insert mode: only Escape exits to Normal; all other keys pass through to normal editor
+    if (mode == VimInsert) {
+      if (key == "Escape") {
+        exitInsertToNormal(v, buf);
+        true
+      } else false
+    } else if (mode == VimCmdLine || mode == VimSearch) {
+      // 2. Command-line (`:` / `/`) mode
+      if (key == "Escape") {
+        let _ = setEq(v.mode, VimNormal);
+        let _ = setEq(v.cmdInput, "");
+        vimResetPending(v);
+        true
+      } else if (key == "Enter") {
+        vimSubmitCommandLine(v, buf, cb);
+        true
+      } else if (key == "Backspace") {
+        let cur = peek(v.cmdInput);
+        let n = strLen(cur);
+        if (n > 0) {
+          let _ = setEq(v.cmdInput, strSlice(cur, 0, utf8StepLeftOffset(cur, n)));
+          ()
+        } else {
+          let _ = setEq(v.mode, VimNormal);
+          ()
+        };
+        true
+      } else if (!cmd && !ctrlOnly && strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
+        let _ = setEq(v.cmdInput, peek(v.cmdInput) + key);
+        true
+      } else true
+    } else {
+      // 3. Normal / Visual modes
+      if (key == "Escape") {
+        vimResetPending(v);
+        if (mode == VimVisualChar || mode == VimVisualLine) {
+          let c = visualCaretOffset(v, buf);
+          let _ = setEq(v.mode, VimNormal);
+          setNormalCaret(buf, c);
+          true
+        } else {
+          bufCollapseToPrimary(buf);
+          false
+        }
+      } else if (ctrlOnly && (key == "d" || key == "D")) {
+        let delta = vimHalfPageDelta(cb.viewportLines(), @(v.countBuf), true);
+        vimResetPending(v);
+        let (ln, col) = bufOffsetToLineCol(buf, bufCursor(buf));
+        let target = bufLineColToOffset(buf, clampLineIndex(ln + delta, bufLineCount(buf)), col);
+        if (mode == VimVisualChar || mode == VimVisualLine) updateVisualSelection(v, buf, target)
+        else setNormalCaret(buf, target);
+        true
+      } else if (ctrlOnly && (key == "u" || key == "U")) {
+        let delta = vimHalfPageDelta(cb.viewportLines(), @(v.countBuf), false);
+        vimResetPending(v);
+        let (ln, col) = bufOffsetToLineCol(buf, bufCursor(buf));
+        let target = bufLineColToOffset(buf, clampLineIndex(ln + delta, bufLineCount(buf)), col);
+        if (mode == VimVisualChar || mode == VimVisualLine) updateVisualSelection(v, buf, target)
+        else setNormalCaret(buf, target);
+        true
+      } else if (ctrlOnly && (key == "r" || key == "R")) {
+        let n = vimEffectiveCount(@(v.countBuf));
+        vimResetPending(v);
+        for (k = 0) {
+          if (k < n) { let _ = bufRedo(buf); continue(k + 1) } else ()
+        };
+        setNormalCaret(buf, bufCursor(buf));
+        true
+      } else if (cmd) {
+        false // Allow Cmd+P/S/O/F/D/M/1/2/3 etc. global shortcuts through!
+      } else {
+        let pref = @(v.pendingPrefix);
+        let rawCount = @(v.countBuf);
+        let effCount = vimEffectiveCount(rawCount);
+
+        // Handle 2-key prefix completions (`g`, `r`, `f/F/t/T`, `i/a` text objects)
+        if (pref == "g") {
+          if (key == "g") applyMotionOrOp(v, buf, "gg", "", rawCount)
+          else { vimResetPending(v); true }
+        } else if (pref == "r") {
+          vimResetPending(v);
+          if (strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
+            executeReplaceChar(v, buf, effCount, key, true)
+          };
+          true
+        } else if (pref == "f" || pref == "F" || pref == "t" || pref == "T") {
+          if (strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
+            v.lastFindKind <- pref;
+            v.lastFindChar <- key;
+            applyMotionOrOp(v, buf, pref, key, rawCount)
+          } else { vimResetPending(v); true }
+        } else if (pref == "i" || pref == "a") {
+          let isAround = pref == "a";
+          let op = @(v.pendingOp);
+          vimResetPending(v);
+          let fromOff = if (mode == VimVisualChar || mode == VimVisualLine) visualCaretOffset(v, buf) else bufCursor(buf);
+          match resolveTextObject(buf, fromOff, isAround, key) {
+            Some((lo, hi)) -> {
+              if (mode == VimVisualChar || mode == VimVisualLine) {
+                v.visualAnchor <- lo;
+                bufSetSelection(buf, lo, hi)
+              } else if (op != OpNone) {
+                executeOpOnRange(v, buf, op, lo, hi, false, Some(ActOpTextObj(op, effCount, isAround, key)))
+              }
+            },
+            None -> (),
+          };
+          true
+        } else {
+          // Digits `1..9`, or `0` when count already started
+          let isDigitKey = strLen(key) == 1 && (strByteAt(key, 0) & 255) >= 48 && (strByteAt(key, 0) & 255) <= 57;
+          if (isDigitKey && (key != "0" || rawCount > 0)) {
+            let d = (strByteAt(key, 0) & 255) - 48;
+            v.countBuf <- vimAccumCount(rawCount, d);
+            updatePendingDisplay(v);
+            true
+          } else if (key == "g") {
+            v.pendingPrefix <- "g";
+            updatePendingDisplay(v);
+            true
+          } else if (key == "f" || key == "F" || key == "t" || key == "T") {
+            v.pendingPrefix <- key;
+            updatePendingDisplay(v);
+            true
+          } else if (key == ";") {
+            let fk = @(v.lastFindKind);
+            let fc = @(v.lastFindChar);
+            if (strLen(fk) > 0 && strLen(fc) > 0) applyMotionOrOp(v, buf, fk, fc, rawCount)
+            else { vimResetPending(v); true }
+          } else if (key == ",") {
+            let fk = @(v.lastFindKind);
+            let fc = @(v.lastFindChar);
+            let inv = if (fk == "f") "F" else if (fk == "F") "f" else if (fk == "t") "T" else if (fk == "T") "t" else "";
+            if (strLen(inv) > 0 && strLen(fc) > 0) applyMotionOrOp(v, buf, inv, fc, rawCount)
+            else { vimResetPending(v); true }
+          } else if (key == "h" || key == "j" || key == "k" || key == "l"
+            || key == "w" || key == "b" || key == "e"
+            || key == "0" || key == "^" || key == "$"
+            || key == "G" || key == "%" || key == "{" || key == "}") {
+            applyMotionOrOp(v, buf, key, "", rawCount)
+          } else if (key == "ArrowLeft") {
+            applyMotionOrOp(v, buf, "h", "", rawCount)
+          } else if (key == "ArrowRight") {
+            applyMotionOrOp(v, buf, "l", "", rawCount)
+          } else if (key == "ArrowUp") {
+            applyMotionOrOp(v, buf, "k", "", rawCount)
+          } else if (key == "ArrowDown") {
+            applyMotionOrOp(v, buf, "j", "", rawCount)
+          } else if ((key == "i" || key == "a") && (@(v.pendingOp) != OpNone || mode == VimVisualChar || mode == VimVisualLine)) {
+            // Text object prefix (`diw`, `ci"`, `vi(`, etc.)
+            v.pendingPrefix <- key;
+            updatePendingDisplay(v);
+            true
+          } else {
+            let incomingOp = opFromKey(key);
+            if (incomingOp != OpNone) {
+              if (mode == VimVisualChar || mode == VimVisualLine) {
+                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
+                let isLine = mode == VimVisualLine;
+                let (eLo, eHi) = if (isLine) {
+                  let (l1, _) = bufOffsetToLineCol(buf, lo);
+                  let (l2, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
+                  let (s, _) = bufLineFullRange(buf, l1);
+                  let (_, e) = bufLineFullRange(buf, l2);
+                  (s, e)
+                } else (lo, hi);
                 vimResetPending(v);
+                executeOpOnRange(v, buf, incomingOp, eLo, eHi, isLine, None);
                 true
-            } else if (key == "Enter") {
-                vimSubmitCommandLine(v, buf, cb);
+              } else if (vimDoubleOpIsLinewise(@(v.pendingOp), incomingOp)) {
+                vimResetPending(v);
+                executeLinewiseOp(v, buf, incomingOp, effCount, true);
                 true
-            } else if (key == "Backspace") {
-                let cur = peek(v.cmdInput);
-                let n = strLen(cur);
-                if (n > 0) {
-                    let _ = setEq(v.cmdInput, strSlice(cur, 0, utf8StepLeftOffset(cur, n)));
-                    ()
+              } else {
+                v.pendingOp <- incomingOp;
+                updatePendingDisplay(v);
+                true
+              }
+            } else if (mode == VimVisualChar || mode == VimVisualLine) {
+              // Visual-mode specific commands
+              if (key == "v") {
+                if (mode == VimVisualChar) {
+                  let c = visualCaretOffset(v, buf);
+                  let _ = setEq(v.mode, VimNormal);
+                  setNormalCaret(buf, c)
                 } else {
-                    let _ = setEq(v.mode, VimNormal);
-                    ()
+                  let _ = setEq(v.mode, VimVisualChar);
+                  updateVisualSelection(v, buf, visualCaretOffset(v, buf))
                 };
                 true
-            } else if (!cmd && !ctrlOnly && strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
-                let _ = setEq(v.cmdInput, peek(v.cmdInput) + key);
-                true
-            } else true
-        } else {
-            // 3. Normal / Visual modes
-            if (key == "Escape") {
-                vimResetPending(v);
-                if (mode == VimVisualChar || mode == VimVisualLine) {
-                    let c = visualCaretOffset(v, buf);
-                    let _ = setEq(v.mode, VimNormal);
-                    setNormalCaret(buf, c);
-                    true
+              } else if (key == "V") {
+                if (mode == VimVisualLine) {
+                  let c = visualCaretOffset(v, buf);
+                  let _ = setEq(v.mode, VimNormal);
+                  setNormalCaret(buf, c)
                 } else {
-                    bufCollapseToPrimary(buf);
-                    false
-                }
-            } else if (ctrlOnly && (key == "d" || key == "D")) {
-                let delta = vimHalfPageDelta(cb.viewportLines(), @(v.countBuf), true);
-                vimResetPending(v);
-                let (ln, col) = bufOffsetToLineCol(buf, bufCursor(buf));
-                let target = bufLineColToOffset(buf, clampLineIndex(ln + delta, bufLineCount(buf)), col);
-                if (mode == VimVisualChar || mode == VimVisualLine) updateVisualSelection(v, buf, target)
-                else setNormalCaret(buf, target);
+                  let _ = setEq(v.mode, VimVisualLine);
+                  updateVisualSelection(v, buf, visualCaretOffset(v, buf))
+                };
                 true
-            } else if (ctrlOnly && (key == "u" || key == "U")) {
-                let delta = vimHalfPageDelta(cb.viewportLines(), @(v.countBuf), false);
-                vimResetPending(v);
-                let (ln, col) = bufOffsetToLineCol(buf, bufCursor(buf));
-                let target = bufLineColToOffset(buf, clampLineIndex(ln + delta, bufLineCount(buf)), col);
-                if (mode == VimVisualChar || mode == VimVisualLine) updateVisualSelection(v, buf, target)
-                else setNormalCaret(buf, target);
+              } else if (key == "x") {
+                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
+                executeOpOnRange(v, buf, OpDelete, lo, hi, mode == VimVisualLine, None);
                 true
-            } else if (ctrlOnly && (key == "r" || key == "R")) {
-                let n = vimEffectiveCount(@(v.countBuf));
+              } else if (key == "p" || key == "P") {
+                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
+                let reg = @(v.registerText);
+                yankRegister(v, bufSlice(buf, lo, hi), false);
+                bufReplaceRange(buf, lo, hi, reg);
+                let _ = setEq(v.mode, VimNormal);
+                setNormalCaret(buf, lo);
+                true
+              } else if (key == "n" || key == "N") {
+                jumpSearchMatch(v, buf, key == "N", cb);
+                true
+              } else true
+            } else {
+              // Normal-mode commands
+              if (key == "i" || key == "I" || key == "a" || key == "A" || key == "o" || key == "O") {
+                executeStartInsertKind(buf, key);
+                enterInsertMode(v, key, None);
+                true
+              } else if (key == "v") {
+                vimResetPending(v);
+                let c = clampNormalCaret(buf, bufCursor(buf));
+                v.visualAnchor <- c;
+                let _ = setEq(v.mode, VimVisualChar);
+                updateVisualSelection(v, buf, c);
+                true
+              } else if (key == "V") {
+                vimResetPending(v);
+                let c = clampNormalCaret(buf, bufCursor(buf));
+                v.visualAnchor <- c;
+                let _ = setEq(v.mode, VimVisualLine);
+                updateVisualSelection(v, buf, c);
+                true
+              } else if (key == "x" || key == "X") {
+                vimResetPending(v);
+                executeDeleteChars(v, buf, effCount, key == "X", true);
+                true
+              } else if (key == "r") {
+                v.pendingPrefix <- "r";
+                updatePendingDisplay(v);
+                true
+              } else if (key == "D") {
+                vimResetPending(v);
+                executeOpToEol(v, buf, OpDelete, effCount, true);
+                true
+              } else if (key == "C") {
+                vimResetPending(v);
+                executeOpToEol(v, buf, OpChange, effCount, true);
+                true
+              } else if (key == "Y") {
+                vimResetPending(v);
+                executeLinewiseOp(v, buf, OpYank, effCount, false);
+                true
+              } else if (key == "J") {
+                vimResetPending(v);
+                executeJoinLines(v, buf, effCount, true);
+                true
+              } else if (key == "p" || key == "P") {
+                vimResetPending(v);
+                executePut(v, buf, effCount, key == "P", true);
+                true
+              } else if (key == "u") {
                 vimResetPending(v);
                 for (k = 0) {
-                    if (k < n) { let _ = bufRedo(buf); continue(k + 1) } else ()
+                  if (k < effCount) { let _ = bufUndo(buf); continue(k + 1) } else ()
                 };
                 setNormalCaret(buf, bufCursor(buf));
                 true
-            } else if (cmd) {
-                false // Allow Cmd+P/S/O/F/D/M/1/2/3 etc. global shortcuts through!
-            } else {
-                let pref = @(v.pendingPrefix);
-                let rawCount = @(v.countBuf);
-                let effCount = vimEffectiveCount(rawCount);
-
-                // Handle 2-key prefix completions (`g`, `r`, `f/F/t/T`, `i/a` text objects)
-                if (pref == "g") {
-                    if (key == "g") applyMotionOrOp(v, buf, "gg", "", rawCount)
-                    else { vimResetPending(v); true }
-                } else if (pref == "r") {
-                    vimResetPending(v);
-                    if (strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
-                        executeReplaceChar(v, buf, effCount, key, true)
-                    };
-                    true
-                } else if (pref == "f" || pref == "F" || pref == "t" || pref == "T") {
-                    if (strLen(key) >= 1 && strLen(key) <= 4 && (strByteAt(key, 0) & 255) >= 32) {
-                        v.lastFindKind <- pref;
-                        v.lastFindChar <- key;
-                        applyMotionOrOp(v, buf, pref, key, rawCount)
-                    } else { vimResetPending(v); true }
-                } else if (pref == "i" || pref == "a") {
-                    let isAround = pref == "a";
-                    let op = @(v.pendingOp);
-                    vimResetPending(v);
-                    let fromOff = if (mode == VimVisualChar || mode == VimVisualLine) visualCaretOffset(v, buf) else bufCursor(buf);
-                    match resolveTextObject(buf, fromOff, isAround, key) {
-                        Some((lo, hi)) -> {
-                            if (mode == VimVisualChar || mode == VimVisualLine) {
-                                v.visualAnchor <- lo;
-                                bufSetSelection(buf, lo, hi)
-                            } else if (op != OpNone) {
-                                executeOpOnRange(v, buf, op, lo, hi, false, Some(ActOpTextObj(op, effCount, isAround, key)))
-                            }
-                        },
-                        None -> (),
-                    };
-                    true
-                } else {
-                    // Digits `1..9`, or `0` when count already started
-                    let isDigitKey = strLen(key) == 1 && (strByteAt(key, 0) & 255) >= 48 && (strByteAt(key, 0) & 255) <= 57;
-                    if (isDigitKey && (key != "0" || rawCount > 0)) {
-                        let d = (strByteAt(key, 0) & 255) - 48;
-                        v.countBuf <- vimAccumCount(rawCount, d);
-                        updatePendingDisplay(v);
-                        true
-                    } else if (key == "g") {
-                        v.pendingPrefix <- "g";
-                        updatePendingDisplay(v);
-                        true
-                    } else if (key == "f" || key == "F" || key == "t" || key == "T") {
-                        v.pendingPrefix <- key;
-                        updatePendingDisplay(v);
-                        true
-                    } else if (key == ";") {
-                        let fk = @(v.lastFindKind);
-                        let fc = @(v.lastFindChar);
-                        if (strLen(fk) > 0 && strLen(fc) > 0) applyMotionOrOp(v, buf, fk, fc, rawCount)
-                        else { vimResetPending(v); true }
-                    } else if (key == ",") {
-                        let fk = @(v.lastFindKind);
-                        let fc = @(v.lastFindChar);
-                        let inv = if (fk == "f") "F" else if (fk == "F") "f" else if (fk == "t") "T" else if (fk == "T") "t" else "";
-                        if (strLen(inv) > 0 && strLen(fc) > 0) applyMotionOrOp(v, buf, inv, fc, rawCount)
-                        else { vimResetPending(v); true }
-                    } else if (key == "h" || key == "j" || key == "k" || key == "l"
-                        || key == "w" || key == "b" || key == "e"
-                        || key == "0" || key == "^" || key == "$"
-                        || key == "G" || key == "%" || key == "{" || key == "}") {
-                        applyMotionOrOp(v, buf, key, "", rawCount)
-                    } else if (key == "ArrowLeft") {
-                        applyMotionOrOp(v, buf, "h", "", rawCount)
-                    } else if (key == "ArrowRight") {
-                        applyMotionOrOp(v, buf, "l", "", rawCount)
-                    } else if (key == "ArrowUp") {
-                        applyMotionOrOp(v, buf, "k", "", rawCount)
-                    } else if (key == "ArrowDown") {
-                        applyMotionOrOp(v, buf, "j", "", rawCount)
-                    } else if ((key == "i" || key == "a") && (@(v.pendingOp) != OpNone || mode == VimVisualChar || mode == VimVisualLine)) {
-                        // Text object prefix (`diw`, `ci"`, `vi(`, etc.)
-                        v.pendingPrefix <- key;
-                        updatePendingDisplay(v);
-                        true
-                    } else {
-                        let incomingOp = opFromKey(key);
-                        if (incomingOp != OpNone) {
-                            if (mode == VimVisualChar || mode == VimVisualLine) {
-                                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
-                                let isLine = mode == VimVisualLine;
-                                let (eLo, eHi) = if (isLine) {
-                                    let (l1, _) = bufOffsetToLineCol(buf, lo);
-                                    let (l2, _) = bufOffsetToLineCol(buf, if (hi > lo) hi - 1 else lo);
-                                    let (s, _) = bufLineFullRange(buf, l1);
-                                    let (_, e) = bufLineFullRange(buf, l2);
-                                    (s, e)
-                                } else (lo, hi);
-                                vimResetPending(v);
-                                executeOpOnRange(v, buf, incomingOp, eLo, eHi, isLine, None);
-                                true
-                            } else if (vimDoubleOpIsLinewise(@(v.pendingOp), incomingOp)) {
-                                vimResetPending(v);
-                                executeLinewiseOp(v, buf, incomingOp, effCount, true);
-                                true
-                            } else {
-                                v.pendingOp <- incomingOp;
-                                updatePendingDisplay(v);
-                                true
-                            }
-                        } else if (mode == VimVisualChar || mode == VimVisualLine) {
-                            // Visual-mode specific commands
-                            if (key == "v") {
-                                if (mode == VimVisualChar) {
-                                    let c = visualCaretOffset(v, buf);
-                                    let _ = setEq(v.mode, VimNormal);
-                                    setNormalCaret(buf, c)
-                                } else {
-                                    let _ = setEq(v.mode, VimVisualChar);
-                                    updateVisualSelection(v, buf, visualCaretOffset(v, buf))
-                                };
-                                true
-                            } else if (key == "V") {
-                                if (mode == VimVisualLine) {
-                                    let c = visualCaretOffset(v, buf);
-                                    let _ = setEq(v.mode, VimNormal);
-                                    setNormalCaret(buf, c)
-                                } else {
-                                    let _ = setEq(v.mode, VimVisualLine);
-                                    updateVisualSelection(v, buf, visualCaretOffset(v, buf))
-                                };
-                                true
-                            } else if (key == "x") {
-                                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
-                                executeOpOnRange(v, buf, OpDelete, lo, hi, mode == VimVisualLine, None);
-                                true
-                            } else if (key == "p" || key == "P") {
-                                let (lo, hi) = normalizeRange(bufAnchor(buf), bufCursor(buf), bufLen(buf));
-                                let reg = @(v.registerText);
-                                yankRegister(v, bufSlice(buf, lo, hi), false);
-                                bufReplaceRange(buf, lo, hi, reg);
-                                let _ = setEq(v.mode, VimNormal);
-                                setNormalCaret(buf, lo);
-                                true
-                            } else if (key == "n" || key == "N") {
-                                jumpSearchMatch(v, buf, key == "N", cb);
-                                true
-                            } else true
-                        } else {
-                            // Normal-mode commands
-                            if (key == "i" || key == "I" || key == "a" || key == "A" || key == "o" || key == "O") {
-                                executeStartInsertKind(buf, key);
-                                enterInsertMode(v, key, None);
-                                true
-                            } else if (key == "v") {
-                                vimResetPending(v);
-                                let c = clampNormalCaret(buf, bufCursor(buf));
-                                v.visualAnchor <- c;
-                                let _ = setEq(v.mode, VimVisualChar);
-                                updateVisualSelection(v, buf, c);
-                                true
-                            } else if (key == "V") {
-                                vimResetPending(v);
-                                let c = clampNormalCaret(buf, bufCursor(buf));
-                                v.visualAnchor <- c;
-                                let _ = setEq(v.mode, VimVisualLine);
-                                updateVisualSelection(v, buf, c);
-                                true
-                            } else if (key == "x" || key == "X") {
-                                vimResetPending(v);
-                                executeDeleteChars(v, buf, effCount, key == "X", true);
-                                true
-                            } else if (key == "r") {
-                                v.pendingPrefix <- "r";
-                                updatePendingDisplay(v);
-                                true
-                            } else if (key == "D") {
-                                vimResetPending(v);
-                                executeOpToEol(v, buf, OpDelete, effCount, true);
-                                true
-                            } else if (key == "C") {
-                                vimResetPending(v);
-                                executeOpToEol(v, buf, OpChange, effCount, true);
-                                true
-                            } else if (key == "Y") {
-                                vimResetPending(v);
-                                executeLinewiseOp(v, buf, OpYank, effCount, false);
-                                true
-                            } else if (key == "J") {
-                                vimResetPending(v);
-                                executeJoinLines(v, buf, effCount, true);
-                                true
-                            } else if (key == "p" || key == "P") {
-                                vimResetPending(v);
-                                executePut(v, buf, effCount, key == "P", true);
-                                true
-                            } else if (key == "u") {
-                                vimResetPending(v);
-                                for (k = 0) {
-                                    if (k < effCount) { let _ = bufUndo(buf); continue(k + 1) } else ()
-                                };
-                                setNormalCaret(buf, bufCursor(buf));
-                                true
-                            } else if (key == ".") {
-                                vimResetPending(v);
-                                match @(v.lastAction) {
-                                    Some(act) -> replayAction(v, buf, act, rawCount),
-                                    None -> (),
-                                };
-                                true
-                            } else if (key == ":") {
-                                vimResetPending(v);
-                                let _ = setEq(v.cmdPrefix, ":");
-                                let _ = setEq(v.cmdInput, "");
-                                let _ = setEq(v.mode, VimCmdLine);
-                                true
-                            } else if (key == "/") {
-                                vimResetPending(v);
-                                let _ = setEq(v.cmdPrefix, "/");
-                                let _ = setEq(v.cmdInput, "");
-                                let _ = setEq(v.mode, VimSearch);
-                                true
-                            } else if (key == "n" || key == "N") {
-                                vimResetPending(v);
-                                for (k = 0) {
-                                    if (k < effCount) {
-                                        jumpSearchMatch(v, buf, key == "N", cb);
-                                        continue(k + 1)
-                                    } else ()
-                                };
-                                true
-                            } else {
-                                let _ = shift;
-                                vimResetPending(v);
-                                true
-                            }
-                        }
-                    }
-                }
+              } else if (key == ".") {
+                vimResetPending(v);
+                match @(v.lastAction) {
+                  Some(act) -> replayAction(v, buf, act, rawCount),
+                  None -> (),
+                };
+                true
+              } else if (key == ":") {
+                vimResetPending(v);
+                let _ = setEq(v.cmdPrefix, ":");
+                let _ = setEq(v.cmdInput, "");
+                let _ = setEq(v.mode, VimCmdLine);
+                true
+              } else if (key == "/") {
+                vimResetPending(v);
+                let _ = setEq(v.cmdPrefix, "/");
+                let _ = setEq(v.cmdInput, "");
+                let _ = setEq(v.mode, VimSearch);
+                true
+              } else if (key == "n" || key == "N") {
+                vimResetPending(v);
+                for (k = 0) {
+                  if (k < effCount) {
+                    jumpSearchMatch(v, buf, key == "N", cb);
+                    continue(k + 1)
+                  } else ()
+                };
+                true
+              } else {
+                let _ = shift;
+                vimResetPending(v);
+                true
+              }
             }
+          }
         }
+      }
     }
+  }
 }

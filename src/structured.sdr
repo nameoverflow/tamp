@@ -16,125 +16,125 @@ use toml
 use tamp.yaml_parser.{YamlVal, YObj, YArr, YStr, YNum, YBool, YNull, YamlNode, parseYaml}
 use tamp.buffer.TextBuffer
 use tamp.json_tape.{
-    JsonTape, tapeLen, tapeTagAt, tapeOffsetAt, tapePayloadAt,
-    tapeIsContainerOpenTag, tapeCountChildren, tapeCollectChildrenVec,
-    tapeSliceTokenCapped, tapeReadUnquotedString, tapeAncestorChain,
-    tapeSearchKeysAndValues
+  JsonTape, tapeLen, tapeTagAt, tapeOffsetAt, tapePayloadAt,
+  tapeIsContainerOpenTag, tapeCountChildren, tapeCollectChildrenVec,
+  tapeSliceTokenCapped, tapeReadUnquotedString, tapeAncestorChain,
+  tapeSearchKeysAndValues
 }
 
 pub data StructuredFormat {
-    FmtJson,
-    FmtYaml,
-    FmtToml,
-    FmtNone,
+  FmtJson,
+  FmtYaml,
+  FmtToml,
+  FmtNone,
 } : Eq
 
 pub data SValKind {
-    SKObj(Int),
-    SKArr(Int),
-    SKStr(String),
-    SKNum(String),
-    SKBool(Bool),
-    SKNull,
+  SKObj(Int),
+  SKArr(Int),
+  SKStr(String),
+  SKNum(String),
+  SKBool(Bool),
+  SKNull,
 } : Eq
 
 pub data SNode {
-    id: Int,
-    key: String,
-    path: String,
-    kind: SValKind,
-    line: Int,
-    col: Int,
-    children: List SNode,
+  id: Int,
+  key: String,
+  path: String,
+  kind: SValKind,
+  line: Int,
+  col: Int,
+  children: List SNode,
 }
 
 pub data SParseError {
-    line: Int,
-    col: Int,
-    message: String,
+  line: Int,
+  col: Int,
+  message: String,
 } : Eq
 
 pub data FlatTreeRow {
-    nodeId: Int,
-    depth: Int,
-    key: String,
-    path: String,
-    kind: SValKind,
-    line: Int,
-    col: Int,
-    hasChildren: Bool,
-    isExpanded: Bool,
-    summary: String,
-    rawValue: String,
+  nodeId: Int,
+  depth: Int,
+  key: String,
+  path: String,
+  kind: SValKind,
+  line: Int,
+  col: Int,
+  hasChildren: Bool,
+  isExpanded: Bool,
+  summary: String,
+  rawValue: String,
 } : Eq
 
 pub def formatLabel(fmt: StructuredFormat): String = match fmt {
-    FmtJson -> "JSON",
-    FmtYaml -> "YAML",
-    FmtToml -> "TOML",
-    FmtNone -> "Plain",
+  FmtJson -> "JSON",
+  FmtYaml -> "YAML",
+  FmtToml -> "TOML",
+  FmtNone -> "Plain",
 }
 
 def toLowerAsciiStr(s: String): String = {
-    let n = strLen(s);
-    let b = bytesNew();
-    for (i = 0) {
-        if (i < n) {
-            let ch = strByteAt(s, i) & 255;
-            bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
-            continue(i + 1)
-        } else ()
-    };
-    bytesToString(b)
+  let n = strLen(s);
+  let b = bytesNew();
+  for (i = 0) {
+    if (i < n) {
+      let ch = strByteAt(s, i) & 255;
+      bytesPushByte(b, if (ch >= 65 && ch <= 90) ch + 32 else ch);
+      continue(i + 1)
+    } else ()
+  };
+  bytesToString(b)
 }
 
 /// Detect whether a filename belongs to JSON, YAML, or TOML.
 pub def detectStructuredFormat(path: String): StructuredFormat = {
-    let low = toLowerAsciiStr(path);
-    if (strEndsWith(low, ".json") || strEndsWith(low, ".jsonc") || strEndsWith(low, ".jsonl")) FmtJson
-    else if (strEndsWith(low, ".yaml") || strEndsWith(low, ".yml")) FmtYaml
-    else if (strEndsWith(low, ".toml")) FmtToml
-    else FmtNone
+  let low = toLowerAsciiStr(path);
+  if (strEndsWith(low, ".json") || strEndsWith(low, ".jsonc") || strEndsWith(low, ".jsonl")) FmtJson
+  else if (strEndsWith(low, ".yaml") || strEndsWith(low, ".yml")) FmtYaml
+  else if (strEndsWith(low, ".toml")) FmtToml
+  else FmtNone
 }
 
 def isSimplePathKey(k: String): Bool = {
-    let n = strLen(k);
-    if (n == 0) false
-    else {
-        for (i = 0) {
-            if (i < n) {
-                let b = strByteAt(k, i) & 255;
-                if (!(isIdentContByte(b)) && b != 45) false
-                else continue(i + 1)
-            } else true
-        }
+  let n = strLen(k);
+  if (n == 0) false
+  else {
+    for (i = 0) {
+      if (i < n) {
+        let b = strByteAt(k, i) & 255;
+        if (!(isIdentContByte(b)) && b != 45) false
+        else continue(i + 1)
+      } else true
     }
+  }
 }
 
 /// Format child breadcrumb path (`root.server.ports[0]` or `root["a.b"]`).
 pub def childPathKey(parentPath: String, key: String): String =
-    if (isSimplePathKey(key)) parentPath + "." + key
-    else parentPath + "[\"" + key + "\"]"
+  if (isSimplePathKey(key)) parentPath + "." + key
+  else parentPath + "[\"" + key + "\"]"
 
 pub def childPathIndex(parentPath: String, idx: Int): String =
-    parentPath + "[" + intToStr(idx) + "]"
+  parentPath + "[" + intToStr(idx) + "]"
 
 pub def sValSummary(kind: SValKind): String = match kind {
-    SKObj(n) -> "{" + intToStr(n) + (if (n == 1) " key}" else " keys}"),
-    SKArr(n) -> "[" + intToStr(n) + (if (n == 1) " item]" else " items]"),
-    SKStr(s) -> "\"" + s + "\"",
-    SKNum(s) -> s,
-    SKBool(b) -> if (b) "true" else "false",
-    SKNull -> "null",
+  SKObj(n) -> "{" + intToStr(n) + (if (n == 1) " key}" else " keys}"),
+  SKArr(n) -> "[" + intToStr(n) + (if (n == 1) " item]" else " items]"),
+  SKStr(s) -> "\"" + s + "\"",
+  SKNum(s) -> s,
+  SKBool(b) -> if (b) "true" else "false",
+  SKNull -> "null",
 }
 
 pub def sValRawValue(kind: SValKind): String = match kind {
-    SKObj(n) -> "{ /* " + intToStr(n) + " keys */ }",
-    SKArr(n) -> "[ /* " + intToStr(n) + " items */ ]",
-    SKStr(s) -> s,
-    SKNum(s) -> s,
-    SKBool(b) -> if (b) "true" else "false",
-    SKNull -> "null",
+  SKObj(n) -> "{ /* " + intToStr(n) + " keys */ }",
+  SKArr(n) -> "[ /* " + intToStr(n) + " items */ ]",
+  SKStr(s) -> s,
+  SKNum(s) -> s,
+  SKBool(b) -> if (b) "true" else "false",
+  SKNull -> "null",
 }
 
 // ============================================================================
@@ -142,180 +142,180 @@ pub def sValRawValue(kind: SValKind): String = match kind {
 // ============================================================================
 
 data JsonCursor {
-    src: String,
-    len: Int,
-    pos: Cell Int,
-    line: Cell Int,
-    col: Cell Int,
-    nextId: Cell Int,
+  src: String,
+  len: Int,
+  pos: Cell Int,
+  line: Cell Int,
+  col: Cell Int,
+  nextId: Cell Int,
 }
 
 def jSkipWs(c: JsonCursor): Void = {
-    for () {
-        if (@(c.pos) < c.len) {
-            let b = strByteAt(c.src, @(c.pos)) & 255;
-            if (b == 10) {
-                c.pos <- @(c.pos) + 1;
-                c.line <- @(c.line) + 1;
-                c.col <- 1;
-                continue()
-            } else if (b == 32 || b == 9 || b == 13) {
-                c.pos <- @(c.pos) + 1;
-                c.col <- @(c.col) + 1;
-                continue()
-            } else ()
-        } else ()
-    }
+  for () {
+    if (@(c.pos) < c.len) {
+      let b = strByteAt(c.src, @(c.pos)) & 255;
+      if (b == 10) {
+        c.pos <- @(c.pos) + 1;
+        c.line <- @(c.line) + 1;
+        c.col <- 1;
+        continue()
+      } else if (b == 32 || b == 9 || b == 13) {
+        c.pos <- @(c.pos) + 1;
+        c.col <- @(c.col) + 1;
+        continue()
+      } else ()
+    } else ()
+  }
 }
 
 def jAdvance(c: JsonCursor): Int = {
-    let b = strByteAt(c.src, @(c.pos)) & 255;
-    c.pos <- @(c.pos) + 1;
-    if (b == 10) {
-        c.line <- @(c.line) + 1;
-        c.col <- 1
-    } else {
-        c.col <- @(c.col) + 1
-    };
-    b
+  let b = strByteAt(c.src, @(c.pos)) & 255;
+  c.pos <- @(c.pos) + 1;
+  if (b == 10) {
+    c.line <- @(c.line) + 1;
+    c.col <- 1
+  } else {
+    c.col <- @(c.col) + 1
+  };
+  b
 }
 
 def jReadString(c: JsonCursor): String = {
-    let _ = jAdvance(c); // opening '"'
-    let out = bytesNew();
-    for () {
-        if (@(c.pos) < c.len) {
-            let b = jAdvance(c);
-            if (b == 34) ()
-            else if (b == 92 && @(c.pos) < c.len) {
-                let esc = jAdvance(c);
-                if (esc == 110) bytesPushByte(out, 10)
-                else if (esc == 114) bytesPushByte(out, 13)
-                else if (esc == 116) bytesPushByte(out, 9)
-                else if (esc == 34) bytesPushByte(out, 34)
-                else if (esc == 92) bytesPushByte(out, 92)
-                else if (esc == 47) bytesPushByte(out, 47)
-                else if (esc == 117 && @(c.pos) + 4 <= c.len) {
-                    bytesPushStr(out, "\\u" + strSlice(c.src, @(c.pos), @(c.pos) + 4));
-                    c.pos <- @(c.pos) + 4;
-                    c.col <- @(c.col) + 4
-                } else {
-                    bytesPushByte(out, esc)
-                };
-                continue()
-            } else {
-                bytesPushByte(out, b);
-                continue()
-            }
-        } else ()
-    };
-    bytesToString(out)
+  let _ = jAdvance(c); // opening '"'
+  let out = bytesNew();
+  for () {
+    if (@(c.pos) < c.len) {
+      let b = jAdvance(c);
+      if (b == 34) ()
+      else if (b == 92 && @(c.pos) < c.len) {
+        let esc = jAdvance(c);
+        if (esc == 110) bytesPushByte(out, 10)
+        else if (esc == 114) bytesPushByte(out, 13)
+        else if (esc == 116) bytesPushByte(out, 9)
+        else if (esc == 34) bytesPushByte(out, 34)
+        else if (esc == 92) bytesPushByte(out, 92)
+        else if (esc == 47) bytesPushByte(out, 47)
+        else if (esc == 117 && @(c.pos) + 4 <= c.len) {
+          bytesPushStr(out, "\\u" + strSlice(c.src, @(c.pos), @(c.pos) + 4));
+          c.pos <- @(c.pos) + 4;
+          c.col <- @(c.col) + 4
+        } else {
+          bytesPushByte(out, esc)
+        };
+        continue()
+      } else {
+        bytesPushByte(out, b);
+        continue()
+      }
+    } else ()
+  };
+  bytesToString(out)
 }
 
 def jAllocId(c: JsonCursor): Int = {
-    let id = @(c.nextId);
-    c.nextId <- id + 1;
-    id
+  let id = @(c.nextId);
+  c.nextId <- id + 1;
+  id
 }
 
 def jParseNode(c: JsonCursor, key: String, path: String, keyLine: Int, keyCol: Int): SNode = {
-    jSkipWs(c);
-    let nodeId = jAllocId(c);
-    let ln = if (keyLine > 0) keyLine else @(c.line);
-    let cl = if (keyCol > 0) keyCol else @(c.col);
-    if (@(c.pos) >= c.len) {
-        SNode { id: nodeId, key: key, path: path, kind: SKNull, line: ln, col: cl, children: Nil }
-    } else {
-        let b = strByteAt(c.src, @(c.pos)) & 255;
-        if (b == 123) {
-            // Object
-            let _ = jAdvance(c);
+  jSkipWs(c);
+  let nodeId = jAllocId(c);
+  let ln = if (keyLine > 0) keyLine else @(c.line);
+  let cl = if (keyCol > 0) keyCol else @(c.col);
+  if (@(c.pos) >= c.len) {
+    SNode { id: nodeId, key: key, path: path, kind: SKNull, line: ln, col: cl, children: Nil }
+  } else {
+    let b = strByteAt(c.src, @(c.pos)) & 255;
+    if (b == 123) {
+      // Object
+      let _ = jAdvance(c);
+      jSkipWs(c);
+      let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
+        let _ = jAdvance(c);
+        (Nil, 0)
+      } else {
+        for (r: List SNode = Nil, cnt = 0) {
+          if (@(c.pos) < c.len) {
             jSkipWs(c);
-            let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
-                let _ = jAdvance(c);
-                (Nil, 0)
-            } else {
-                for (r: List SNode = Nil, cnt = 0) {
-                    if (@(c.pos) < c.len) {
-                        jSkipWs(c);
-                        let kl = @(c.line);
-                        let kc = @(c.col);
-                        let k = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 34) jReadString(c) else "";
-                        jSkipWs(c);
-                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 58) {
-                            let _ = jAdvance(c);
-                            ()
-                        };
-                        let child = jParseNode(c, k, childPathKey(path, k), kl, kc);
-                        let nextR = Cons(child, r);
-                        let nextCnt = cnt + 1;
-                        jSkipWs(c);
-                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
-                            let _ = jAdvance(c);
-                            continue(nextR, nextCnt)
-                        } else {
-                            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
-                                let _ = jAdvance(c);
-                                ()
-                            };
-                            (nextR, nextCnt)
-                        }
-                    } else (r, cnt)
-                }
-            };
-            SNode { id: nodeId, key: key, path: path, kind: SKObj(count), line: ln, col: cl, children: listRev(rev) }
-        } else if (b == 91) {
-            // Array
-            let _ = jAdvance(c);
+            let kl = @(c.line);
+            let kc = @(c.col);
+            let k = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 34) jReadString(c) else "";
             jSkipWs(c);
-            let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
-                let _ = jAdvance(c);
-                (Nil, 0)
+            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 58) {
+              let _ = jAdvance(c);
+              ()
+            };
+            let child = jParseNode(c, k, childPathKey(path, k), kl, kc);
+            let nextR = Cons(child, r);
+            let nextCnt = cnt + 1;
+            jSkipWs(c);
+            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
+              let _ = jAdvance(c);
+              continue(nextR, nextCnt)
             } else {
-                for (r: List SNode = Nil, cnt = 0) {
-                    if (@(c.pos) < c.len) {
-                        jSkipWs(c);
-                        let child = jParseNode(c, "[" + intToStr(cnt) + "]", childPathIndex(path, cnt), @(c.line), @(c.col));
-                        let nextR = Cons(child, r);
-                        let nextCnt = cnt + 1;
-                        jSkipWs(c);
-                        if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
-                            let _ = jAdvance(c);
-                            continue(nextR, nextCnt)
-                        } else {
-                            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
-                                let _ = jAdvance(c);
-                                ()
-                            };
-                            (nextR, nextCnt)
-                        }
-                    } else (r, cnt)
-                }
-            };
-            SNode { id: nodeId, key: key, path: path, kind: SKArr(count), line: ln, col: cl, children: listRev(rev) }
-        } else if (b == 34) {
-            let s = jReadString(c);
-            SNode { id: nodeId, key: key, path: path, kind: SKStr(s), line: ln, col: cl, children: Nil }
-        } else {
-            let start = @(c.pos);
-            for () {
-                if (@(c.pos) < c.len) {
-                    let ch = strByteAt(c.src, @(c.pos)) & 255;
-                    if (isSpaceByte(ch) || ch == 44 || ch == 93 || ch == 125) ()
-                    else {
-                        let _ = jAdvance(c);
-                        continue()
-                    }
-                } else ()
-            };
-            let tok = strSlice(c.src, start, @(c.pos));
-            let kind = if (tok == "true") SKBool(true)
-                       else if (tok == "false") SKBool(false)
-                       else if (tok == "null") SKNull
-                       else SKNum(tok);
-            SNode { id: nodeId, key: key, path: path, kind: kind, line: ln, col: cl, children: Nil }
+              if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 125) {
+                let _ = jAdvance(c);
+                ()
+              };
+              (nextR, nextCnt)
+            }
+          } else (r, cnt)
         }
+      };
+      SNode { id: nodeId, key: key, path: path, kind: SKObj(count), line: ln, col: cl, children: listRev(rev) }
+    } else if (b == 91) {
+      // Array
+      let _ = jAdvance(c);
+      jSkipWs(c);
+      let (rev, count) = if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
+        let _ = jAdvance(c);
+        (Nil, 0)
+      } else {
+        for (r: List SNode = Nil, cnt = 0) {
+          if (@(c.pos) < c.len) {
+            jSkipWs(c);
+            let child = jParseNode(c, "[" + intToStr(cnt) + "]", childPathIndex(path, cnt), @(c.line), @(c.col));
+            let nextR = Cons(child, r);
+            let nextCnt = cnt + 1;
+            jSkipWs(c);
+            if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 44) {
+              let _ = jAdvance(c);
+              continue(nextR, nextCnt)
+            } else {
+              if (@(c.pos) < c.len && (strByteAt(c.src, @(c.pos)) & 255) == 93) {
+                let _ = jAdvance(c);
+                ()
+              };
+              (nextR, nextCnt)
+            }
+          } else (r, cnt)
+        }
+      };
+      SNode { id: nodeId, key: key, path: path, kind: SKArr(count), line: ln, col: cl, children: listRev(rev) }
+    } else if (b == 34) {
+      let s = jReadString(c);
+      SNode { id: nodeId, key: key, path: path, kind: SKStr(s), line: ln, col: cl, children: Nil }
+    } else {
+      let start = @(c.pos);
+      for () {
+        if (@(c.pos) < c.len) {
+          let ch = strByteAt(c.src, @(c.pos)) & 255;
+          if (isSpaceByte(ch) || ch == 44 || ch == 93 || ch == 125) ()
+          else {
+            let _ = jAdvance(c);
+            continue()
+          }
+        } else ()
+      };
+      let tok = strSlice(c.src, start, @(c.pos));
+      let kind = if (tok == "true") SKBool(true)
+        else if (tok == "false") SKBool(false)
+        else if (tok == "null") SKNull
+        else SKNum(tok);
+      SNode { id: nodeId, key: key, path: path, kind: kind, line: ln, col: cl, children: Nil }
     }
+  }
 }
 
 // ============================================================================
@@ -323,187 +323,187 @@ def jParseNode(c: JsonCursor, key: String, path: String, keyLine: Int, keyCol: I
 // ============================================================================
 
 def scanTomlLineMap(src: String): Map String Int = {
-    let m: Map String Int = mapNew();
-    let n = strLen(src);
-    let arrayCounts: Map String Int = mapNew();
-    for (i = 0, start = 0, lineNo = 1, curSection = "root") {
-        if (i <= n) {
-            if (i == n || (strByteAt(src, i) & 255) == 10) {
-                let rawLine = strTrim(strSlice(src, start, i));
-                let nextSection = if (strLen(rawLine) > 0 && !strStartsWith(rawLine, "#")) {
-                    if (strStartsWith(rawLine, "[[") && strContains(rawLine, "]]")) {
-                        let rl = strLen(rawLine);
-                        let endPos = for (ep = 2) {
-                            if (ep + 1 < rl && !((strByteAt(rawLine, ep) & 255) == 93 && (strByteAt(rawLine, ep + 1) & 255) == 93))
-                                continue(ep + 1)
-                            else ep
-                        };
-                        let sec = strTrim(strSlice(rawLine, 2, endPos));
-                        let arrPath = "root." + sec;
-                        let cnt = match mapGet(arrayCounts, arrPath) { Some(c) -> c, None -> 0 };
-                        mapInsert(arrayCounts, arrPath, cnt + 1);
-                        let elemPath = arrPath + "[" + intToStr(cnt) + "]";
-                        match mapGet(m, arrPath) {
-                            None -> mapInsert(m, arrPath, lineNo),
-                            Some(_) -> (),
-                        };
-                        mapInsert(m, elemPath, lineNo);
-                        elemPath
-                    } else if (strStartsWith(rawLine, "[") && strContains(rawLine, "]")) {
-                        let rl = strLen(rawLine);
-                        let endPos = for (ep = 1) {
-                            if (ep < rl && (strByteAt(rawLine, ep) & 255) != 93) continue(ep + 1) else ep
-                        };
-                        let sec = strTrim(strSlice(rawLine, 1, endPos));
-                        let secPath = "root." + sec;
-                        mapInsert(m, secPath, lineNo);
-                        secPath
-                    } else {
-                        let rl = strLen(rawLine);
-                        let eqPos = for (ep = 0) {
-                            if (ep < rl && (strByteAt(rawLine, ep) & 255) != 61) continue(ep + 1) else ep
-                        };
-                        if (eqPos < rl) {
-                            let kRaw = strTrim(strSlice(rawLine, 0, eqPos));
-                            let k = if (strLen(kRaw) >= 2 && ((strByteAt(kRaw, 0) & 255) == 34 || (strByteAt(kRaw, 0) & 255) == 39)) {
-                                strSlice(kRaw, 1, strLen(kRaw) - 1)
-                            } else kRaw;
-                            let full = childPathKey(curSection, k);
-                            mapInsert(m, full, lineNo)
-                        };
-                        curSection
-                    }
-                } else curSection;
-                continue(i + 1, i + 1, lineNo + 1, nextSection)
-            } else continue(i + 1, start, lineNo, curSection)
-        } else ()
-    };
-    m
+  let m: Map String Int = mapNew();
+  let n = strLen(src);
+  let arrayCounts: Map String Int = mapNew();
+  for (i = 0, start = 0, lineNo = 1, curSection = "root") {
+    if (i <= n) {
+      if (i == n || (strByteAt(src, i) & 255) == 10) {
+        let rawLine = strTrim(strSlice(src, start, i));
+        let nextSection = if (strLen(rawLine) > 0 && !strStartsWith(rawLine, "#")) {
+          if (strStartsWith(rawLine, "[[") && strContains(rawLine, "]]")) {
+            let rl = strLen(rawLine);
+            let endPos = for (ep = 2) {
+              if (ep + 1 < rl && !((strByteAt(rawLine, ep) & 255) == 93 && (strByteAt(rawLine, ep + 1) & 255) == 93))
+                continue(ep + 1)
+              else ep
+            };
+            let sec = strTrim(strSlice(rawLine, 2, endPos));
+            let arrPath = "root." + sec;
+            let cnt = match mapGet(arrayCounts, arrPath) { Some(c) -> c, None -> 0 };
+            mapInsert(arrayCounts, arrPath, cnt + 1);
+            let elemPath = arrPath + "[" + intToStr(cnt) + "]";
+            match mapGet(m, arrPath) {
+              None -> mapInsert(m, arrPath, lineNo),
+              Some(_) -> (),
+            };
+            mapInsert(m, elemPath, lineNo);
+            elemPath
+          } else if (strStartsWith(rawLine, "[") && strContains(rawLine, "]")) {
+            let rl = strLen(rawLine);
+            let endPos = for (ep = 1) {
+              if (ep < rl && (strByteAt(rawLine, ep) & 255) != 93) continue(ep + 1) else ep
+            };
+            let sec = strTrim(strSlice(rawLine, 1, endPos));
+            let secPath = "root." + sec;
+            mapInsert(m, secPath, lineNo);
+            secPath
+          } else {
+            let rl = strLen(rawLine);
+            let eqPos = for (ep = 0) {
+              if (ep < rl && (strByteAt(rawLine, ep) & 255) != 61) continue(ep + 1) else ep
+            };
+            if (eqPos < rl) {
+              let kRaw = strTrim(strSlice(rawLine, 0, eqPos));
+              let k = if (strLen(kRaw) >= 2 && ((strByteAt(kRaw, 0) & 255) == 34 || (strByteAt(kRaw, 0) & 255) == 39)) {
+                strSlice(kRaw, 1, strLen(kRaw) - 1)
+              } else kRaw;
+              let full = childPathKey(curSection, k);
+              mapInsert(m, full, lineNo)
+            };
+            curSection
+          }
+        } else curSection;
+        continue(i + 1, i + 1, lineNo + 1, nextSection)
+      } else continue(i + 1, start, lineNo, curSection)
+    } else ()
+  };
+  m
 }
 
 def valueToSNode(
-    v: Value,
-    key: String,
-    path: String,
-    lineMap: Map String Int,
-    fallbackLine: Int,
-    nextId: Cell Int
+  v: Value,
+  key: String,
+  path: String,
+  lineMap: Map String Int,
+  fallbackLine: Int,
+  nextId: Cell Int
 ): SNode = {
-    let id = @nextId;
-    nextId <- id + 1;
-    let ln = match mapGet(lineMap, path) { Some(l) -> l, None -> fallbackLine };
-    match v {
-        VNull -> SNode { id: id, key: key, path: path, kind: SKNull, line: ln, col: 1, children: Nil },
-        VBool(b) -> SNode { id: id, key: key, path: path, kind: SKBool(b), line: ln, col: 1, children: Nil },
-        VInt(n) -> SNode { id: id, key: key, path: path, kind: SKNum(intToStr(n)), line: ln, col: 1, children: Nil },
-        VFloat(f) -> SNode { id: id, key: key, path: path, kind: SKNum(floatToStr(f)), line: ln, col: 1, children: Nil },
-        VStr(s) -> SNode { id: id, key: key, path: path, kind: SKStr(s), line: ln, col: 1, children: Nil },
-        VArr(xs) -> {
-            let rev = cell Nil;
-            let idx = cell 0;
-            for elem in xs {
-                let cPath = childPathIndex(path, @idx);
-                let child = valueToSNode(elem, "[" + intToStr(@idx) + "]", cPath, lineMap, ln, nextId);
-                rev <- Cons(child, @rev);
-                idx <- @idx + 1
-            };
-            SNode { id: id, key: key, path: path, kind: SKArr(@idx), line: ln, col: 1, children: listRev(@rev) }
-        },
-        VObj(fields) -> {
-            let rev = cell Nil;
-            let cnt = cell 0;
-            for (fk, fv) in fields {
-                let cPath = childPathKey(path, fk);
-                let child = valueToSNode(fv, fk, cPath, lineMap, ln, nextId);
-                rev <- Cons(child, @rev);
-                cnt <- @cnt + 1
-            };
-            SNode { id: id, key: key, path: path, kind: SKObj(@cnt), line: ln, col: 1, children: listRev(@rev) }
-        },
-    }
+  let id = @nextId;
+  nextId <- id + 1;
+  let ln = match mapGet(lineMap, path) { Some(l) -> l, None -> fallbackLine };
+  match v {
+    VNull -> SNode { id: id, key: key, path: path, kind: SKNull, line: ln, col: 1, children: Nil },
+    VBool(b) -> SNode { id: id, key: key, path: path, kind: SKBool(b), line: ln, col: 1, children: Nil },
+    VInt(n) -> SNode { id: id, key: key, path: path, kind: SKNum(intToStr(n)), line: ln, col: 1, children: Nil },
+    VFloat(f) -> SNode { id: id, key: key, path: path, kind: SKNum(floatToStr(f)), line: ln, col: 1, children: Nil },
+    VStr(s) -> SNode { id: id, key: key, path: path, kind: SKStr(s), line: ln, col: 1, children: Nil },
+    VArr(xs) -> {
+      let rev = cell Nil;
+      let idx = cell 0;
+      for elem in xs {
+        let cPath = childPathIndex(path, @idx);
+        let child = valueToSNode(elem, "[" + intToStr(@idx) + "]", cPath, lineMap, ln, nextId);
+        rev <- Cons(child, @rev);
+        idx <- @idx + 1
+      };
+      SNode { id: id, key: key, path: path, kind: SKArr(@idx), line: ln, col: 1, children: listRev(@rev) }
+    },
+    VObj(fields) -> {
+      let rev = cell Nil;
+      let cnt = cell 0;
+      for (fk, fv) in fields {
+        let cPath = childPathKey(path, fk);
+        let child = valueToSNode(fv, fk, cPath, lineMap, ln, nextId);
+        rev <- Cons(child, @rev);
+        cnt <- @cnt + 1
+      };
+      SNode { id: id, key: key, path: path, kind: SKObj(@cnt), line: ln, col: 1, children: listRev(@rev) }
+    },
+  }
 }
 
 def yamlToSNode(yn: YamlNode, key: String, path: String, nextId: Cell Int): SNode = {
-    let id = @nextId;
-    nextId <- id + 1;
-    match yn.val {
-        YNull -> SNode { id: id, key: key, path: path, kind: SKNull, line: yn.line, col: yn.col, children: Nil },
-        YBool(b) -> SNode { id: id, key: key, path: path, kind: SKBool(b), line: yn.line, col: yn.col, children: Nil },
-        YNum(s) -> SNode { id: id, key: key, path: path, kind: SKNum(s), line: yn.line, col: yn.col, children: Nil },
-        YStr(s) -> SNode { id: id, key: key, path: path, kind: SKStr(s), line: yn.line, col: yn.col, children: Nil },
-        YArr(items) -> {
-            let rev = cell Nil;
-            let idx = cell 0;
-            for item in items {
-                let child = yamlToSNode(item, "[" + intToStr(@idx) + "]", childPathIndex(path, @idx), nextId);
-                rev <- Cons(child, @rev);
-                idx <- @idx + 1
-            };
-            SNode { id: id, key: key, path: path, kind: SKArr(@idx), line: yn.line, col: yn.col, children: listRev(@rev) }
-        },
-        YObj(entries) -> {
-            let rev = cell Nil;
-            let cnt = cell 0;
-            for (k, v) in entries {
-                let child = yamlToSNode(v, k, childPathKey(path, k), nextId);
-                rev <- Cons(child, @rev);
-                cnt <- @cnt + 1
-            };
-            SNode { id: id, key: key, path: path, kind: SKObj(@cnt), line: yn.line, col: yn.col, children: listRev(@rev) }
-        },
-    }
+  let id = @nextId;
+  nextId <- id + 1;
+  match yn.val {
+    YNull -> SNode { id: id, key: key, path: path, kind: SKNull, line: yn.line, col: yn.col, children: Nil },
+    YBool(b) -> SNode { id: id, key: key, path: path, kind: SKBool(b), line: yn.line, col: yn.col, children: Nil },
+    YNum(s) -> SNode { id: id, key: key, path: path, kind: SKNum(s), line: yn.line, col: yn.col, children: Nil },
+    YStr(s) -> SNode { id: id, key: key, path: path, kind: SKStr(s), line: yn.line, col: yn.col, children: Nil },
+    YArr(items) -> {
+      let rev = cell Nil;
+      let idx = cell 0;
+      for item in items {
+        let child = yamlToSNode(item, "[" + intToStr(@idx) + "]", childPathIndex(path, @idx), nextId);
+        rev <- Cons(child, @rev);
+        idx <- @idx + 1
+      };
+      SNode { id: id, key: key, path: path, kind: SKArr(@idx), line: yn.line, col: yn.col, children: listRev(@rev) }
+    },
+    YObj(entries) -> {
+      let rev = cell Nil;
+      let cnt = cell 0;
+      for (k, v) in entries {
+        let child = yamlToSNode(v, k, childPathKey(path, k), nextId);
+        rev <- Cons(child, @rev);
+        cnt <- @cnt + 1
+      };
+      SNode { id: id, key: key, path: path, kind: SKObj(@cnt), line: yn.line, col: yn.col, children: listRev(@rev) }
+    },
+  }
 }
 
 /// Parse `src` under `fmt` (`FmtJson` | `FmtYaml` | `FmtToml`) into a source-line-annotated `SNode` tree.
 pub def parseStructured(fmt: StructuredFormat, src: String): Result SNode SParseError = match fmt {
-    FmtJson -> match json.parseError(src) {
-        Err(pe) -> {
-            let msg = if (strLen(pe.expected) > 0 && strLen(pe.found) > 0) {
-                "expected " + pe.expected + ", found " + pe.found
-            } else if (strLen(pe.hint) > 0) {
-                pe.hint
-            } else {
-                "invalid JSON syntax"
-            };
-            Err(SParseError { line: pe.line, col: pe.col, message: msg })
-        },
-        Ok(_) -> {
-            let cur = JsonCursor {
-                src: src,
-                len: strLen(src),
-                pos: cell 0,
-                line: cell 1,
-                col: cell 1,
-                nextId: cell 1,
-            };
-            Ok(jParseNode(cur, "root", "root", 0, 0))
-        },
+  FmtJson -> match json.parseError(src) {
+    Err(pe) -> {
+      let msg = if (strLen(pe.expected) > 0 && strLen(pe.found) > 0) {
+        "expected " + pe.expected + ", found " + pe.found
+      } else if (strLen(pe.hint) > 0) {
+        pe.hint
+      } else {
+        "invalid JSON syntax"
+      };
+      Err(SParseError { line: pe.line, col: pe.col, message: msg })
     },
-    FmtToml -> match toml.parseError(src) {
-        Err(pe) -> {
-            let msg = if (strLen(pe.expected) > 0 && strLen(pe.found) > 0) {
-                "expected " + pe.expected + ", found " + pe.found
-            } else if (strLen(pe.hint) > 0) {
-                pe.hint
-            } else {
-                "invalid TOML syntax"
-            };
-            Err(SParseError { line: pe.line, col: pe.col, message: msg })
-        },
-        Ok(val) -> {
-            let lineMap = scanTomlLineMap(src);
-            let nextId = cell 1;
-            Ok(valueToSNode(val, "root", "root", lineMap, 1, nextId))
-        },
+    Ok(_) -> {
+      let cur = JsonCursor {
+        src: src,
+        len: strLen(src),
+        pos: cell 0,
+        line: cell 1,
+        col: cell 1,
+        nextId: cell 1,
+      };
+      Ok(jParseNode(cur, "root", "root", 0, 0))
     },
-    FmtYaml -> match parseYaml(src) {
-        Err(ye) -> Err(SParseError { line: ye.line, col: ye.col, message: ye.message }),
-        Ok(yn) -> {
-            let nextId = cell 1;
-            Ok(yamlToSNode(yn, "root", "root", nextId))
-        },
+  },
+  FmtToml -> match toml.parseError(src) {
+    Err(pe) -> {
+      let msg = if (strLen(pe.expected) > 0 && strLen(pe.found) > 0) {
+        "expected " + pe.expected + ", found " + pe.found
+      } else if (strLen(pe.hint) > 0) {
+        pe.hint
+      } else {
+        "invalid TOML syntax"
+      };
+      Err(SParseError { line: pe.line, col: pe.col, message: msg })
     },
-    FmtNone -> Err(SParseError { line: 1, col: 1, message: "structured view requires JSON, YAML, or TOML mode" }),
+    Ok(val) -> {
+      let lineMap = scanTomlLineMap(src);
+      let nextId = cell 1;
+      Ok(valueToSNode(val, "root", "root", lineMap, 1, nextId))
+    },
+  },
+  FmtYaml -> match parseYaml(src) {
+    Err(ye) -> Err(SParseError { line: ye.line, col: ye.col, message: ye.message }),
+    Ok(yn) -> {
+      let nextId = cell 1;
+      Ok(yamlToSNode(yn, "root", "root", nextId))
+    },
+  },
+  FmtNone -> Err(SParseError { line: 1, col: 1, message: "structured view requires JSON, YAML, or TOML mode" }),
 }
 
 // ============================================================================
@@ -511,106 +511,106 @@ pub def parseStructured(fmt: StructuredFormat, src: String): Result SNode SParse
 // ============================================================================
 
 def containsFoldAscii(hay: String, needleLow: String): Bool =
-    strLen(needleLow) == 0 || strContains(toLowerAsciiStr(hay), needleLow)
+  strLen(needleLow) == 0 || strContains(toLowerAsciiStr(hay), needleLow)
 
 def nodeMatchesDirect(n: SNode, qLow: String): Bool =
-    containsFoldAscii(n.key, qLow)
-        || containsFoldAscii(n.path, qLow)
-        || containsFoldAscii(sValRawValue(n.kind), qLow)
+  containsFoldAscii(n.key, qLow)
+  || containsFoldAscii(n.path, qLow)
+  || containsFoldAscii(sValRawValue(n.kind), qLow)
 
 def nodeMatchesSubtree(n: SNode, qLow: String): Bool = {
-    if (nodeMatchesDirect(n, qLow)) true
-    else {
-        let hit = cell false;
-        for c in n.children {
-            if (!(@hit) && nodeMatchesSubtree(c, qLow)) { hit <- true }
-        };
-        @hit
-    }
+  if (nodeMatchesDirect(n, qLow)) true
+  else {
+    let hit = cell false;
+    for c in n.children {
+      if (!(@hit) && nodeMatchesSubtree(c, qLow)) { hit <- true }
+    };
+    @hit
+  }
 }
 
 def isContainerKind(k: SValKind): Bool = match k {
-    SKObj(n) -> n > 0,
-    SKArr(n) -> n > 0,
-    _ -> false,
+  SKObj(n) -> n > 0,
+  SKArr(n) -> n > 0,
+  _ -> false,
 }
 
 def isNodeExpanded(nodeId: Int, depth: Int, expanded: Map Int Bool): Bool =
-    match mapGet(expanded, nodeId) {
-        Some(v) -> v,
-        None -> depth <= 1, // Default: root and top-level sections expanded cleanly
-    }
+  match mapGet(expanded, nodeId) {
+    Some(v) -> v,
+    None -> depth <= 1, // Default: root and top-level sections expanded cleanly
+  }
 
 def flattenRec(
-    n: SNode,
-    depth: Int,
-    expanded: Map Int Bool,
-    qLow: String,
-    out: Vec FlatTreeRow
+  n: SNode,
+  depth: Int,
+  expanded: Map Int Bool,
+  qLow: String,
+  out: Vec FlatTreeRow
 ): Void = {
-    let filtering = strLen(qLow) > 0;
-    if (!filtering || nodeMatchesSubtree(n, qLow)) {
-        let hasKids = isContainerKind(n.kind);
-        let exp = if (!hasKids) false
-                  else if (filtering) true
-                  else isNodeExpanded(n.id, depth, expanded);
-        vecPush(out, FlatTreeRow {
-            nodeId: n.id,
-            depth: depth,
-            key: n.key,
-            path: n.path,
-            kind: n.kind,
-            line: n.line,
-            col: n.col,
-            hasChildren: hasKids,
-            isExpanded: exp,
-            summary: sValSummary(n.kind),
-            rawValue: sValRawValue(n.kind),
-        });
-        if (hasKids && exp) {
-            for c in n.children {
-                flattenRec(c, depth + 1, expanded, qLow, out)
-            }
-        }
+  let filtering = strLen(qLow) > 0;
+  if (!filtering || nodeMatchesSubtree(n, qLow)) {
+    let hasKids = isContainerKind(n.kind);
+    let exp = if (!hasKids) false
+    else if (filtering) true
+    else isNodeExpanded(n.id, depth, expanded);
+    vecPush(out, FlatTreeRow {
+      nodeId: n.id,
+      depth: depth,
+      key: n.key,
+      path: n.path,
+      kind: n.kind,
+      line: n.line,
+      col: n.col,
+      hasChildren: hasKids,
+      isExpanded: exp,
+      summary: sValSummary(n.kind),
+      rawValue: sValRawValue(n.kind),
+    });
+    if (hasKids && exp) {
+      for c in n.children {
+        flattenRec(c, depth + 1, expanded, qLow, out)
+      }
     }
+  }
 }
 
 /// Flatten `root` into a virtualizable `Vec FlatTreeRow`, honoring expand/collapse state and live search filter.
 pub def flattenStructuredTree(
-    root: SNode,
-    expanded: Map Int Bool,
-    filterQuery: String
+  root: SNode,
+  expanded: Map Int Bool,
+  filterQuery: String
 ): Vec FlatTreeRow = {
-    let out: Vec FlatTreeRow = vecNew();
-    let qLow = toLowerAsciiStr(strTrim(filterQuery));
-    flattenRec(root, 0, expanded, qLow, out);
-    out
+  let out: Vec FlatTreeRow = vecNew();
+  let qLow = toLowerAsciiStr(strTrim(filterQuery));
+  flattenRec(root, 0, expanded, qLow, out);
+  out
 }
 
 def setAllExpandedRec(n: SNode, flag: Bool, m: Map Int Bool): Void = {
-    if (isContainerKind(n.kind)) {
-        mapInsert(m, n.id, flag);
-        for c in n.children {
-            setAllExpandedRec(c, flag, m)
-        }
+  if (isContainerKind(n.kind)) {
+    mapInsert(m, n.id, flag);
+    for c in n.children {
+      setAllExpandedRec(c, flag, m)
     }
+  }
 }
 
 /// Build an `expanded` map with every container node expanded (`true`) or collapsed (`false`, keeping root open).
 pub def setAllStructuredExpanded(root: SNode, flag: Bool): Map Int Bool = {
-    let m: Map Int Bool = mapNew();
-    setAllExpandedRec(root, flag, m);
-    if (!flag) { mapInsert(m, root.id, true) };
-    m
+  let m: Map Int Bool = mapNew();
+  setAllExpandedRec(root, flag, m);
+  if (!flag) { mapInsert(m, root.id, true) };
+  m
 }
 
 /// Count total nodes in a parsed `SNode` tree (for status bar stats).
 pub def countStructuredNodes(root: SNode): Int = {
-    let total = cell 1;
-    for c in root.children {
-        total <- @total + countStructuredNodes(c)
-    };
-    @total
+  let total = cell 1;
+  for c in root.children {
+    total <- @total + countStructuredNodes(c)
+  };
+  @total
 }
 
 // ============================================================================
@@ -620,261 +620,261 @@ pub def countStructuredNodes(root: SNode): Int = {
 /// Ultra-lightweight visible row descriptor pointing directly into flat `JsonTape`
 /// (ZERO AST objects, ZERO eager string allocations; strings are sliced lazily for visible rows only!).
 pub data TapeTreeRow {
-    rowId: Int,
-    tapeIdx: Int,
-    keyTapeIdx: Int,
-    depth: Int,
-    arrOrd: Int,
-    hasChildren: Bool,
-    isExpanded: Bool,
-    isBucket: Bool,
-    bucketStart: Int,
-    bucketCount: Int,
-    srcByteOffset: Int,
+  rowId: Int,
+  tapeIdx: Int,
+  keyTapeIdx: Int,
+  depth: Int,
+  arrOrd: Int,
+  hasChildren: Bool,
+  isExpanded: Bool,
+  isBucket: Bool,
+  bucketStart: Int,
+  bucketCount: Int,
+  srcByteOffset: Int,
 } : Eq
 
 def isTapeNodeExpanded(rowId: Int, depth: Int, expanded: Map Int Bool): Bool =
-    match mapGet(expanded, rowId) {
-        Some(v) -> v,
-        None -> depth == 0, // Default: root expanded, children collapsed for instant 500MB open
-    }
+  match mapGet(expanded, rowId) {
+    Some(v) -> v,
+    None -> depth == 0, // Default: root expanded, children collapsed for instant 500MB open
+  }
 
 def tapeContainerHasKids(t: JsonTape, idx: Int): Bool = {
-    let tag = tapeTagAt(t, idx);
-    if (!tapeIsContainerOpenTag(tag)) false
-    else tapePayloadAt(t, idx) > idx + 1
+  let tag = tapeTagAt(t, idx);
+  if (!tapeIsContainerOpenTag(tag)) false
+  else tapePayloadAt(t, idx) > idx + 1
 }
 
 def makeBucketRowId(containerIdx: Int, bucketStart: Int): Int =
-    -((containerIdx + 1) * 1000000 + bucketStart + 1)
+  -((containerIdx + 1) * 1000000 + bucketStart + 1)
 
 def emitTapeContainerChildren(
-    t: JsonTape,
-    containerIdx: Int,
-    depth: Int,
-    expanded: Map Int Bool,
-    out: Vec TapeTreeRow
+  t: JsonTape,
+  containerIdx: Int,
+  depth: Int,
+  expanded: Map Int Bool,
+  out: Vec TapeTreeRow
 ): Void = {
-    let isObj = tapeTagAt(t, containerIdx) == 0;
-    let totalKids = tapeCountChildren(t, containerIdx);
-    if (totalKids <= 2048) {
-        let kids = tapeCollectChildrenVec(t, containerIdx, 0, totalKids);
-        let kn = vecLen(kids);
-        for (i = 0) {
-            if (i < kn) {
-                let vIdx = vecAt(kids, i);
-                let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                let ord = if (isObj) -1 else i;
-                emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
-                continue(i + 1)
-            } else ()
-        }
-    } else {
-        // Mega-container (>2048 direct children, e.g. 500MB root array of 1M items):
-        // Show first 256 items immediately + virtual collapsible range buckets!
-        let headCnt = 256;
-        let headKids = tapeCollectChildrenVec(t, containerIdx, 0, headCnt);
-        let hn = vecLen(headKids);
-        for (i = 0) {
-            if (i < hn) {
-                let vIdx = vecAt(headKids, i);
-                let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                let ord = if (isObj) -1 else i;
-                emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
-                continue(i + 1)
-            } else ()
-        };
-        let rem = totalKids - headCnt;
-        let bucketSize = if (rem > 262144) 16384 else if (rem > 32768) 4096 else 1024;
-        for (bs = headCnt, bucketCap = 0) {
-            if (bs < totalKids && bucketCap < 2048) {
-                let left = totalKids - bs;
-                let bc = if (left > bucketSize) bucketSize else left;
-                let bId = makeBucketRowId(containerIdx, bs);
-                let bExp = match mapGet(expanded, bId) { Some(v) -> v, None -> false };
-                vecPush(out, TapeTreeRow {
-                    rowId: bId,
-                    tapeIdx: containerIdx,
-                    keyTapeIdx: -1,
-                    depth: depth,
-                    arrOrd: bs,
-                    hasChildren: true,
-                    isExpanded: bExp,
-                    isBucket: true,
-                    bucketStart: bs,
-                    bucketCount: bc,
-                    srcByteOffset: tapeOffsetAt(t, containerIdx),
-                });
-                if (bExp) {
-                    let sliceKids = tapeCollectChildrenVec(t, containerIdx, bs, if (bc > 2048) 2048 else bc);
-                    let sn = vecLen(sliceKids);
-                    for (si = 0) {
-                        if (si < sn) {
-                            let vIdx = vecAt(sliceKids, si);
-                            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                            let ord = if (isObj) -1 else bs + si;
-                            emitTapeNodeRec(t, vIdx, kIdx, depth + 1, ord, expanded, out);
-                            continue(si + 1)
-                        } else ()
-                    }
-                };
-                continue(bs + bc, bucketCap + 1)
-            } else ()
-        }
+  let isObj = tapeTagAt(t, containerIdx) == 0;
+  let totalKids = tapeCountChildren(t, containerIdx);
+  if (totalKids <= 2048) {
+    let kids = tapeCollectChildrenVec(t, containerIdx, 0, totalKids);
+    let kn = vecLen(kids);
+    for (i = 0) {
+      if (i < kn) {
+        let vIdx = vecAt(kids, i);
+        let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+        let ord = if (isObj) -1 else i;
+        emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+        continue(i + 1)
+      } else ()
     }
+  } else {
+    // Mega-container (>2048 direct children, e.g. 500MB root array of 1M items):
+    // Show first 256 items immediately + virtual collapsible range buckets!
+    let headCnt = 256;
+    let headKids = tapeCollectChildrenVec(t, containerIdx, 0, headCnt);
+    let hn = vecLen(headKids);
+    for (i = 0) {
+      if (i < hn) {
+        let vIdx = vecAt(headKids, i);
+        let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+        let ord = if (isObj) -1 else i;
+        emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+        continue(i + 1)
+      } else ()
+    };
+    let rem = totalKids - headCnt;
+    let bucketSize = if (rem > 262144) 16384 else if (rem > 32768) 4096 else 1024;
+    for (bs = headCnt, bucketCap = 0) {
+      if (bs < totalKids && bucketCap < 2048) {
+        let left = totalKids - bs;
+        let bc = if (left > bucketSize) bucketSize else left;
+        let bId = makeBucketRowId(containerIdx, bs);
+        let bExp = match mapGet(expanded, bId) { Some(v) -> v, None -> false };
+        vecPush(out, TapeTreeRow {
+          rowId: bId,
+          tapeIdx: containerIdx,
+          keyTapeIdx: -1,
+          depth: depth,
+          arrOrd: bs,
+          hasChildren: true,
+          isExpanded: bExp,
+          isBucket: true,
+          bucketStart: bs,
+          bucketCount: bc,
+          srcByteOffset: tapeOffsetAt(t, containerIdx),
+        });
+        if (bExp) {
+          let sliceKids = tapeCollectChildrenVec(t, containerIdx, bs, if (bc > 2048) 2048 else bc);
+          let sn = vecLen(sliceKids);
+          for (si = 0) {
+            if (si < sn) {
+              let vIdx = vecAt(sliceKids, si);
+              let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+              let ord = if (isObj) -1 else bs + si;
+              emitTapeNodeRec(t, vIdx, kIdx, depth + 1, ord, expanded, out);
+              continue(si + 1)
+            } else ()
+          }
+        };
+        continue(bs + bc, bucketCap + 1)
+      } else ()
+    }
+  }
 }
 
 def emitTapeNodeRec(
-    t: JsonTape,
-    valIdx: Int,
-    keyIdx: Int,
-    depth: Int,
-    arrOrd: Int,
-    expanded: Map Int Bool,
-    out: Vec TapeTreeRow
+  t: JsonTape,
+  valIdx: Int,
+  keyIdx: Int,
+  depth: Int,
+  arrOrd: Int,
+  expanded: Map Int Bool,
+  out: Vec TapeTreeRow
 ): Void = {
-    let hasKids = tapeContainerHasKids(t, valIdx);
-    let exp = if (!hasKids) false else isTapeNodeExpanded(valIdx, depth, expanded);
-    let srcOff = if (keyIdx >= 0) tapeOffsetAt(t, keyIdx) else tapeOffsetAt(t, valIdx);
-    vecPush(out, TapeTreeRow {
-        rowId: valIdx,
-        tapeIdx: valIdx,
-        keyTapeIdx: keyIdx,
-        depth: depth,
-        arrOrd: arrOrd,
-        hasChildren: hasKids,
-        isExpanded: exp,
-        isBucket: false,
-        bucketStart: 0,
-        bucketCount: 0,
-        srcByteOffset: srcOff,
-    });
-    if (hasKids && exp) {
-        emitTapeContainerChildren(t, valIdx, depth + 1, expanded, out)
-    }
+  let hasKids = tapeContainerHasKids(t, valIdx);
+  let exp = if (!hasKids) false else isTapeNodeExpanded(valIdx, depth, expanded);
+  let srcOff = if (keyIdx >= 0) tapeOffsetAt(t, keyIdx) else tapeOffsetAt(t, valIdx);
+  vecPush(out, TapeTreeRow {
+    rowId: valIdx,
+    tapeIdx: valIdx,
+    keyTapeIdx: keyIdx,
+    depth: depth,
+    arrOrd: arrOrd,
+    hasChildren: hasKids,
+    isExpanded: exp,
+    isBucket: false,
+    bucketStart: 0,
+    bucketCount: 0,
+    srcByteOffset: srcOff,
+  });
+  if (hasKids && exp) {
+    emitTapeContainerChildren(t, valIdx, depth + 1, expanded, out)
+  }
 }
 
 /// Flatten ONLY expanded branches (or live Key/Value search hits) of a `JsonTape` into
 /// lightweight `TapeTreeRow` descriptors with ZERO AST allocation!
 pub def flattenTapeTree(
-    t: JsonTape,
-    buf: TextBuffer,
-    expanded: Map Int Bool,
-    filterQuery: String
+  t: JsonTape,
+  buf: TextBuffer,
+  expanded: Map Int Bool,
+  filterQuery: String
 ): Vec TapeTreeRow = {
-    let out: Vec TapeTreeRow = vecNew();
-    if (tapeLen(t) <= 0) out
-    else {
-        let q = strTrim(filterQuery);
-        if (strLen(q) > 0) {
-            let hits = tapeSearchKeysAndValues(t, buf, q, 500);
-            let hn = vecLen(hits);
-            for (i = 0) {
-                if (i < hn) {
-                    let vIdx = vecAt(hits, i);
-                    let kIdx = if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
-                    let hasKids = tapeContainerHasKids(t, vIdx);
-                    let srcOff = if (kIdx >= 0) tapeOffsetAt(t, kIdx) else tapeOffsetAt(t, vIdx);
-                    vecPush(out, TapeTreeRow {
-                        rowId: vIdx,
-                        tapeIdx: vIdx,
-                        keyTapeIdx: kIdx,
-                        depth: 0,
-                        arrOrd: -1,
-                        hasChildren: hasKids,
-                        isExpanded: false,
-                        isBucket: false,
-                        bucketStart: 0,
-                        bucketCount: 0,
-                        srcByteOffset: srcOff,
-                    });
-                    continue(i + 1)
-                } else ()
-            };
-            out
-        } else {
-            emitTapeNodeRec(t, 0, -1, 0, -1, expanded, out);
-            out
-        }
+  let out: Vec TapeTreeRow = vecNew();
+  if (tapeLen(t) <= 0) out
+  else {
+    let q = strTrim(filterQuery);
+    if (strLen(q) > 0) {
+      let hits = tapeSearchKeysAndValues(t, buf, q, 500);
+      let hn = vecLen(hits);
+      for (i = 0) {
+        if (i < hn) {
+          let vIdx = vecAt(hits, i);
+          let kIdx = if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+          let hasKids = tapeContainerHasKids(t, vIdx);
+          let srcOff = if (kIdx >= 0) tapeOffsetAt(t, kIdx) else tapeOffsetAt(t, vIdx);
+          vecPush(out, TapeTreeRow {
+            rowId: vIdx,
+            tapeIdx: vIdx,
+            keyTapeIdx: kIdx,
+            depth: 0,
+            arrOrd: -1,
+            hasChildren: hasKids,
+            isExpanded: false,
+            isBucket: false,
+            bucketStart: 0,
+            bucketCount: 0,
+            srcByteOffset: srcOff,
+          });
+          continue(i + 1)
+        } else ()
+      };
+      out
+    } else {
+      emitTapeNodeRec(t, 0, -1, 0, -1, expanded, out);
+      out
     }
+  }
 }
 
 /// Reconstruct the exact JSON breadcrumb path (`root.records[42].meta.zone`) for ANY Tape index!
 pub def tapeBuildBreadcrumbPath(t: JsonTape, buf: TextBuffer, targetIdx: Int): String = {
-    if (targetIdx <= 0) "root"
-    else {
-        let chain = tapeAncestorChain(t, targetIdx);
-        let cn = vecLen(chain);
-        for (i = 1, path = "root") {
-            if (i < cn) {
-                let nextPath = match vecGet(chain, i) {
-                    Some((vIdx, arrOrd)) -> {
-                        if (arrOrd >= 0) {
-                            childPathIndex(path, arrOrd)
-                        } else if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) {
-                            let k = tapeReadUnquotedString(t, buf, vIdx - 1, 128);
-                            childPathKey(path, k)
-                        } else path
-                    },
-                    None -> path,
-                };
-                continue(i + 1, nextPath)
+  if (targetIdx <= 0) "root"
+  else {
+    let chain = tapeAncestorChain(t, targetIdx);
+    let cn = vecLen(chain);
+    for (i = 1, path = "root") {
+      if (i < cn) {
+        let nextPath = match vecGet(chain, i) {
+          Some((vIdx, arrOrd)) -> {
+            if (arrOrd >= 0) {
+              childPathIndex(path, arrOrd)
+            } else if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) {
+              let k = tapeReadUnquotedString(t, buf, vIdx - 1, 128);
+              childPathKey(path, k)
             } else path
-        }
+          },
+          None -> path,
+        };
+        continue(i + 1, nextPath)
+      } else path
     }
+  }
 }
 
 /// Lazily materialize `(keyLabel, SValKind, summary, rawValue)` for a single visible `TapeTreeRow`
 /// (strictly called only for the ~25 rows visible in the viewport or on user click!).
 pub def tapeRowDisplayInfo(
-    t: JsonTape,
-    buf: TextBuffer,
-    r: TapeTreeRow,
-    childCountCache: Map Int Int,
-    rawCap: Int
+  t: JsonTape,
+  buf: TextBuffer,
+  r: TapeTreeRow,
+  childCountCache: Map Int Int,
+  rawCap: Int
 ): (String, SValKind, String, String) = {
-    if (r.isBucket) {
-        let lbl = "[" + intToStr(r.bucketStart) + ".." + intToStr(r.bucketStart + r.bucketCount - 1) + "]";
-        let k = SKArr(r.bucketCount);
-        (lbl, k, sValSummary(k), sValRawValue(k))
+  if (r.isBucket) {
+    let lbl = "[" + intToStr(r.bucketStart) + ".." + intToStr(r.bucketStart + r.bucketCount - 1) + "]";
+    let k = SKArr(r.bucketCount);
+    (lbl, k, sValSummary(k), sValRawValue(k))
+  } else {
+    let keyLabel = if (r.tapeIdx == 0) "root"
+      else if (r.keyTapeIdx >= 0) tapeReadUnquotedString(t, buf, r.keyTapeIdx, 96)
+      else if (r.arrOrd >= 0) "[" + intToStr(r.arrOrd) + "]"
+      else "#" + intToStr(r.tapeIdx);
+    let tag = tapeTagAt(t, r.tapeIdx);
+    let kind = if (tag == 0) {
+      let cnt = match mapGet(childCountCache, r.tapeIdx) {
+        Some(c) -> c,
+        None -> {
+          let c = tapeCountChildren(t, r.tapeIdx);
+          mapInsert(childCountCache, r.tapeIdx, c);
+          c
+        },
+      };
+      SKObj(cnt)
+    } else if (tag == 2) {
+      let cnt = match mapGet(childCountCache, r.tapeIdx) {
+        Some(c) -> c,
+        None -> {
+          let c = tapeCountChildren(t, r.tapeIdx);
+          mapInsert(childCountCache, r.tapeIdx, c);
+          c
+        },
+      };
+      SKArr(cnt)
+    } else if (tag == 5) {
+      let s = tapeReadUnquotedString(t, buf, r.tapeIdx, rawCap);
+      SKStr(s)
+    } else if (tag == 6) {
+      SKNum(tapeSliceTokenCapped(t, buf, r.tapeIdx, rawCap))
+    } else if (tag == 7) {
+      SKBool(true)
+    } else if (tag == 8) {
+      SKBool(false)
     } else {
-        let keyLabel = if (r.tapeIdx == 0) "root"
-                       else if (r.keyTapeIdx >= 0) tapeReadUnquotedString(t, buf, r.keyTapeIdx, 96)
-                       else if (r.arrOrd >= 0) "[" + intToStr(r.arrOrd) + "]"
-                       else "#" + intToStr(r.tapeIdx);
-        let tag = tapeTagAt(t, r.tapeIdx);
-        let kind = if (tag == 0) {
-            let cnt = match mapGet(childCountCache, r.tapeIdx) {
-                Some(c) -> c,
-                None -> {
-                    let c = tapeCountChildren(t, r.tapeIdx);
-                    mapInsert(childCountCache, r.tapeIdx, c);
-                    c
-                },
-            };
-            SKObj(cnt)
-        } else if (tag == 2) {
-            let cnt = match mapGet(childCountCache, r.tapeIdx) {
-                Some(c) -> c,
-                None -> {
-                    let c = tapeCountChildren(t, r.tapeIdx);
-                    mapInsert(childCountCache, r.tapeIdx, c);
-                    c
-                },
-            };
-            SKArr(cnt)
-        } else if (tag == 5) {
-            let s = tapeReadUnquotedString(t, buf, r.tapeIdx, rawCap);
-            SKStr(s)
-        } else if (tag == 6) {
-            SKNum(tapeSliceTokenCapped(t, buf, r.tapeIdx, rawCap))
-        } else if (tag == 7) {
-            SKBool(true)
-        } else if (tag == 8) {
-            SKBool(false)
-        } else {
-            SKNull
-        };
-        (keyLabel, kind, sValSummary(kind), sValRawValue(kind))
-    }
+      SKNull
+    };
+    (keyLabel, kind, sValSummary(kind), sValRawValue(kind))
+  }
 }

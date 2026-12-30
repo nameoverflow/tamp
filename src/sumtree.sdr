@@ -10,224 +10,224 @@ use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush}
 use tamp.sumtree_kernel.{sumCombine, btreeSplitMid, btreeBulkGroupSize}
 
 pub data TextSummary {
-    byteLen: Int,
-    newlines: Int,
-    utf16Len: Int,
+  byteLen: Int,
+  newlines: Int,
+  utf16Len: Int,
 } : Eq
 
 pub data PieceSource {
-    SrcOrig,
-    SrcAdd,
-    SrcTail(Int),
+  SrcOrig,
+  SrcAdd,
+  SrcTail(Int),
 } : Eq
 
 pub data Piece {
-    src: PieceSource,
-    start: Int,
-    length: Int,
-    newlines: Int,
-    utf16Len: Int,
+  src: PieceSource,
+  start: Int,
+  length: Int,
+  newlines: Int,
+  utf16Len: Int,
 } : Eq
 
 pub data SumNode {
-    SumEmpty,
-    SumLeaf {
-        summary: TextSummary,
-        pieces: ImmArray Piece,
-    },
-    SumBranch {
-        height: Int,
-        summary: TextSummary,
-        children: ImmArray SumNode,
-    },
+  SumEmpty,
+  SumLeaf {
+    summary: TextSummary,
+    pieces: ImmArray Piece,
+  },
+  SumBranch {
+    height: Int,
+    summary: TextSummary,
+    children: ImmArray SumNode,
+  },
 }
 
 data JoinResult {
-    JoinOne(SumNode),
-    JoinTwo(SumNode, SumNode),
+  JoinOne(SumNode),
+  JoinTwo(SumNode, SumNode),
 }
 
 pub def summaryZero(): TextSummary = TextSummary { byteLen: 0, newlines: 0, utf16Len: 0 }
 
 pub def pieceZero(): Piece = Piece {
-    src: SrcOrig,
-    start: 0,
-    length: 0,
-    newlines: 0,
-    utf16Len: 0,
+  src: SrcOrig,
+  start: 0,
+  length: 0,
+  newlines: 0,
+  utf16Len: 0,
 }
 
 pub def summaryAdd(a: TextSummary, b: TextSummary): TextSummary = {
-    let (tb, tn, tu) = sumCombine(a.byteLen, a.newlines, a.utf16Len, b.byteLen, b.newlines, b.utf16Len);
-    TextSummary { byteLen: tb, newlines: tn, utf16Len: tu }
+  let (tb, tn, tu) = sumCombine(a.byteLen, a.newlines, a.utf16Len, b.byteLen, b.newlines, b.utf16Len);
+  TextSummary { byteLen: tb, newlines: tn, utf16Len: tu }
 }
 
 pub def pieceSummary(p: Piece): TextSummary =
-    TextSummary { byteLen: p.length, newlines: p.newlines, utf16Len: p.utf16Len }
+  TextSummary { byteLen: p.length, newlines: p.newlines, utf16Len: p.utf16Len }
 
 pub def nodeSummary(n: SumNode): TextSummary = match n {
-    SumEmpty -> summaryZero(),
-    SumLeaf { summary: s, pieces: _ } -> s,
-    SumBranch { height: _, summary: s, children: _ } -> s,
+  SumEmpty -> summaryZero(),
+  SumLeaf { summary: s, pieces: _ } -> s,
+  SumBranch { height: _, summary: s, children: _ } -> s,
 }
 
 pub def nodeHeight(n: SumNode): Int = match n {
-    SumEmpty -> 0,
-    SumLeaf { summary: _, pieces: _ } -> 1,
-    SumBranch { height: h, summary: _, children: _ } -> h,
+  SumEmpty -> 0,
+  SumLeaf { summary: _, pieces: _ } -> 1,
+  SumBranch { height: h, summary: _, children: _ } -> h,
 }
 
 pub def piecesCanCoalesce(a: Piece, b: Piece): Bool =
-    a.src == b.src
-        && a.start + a.length == b.start
-        && a.length + b.length <= 65536
+  a.src == b.src
+  && a.start + a.length == b.start
+  && a.length + b.length <= 65536
 
 pub def coalesceTwoPieces(a: Piece, b: Piece): Piece = {
-    let (tb, tn, tu) = sumCombine(a.length, a.newlines, a.utf16Len, b.length, b.newlines, b.utf16Len);
-    Piece {
-        src: a.src,
-        start: a.start,
-        length: tb,
-        newlines: tn,
-        utf16Len: tu,
-    }
+  let (tb, tn, tu) = sumCombine(a.length, a.newlines, a.utf16Len, b.length, b.newlines, b.utf16Len);
+  Piece {
+    src: a.src,
+    start: a.start,
+    length: tb,
+    newlines: tn,
+    utf16Len: tu,
+  }
 }
 
 def makeLeafFromMut(arr: MutArray Piece, count: Int): SumNode = {
-    if (count <= 0) SumEmpty
-    else {
-        let sum = for (i = 0, acc = summaryZero()) {
-            if (i < count) {
-                let p = arrayGet(arr, i);
-                continue(i + 1, summaryAdd(acc, pieceSummary(p)))
-            } else acc
-        };
-        SumLeaf { summary: sum, pieces: arrayFreeze(arr) }
-    }
+  if (count <= 0) SumEmpty
+  else {
+    let sum = for (i = 0, acc = summaryZero()) {
+      if (i < count) {
+        let p = arrayGet(arr, i);
+        continue(i + 1, summaryAdd(acc, pieceSummary(p)))
+      } else acc
+    };
+    SumLeaf { summary: sum, pieces: arrayFreeze(arr) }
+  }
 }
 
 def makeBranchFromMut(height: Int, arr: MutArray SumNode, count: Int): SumNode = {
-    if (count <= 0) SumEmpty
-    else if (count == 1) arrayGet(arr, 0)
-    else {
-        let sum = for (i = 0, acc = summaryZero()) {
-            if (i < count) {
-                let ch = arrayGet(arr, i);
-                continue(i + 1, summaryAdd(acc, nodeSummary(ch)))
-            } else acc
-        };
-        SumBranch { height: height, summary: sum, children: arrayFreeze(arr) }
-    }
+  if (count <= 0) SumEmpty
+  else if (count == 1) arrayGet(arr, 0)
+  else {
+    let sum = for (i = 0, acc = summaryZero()) {
+      if (i < count) {
+        let ch = arrayGet(arr, i);
+        continue(i + 1, summaryAdd(acc, nodeSummary(ch)))
+      } else acc
+    };
+    SumBranch { height: height, summary: sum, children: arrayFreeze(arr) }
+  }
 }
 
 pub def sumTreeSinglePiece(p: Piece): SumNode = {
-    if (p.length <= 0) SumEmpty
-    else {
-        let arr = arrayNew(1, p);
-        SumLeaf { summary: pieceSummary(p), pieces: arrayFreeze(arr) }
-    }
+  if (p.length <= 0) SumEmpty
+  else {
+    let arr = arrayNew(1, p);
+    SumLeaf { summary: pieceSummary(p), pieces: arrayFreeze(arr) }
+  }
 }
 
 /// Count total pieces stored in the tree (diagnostic / tests).
 pub def sumTreePieceCount(root: SumNode): Int = match root {
-    SumEmpty -> 0,
-    SumLeaf { summary: _, pieces: ps } -> immArrayLen(ps),
-    SumBranch { height: _, summary: _, children: chs } -> {
-        let n = immArrayLen(chs);
-        for (i = 0, acc = 0) {
-            if (i < n) continue(i + 1, acc + sumTreePieceCount(immArrayGet(chs, i)))
-            else acc
-        }
-    },
+  SumEmpty -> 0,
+  SumLeaf { summary: _, pieces: ps } -> immArrayLen(ps),
+  SumBranch { height: _, summary: _, children: chs } -> {
+    let n = immArrayLen(chs);
+    for (i = 0, acc = 0) {
+      if (i < n) continue(i + 1, acc + sumTreePieceCount(immArrayGet(chs, i)))
+      else acc
+    }
+  },
 }
 
 /// Bottom-up O(N) balanced B-Tree SumTree builder from a `Vec Piece`.
 /// Automatically coalesces contiguous pieces (`<= 64KB`) and maintains `[8, 16]` fanout
 /// via verified `btreeBulkGroupSize`.
 pub def sumTreeFromPiecesVec(rawPieces: Vec Piece): SumNode = {
-    let rawN = vecLen(rawPieces);
-    if (rawN == 0) SumEmpty
-    else {
-        // 1. Coalesce adjacent contiguous pieces in one tight pass
-        let ps: Vec Piece = vecNew();
-        let (finalHas, finalPending) = for (ri = 0, hasPending = false, pending = pieceZero()) {
-            if (ri < rawN) {
-                match vecGet(rawPieces, ri) {
-                    Some(cur) if (cur.length > 0) -> {
-                        if (hasPending) {
-                            if (piecesCanCoalesce(pending, cur)) {
-                                continue(ri + 1, true, coalesceTwoPieces(pending, cur))
-                            } else {
-                                vecPush(ps, pending);
-                                continue(ri + 1, true, cur)
-                            }
-                        } else {
-                            continue(ri + 1, true, cur)
-                        }
-                    },
-                    _ -> continue(ri + 1, hasPending, pending),
-                }
-            } else (hasPending, pending)
-        };
-        if (finalHas) { vecPush(ps, finalPending) };
-
-        let n = vecLen(ps);
-        if (n == 0) SumEmpty
-        else {
-            // 2. Pack pieces into balanced SumLeaf nodes (`[8, 16]` via verified `btreeBulkGroupSize`)
-            let initLevel: Vec SumNode = vecNew();
-            for (pos = 0) {
-                if (pos < n) {
-                    let rem = n - pos;
-                    let take = btreeBulkGroupSize(rem);
-                    let arr = arrayNew(take, pieceZero());
-                    for (j = 0) {
-                        if (j < take) {
-                            match vecGet(ps, pos + j) {
-                                Some(p) -> arraySet(arr, j, p),
-                                None -> (),
-                            };
-                            continue(j + 1)
-                        } else ()
-                    };
-                    vecPush(initLevel, makeLeafFromMut(arr, take));
-                    continue(pos + take)
-                } else ()
-            };
-
-            // 3. Repeatedly group into balanced SumBranch levels until 1 root remains
-            let topLevel = for (curNodes = initLevel, h = 2) {
-                let curN = vecLen(curNodes);
-                if (curN > 1) {
-                    let nextLevel: Vec SumNode = vecNew();
-                    for (bp = 0) {
-                        if (bp < curN) {
-                            let rem = curN - bp;
-                            let take = btreeBulkGroupSize(rem);
-                            let arr = arrayNew(take, SumEmpty);
-                            for (j = 0) {
-                                if (j < take) {
-                                    match vecGet(curNodes, bp + j) {
-                                        Some(nd) -> arraySet(arr, j, nd),
-                                        None -> (),
-                                    };
-                                    continue(j + 1)
-                                } else ()
-                            };
-                            vecPush(nextLevel, makeBranchFromMut(h, arr, take));
-                            continue(bp + take)
-                        } else ()
-                    };
-                    continue(nextLevel, h + 1)
-                } else curNodes
-            };
-
-            match vecGet(topLevel, 0) {
-                Some(root) -> root,
-                None -> SumEmpty,
+  let rawN = vecLen(rawPieces);
+  if (rawN == 0) SumEmpty
+  else {
+    // 1. Coalesce adjacent contiguous pieces in one tight pass
+    let ps: Vec Piece = vecNew();
+    let (finalHas, finalPending) = for (ri = 0, hasPending = false, pending = pieceZero()) {
+      if (ri < rawN) {
+        match vecGet(rawPieces, ri) {
+          Some(cur) if (cur.length > 0) -> {
+            if (hasPending) {
+              if (piecesCanCoalesce(pending, cur)) {
+                continue(ri + 1, true, coalesceTwoPieces(pending, cur))
+              } else {
+                vecPush(ps, pending);
+                continue(ri + 1, true, cur)
+              }
+            } else {
+              continue(ri + 1, true, cur)
             }
+          },
+          _ -> continue(ri + 1, hasPending, pending),
         }
+      } else (hasPending, pending)
+    };
+    if (finalHas) { vecPush(ps, finalPending) };
+
+    let n = vecLen(ps);
+    if (n == 0) SumEmpty
+    else {
+      // 2. Pack pieces into balanced SumLeaf nodes (`[8, 16]` via verified `btreeBulkGroupSize`)
+      let initLevel: Vec SumNode = vecNew();
+      for (pos = 0) {
+        if (pos < n) {
+          let rem = n - pos;
+          let take = btreeBulkGroupSize(rem);
+          let arr = arrayNew(take, pieceZero());
+          for (j = 0) {
+            if (j < take) {
+              match vecGet(ps, pos + j) {
+                Some(p) -> arraySet(arr, j, p),
+                None -> (),
+              };
+              continue(j + 1)
+            } else ()
+          };
+          vecPush(initLevel, makeLeafFromMut(arr, take));
+          continue(pos + take)
+        } else ()
+      };
+
+      // 3. Repeatedly group into balanced SumBranch levels until 1 root remains
+      let topLevel = for (curNodes = initLevel, h = 2) {
+        let curN = vecLen(curNodes);
+        if (curN > 1) {
+          let nextLevel: Vec SumNode = vecNew();
+          for (bp = 0) {
+            if (bp < curN) {
+              let rem = curN - bp;
+              let take = btreeBulkGroupSize(rem);
+              let arr = arrayNew(take, SumEmpty);
+              for (j = 0) {
+                if (j < take) {
+                  match vecGet(curNodes, bp + j) {
+                    Some(nd) -> arraySet(arr, j, nd),
+                    None -> (),
+                  };
+                  continue(j + 1)
+                } else ()
+              };
+              vecPush(nextLevel, makeBranchFromMut(h, arr, take));
+              continue(bp + take)
+            } else ()
+          };
+          continue(nextLevel, h + 1)
+        } else curNodes
+      };
+
+      match vecGet(topLevel, 0) {
+        Some(root) -> root,
+        None -> SumEmpty,
+      }
     }
+  }
 }
 
 // ============================================================================
@@ -235,190 +235,190 @@ pub def sumTreeFromPiecesVec(rawPieces: Vec Piece): SumNode = {
 // ============================================================================
 
 def mergeTwoLeaves(la: ImmArray Piece, lb: ImmArray Piece): JoinResult = {
-    let na = immArrayLen(la);
-    let nb = immArrayLen(lb);
-    let canCoal = na > 0 && nb > 0 && piecesCanCoalesce(immArrayGet(la, na - 1), immArrayGet(lb, 0));
-    let total = if (canCoal) na + nb - 1 else na + nb;
-    if (total <= 16) {
-        let arr = arrayNew(total, pieceZero());
-        let limA = if (canCoal) na - 1 else na;
-        for (i = 0) {
-            if (i < limA) { arraySet(arr, i, immArrayGet(la, i)); continue(i + 1) } else ()
-        };
-        let outPos0 = if (canCoal) {
-            arraySet(arr, limA, coalesceTwoPieces(immArrayGet(la, na - 1), immArrayGet(lb, 0)));
-            limA + 1
-        } else limA;
-        let j0 = if (canCoal) 1 else 0;
-        for (j = j0, outPos = outPos0) {
-            if (j < nb) {
-                arraySet(arr, outPos, immArrayGet(lb, j));
-                continue(j + 1, outPos + 1)
-            } else ()
-        };
-        JoinOne(makeLeafFromMut(arr, total))
-    } else {
-        // Combine into temp array of length `total` (17..32) and split via verified `btreeSplitMid`
-        let tmp = arrayNew(total, pieceZero());
-        let limA = if (canCoal) na - 1 else na;
-        for (i = 0) {
-            if (i < limA) { arraySet(tmp, i, immArrayGet(la, i)); continue(i + 1) } else ()
-        };
-        let outPos0 = if (canCoal) {
-            arraySet(tmp, limA, coalesceTwoPieces(immArrayGet(la, na - 1), immArrayGet(lb, 0)));
-            limA + 1
-        } else limA;
-        let j0 = if (canCoal) 1 else 0;
-        for (j = j0, outPos = outPos0) {
-            if (j < nb) {
-                arraySet(tmp, outPos, immArrayGet(lb, j));
-                continue(j + 1, outPos + 1)
-            } else ()
-        };
-        let (lCnt, rCnt) = btreeSplitMid(total);
-        let lArr = arrayNew(lCnt, pieceZero());
-        let rArr = arrayNew(rCnt, pieceZero());
-        for (k = 0) {
-            if (k < lCnt) { arraySet(lArr, k, arrayGet(tmp, k)); continue(k + 1) } else ()
-        };
-        for (m = 0) {
-            if (m < rCnt) { arraySet(rArr, m, arrayGet(tmp, lCnt + m)); continue(m + 1) } else ()
-        };
-        JoinTwo(makeLeafFromMut(lArr, lCnt), makeLeafFromMut(rArr, rCnt))
-    }
+  let na = immArrayLen(la);
+  let nb = immArrayLen(lb);
+  let canCoal = na > 0 && nb > 0 && piecesCanCoalesce(immArrayGet(la, na - 1), immArrayGet(lb, 0));
+  let total = if (canCoal) na + nb - 1 else na + nb;
+  if (total <= 16) {
+    let arr = arrayNew(total, pieceZero());
+    let limA = if (canCoal) na - 1 else na;
+    for (i = 0) {
+      if (i < limA) { arraySet(arr, i, immArrayGet(la, i)); continue(i + 1) } else ()
+    };
+    let outPos0 = if (canCoal) {
+      arraySet(arr, limA, coalesceTwoPieces(immArrayGet(la, na - 1), immArrayGet(lb, 0)));
+      limA + 1
+    } else limA;
+    let j0 = if (canCoal) 1 else 0;
+    for (j = j0, outPos = outPos0) {
+      if (j < nb) {
+        arraySet(arr, outPos, immArrayGet(lb, j));
+        continue(j + 1, outPos + 1)
+      } else ()
+    };
+    JoinOne(makeLeafFromMut(arr, total))
+  } else {
+    // Combine into temp array of length `total` (17..32) and split via verified `btreeSplitMid`
+    let tmp = arrayNew(total, pieceZero());
+    let limA = if (canCoal) na - 1 else na;
+    for (i = 0) {
+      if (i < limA) { arraySet(tmp, i, immArrayGet(la, i)); continue(i + 1) } else ()
+    };
+    let outPos0 = if (canCoal) {
+      arraySet(tmp, limA, coalesceTwoPieces(immArrayGet(la, na - 1), immArrayGet(lb, 0)));
+      limA + 1
+    } else limA;
+    let j0 = if (canCoal) 1 else 0;
+    for (j = j0, outPos = outPos0) {
+      if (j < nb) {
+        arraySet(tmp, outPos, immArrayGet(lb, j));
+        continue(j + 1, outPos + 1)
+      } else ()
+    };
+    let (lCnt, rCnt) = btreeSplitMid(total);
+    let lArr = arrayNew(lCnt, pieceZero());
+    let rArr = arrayNew(rCnt, pieceZero());
+    for (k = 0) {
+      if (k < lCnt) { arraySet(lArr, k, arrayGet(tmp, k)); continue(k + 1) } else ()
+    };
+    for (m = 0) {
+      if (m < rCnt) { arraySet(rArr, m, arrayGet(tmp, lCnt + m)); continue(m + 1) } else ()
+    };
+    JoinTwo(makeLeafFromMut(lArr, lCnt), makeLeafFromMut(rArr, rCnt))
+  }
 }
 
 def mergeTwoBranches(h: Int, ca: ImmArray SumNode, cb: ImmArray SumNode): JoinResult = {
-    let na = immArrayLen(ca);
-    let nb = immArrayLen(cb);
-    let total = na + nb;
-    if (total <= 16) {
-        let arr = arrayNew(total, SumEmpty);
-        for (i = 0) { if (i < na) { arraySet(arr, i, immArrayGet(ca, i)); continue(i + 1) } else () };
-        for (j = 0) { if (j < nb) { arraySet(arr, na + j, immArrayGet(cb, j)); continue(j + 1) } else () };
-        JoinOne(makeBranchFromMut(h, arr, total))
-    } else {
-        let (lCnt, rCnt) = btreeSplitMid(total);
-        let lArr = arrayNew(lCnt, SumEmpty);
-        let rArr = arrayNew(rCnt, SumEmpty);
-        let getMerged = (idx: Int) -> if (idx < na) immArrayGet(ca, idx) else immArrayGet(cb, idx - na);
-        for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getMerged(k)); continue(k + 1) } else () };
-        for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getMerged(lCnt + m)); continue(m + 1) } else () };
-        JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
-    }
+  let na = immArrayLen(ca);
+  let nb = immArrayLen(cb);
+  let total = na + nb;
+  if (total <= 16) {
+    let arr = arrayNew(total, SumEmpty);
+    for (i = 0) { if (i < na) { arraySet(arr, i, immArrayGet(ca, i)); continue(i + 1) } else () };
+    for (j = 0) { if (j < nb) { arraySet(arr, na + j, immArrayGet(cb, j)); continue(j + 1) } else () };
+    JoinOne(makeBranchFromMut(h, arr, total))
+  } else {
+    let (lCnt, rCnt) = btreeSplitMid(total);
+    let lArr = arrayNew(lCnt, SumEmpty);
+    let rArr = arrayNew(rCnt, SumEmpty);
+    let getMerged = (idx: Int) -> if (idx < na) immArrayGet(ca, idx) else immArrayGet(cb, idx - na);
+    for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getMerged(k)); continue(k + 1) } else () };
+    for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getMerged(lCnt + m)); continue(m + 1) } else () };
+    JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
+  }
 }
 
 def replaceBranchLast(h: Int, children: ImmArray SumNode, res: JoinResult): JoinResult = {
-    let n = immArrayLen(children);
-    match res {
-        JoinOne(single) -> {
-            let arr = arrayNew(n, SumEmpty);
-            for (i = 0) { if (i < n - 1) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
-            arraySet(arr, n - 1, single);
-            JoinOne(makeBranchFromMut(h, arr, n))
-        },
-        JoinTwo(a, b) -> {
-            let total = n + 1;
-            if (total <= 16) {
-                let arr = arrayNew(total, SumEmpty);
-                for (i = 0) { if (i < n - 1) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
-                arraySet(arr, n - 1, a);
-                arraySet(arr, n, b);
-                JoinOne(makeBranchFromMut(h, arr, total))
-            } else {
-                let (lCnt, rCnt) = btreeSplitMid(total);
-                let getAt = (idx: Int) ->
-                    if (idx < n - 1) immArrayGet(children, idx)
-                    else if (idx == n - 1) a
-                    else b;
-                let lArr = arrayNew(lCnt, SumEmpty);
-                let rArr = arrayNew(rCnt, SumEmpty);
-                for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getAt(k)); continue(k + 1) } else () };
-                for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getAt(lCnt + m)); continue(m + 1) } else () };
-                JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
-            }
-        },
-    }
+  let n = immArrayLen(children);
+  match res {
+    JoinOne(single) -> {
+      let arr = arrayNew(n, SumEmpty);
+      for (i = 0) { if (i < n - 1) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
+      arraySet(arr, n - 1, single);
+      JoinOne(makeBranchFromMut(h, arr, n))
+    },
+    JoinTwo(a, b) -> {
+      let total = n + 1;
+      if (total <= 16) {
+        let arr = arrayNew(total, SumEmpty);
+        for (i = 0) { if (i < n - 1) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
+        arraySet(arr, n - 1, a);
+        arraySet(arr, n, b);
+        JoinOne(makeBranchFromMut(h, arr, total))
+      } else {
+        let (lCnt, rCnt) = btreeSplitMid(total);
+        let getAt = (idx: Int) ->
+          if (idx < n - 1) immArrayGet(children, idx)
+          else if (idx == n - 1) a
+          else b;
+        let lArr = arrayNew(lCnt, SumEmpty);
+        let rArr = arrayNew(rCnt, SumEmpty);
+        for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getAt(k)); continue(k + 1) } else () };
+        for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getAt(lCnt + m)); continue(m + 1) } else () };
+        JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
+      }
+    },
+  }
 }
 
 def replaceBranchFirst(h: Int, children: ImmArray SumNode, res: JoinResult): JoinResult = {
-    let n = immArrayLen(children);
-    match res {
-        JoinOne(single) -> {
-            let arr = arrayNew(n, SumEmpty);
-            arraySet(arr, 0, single);
-            for (i = 1) { if (i < n) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
-            JoinOne(makeBranchFromMut(h, arr, n))
-        },
-        JoinTwo(a, b) -> {
-            let total = n + 1;
-            if (total <= 16) {
-                let arr = arrayNew(total, SumEmpty);
-                arraySet(arr, 0, a);
-                arraySet(arr, 1, b);
-                for (i = 1) { if (i < n) { arraySet(arr, i + 1, immArrayGet(children, i)); continue(i + 1) } else () };
-                JoinOne(makeBranchFromMut(h, arr, total))
-            } else {
-                let (lCnt, rCnt) = btreeSplitMid(total);
-                let getAt = (idx: Int) ->
-                    if (idx == 0) a
-                    else if (idx == 1) b
-                    else immArrayGet(children, idx - 1);
-                let lArr = arrayNew(lCnt, SumEmpty);
-                let rArr = arrayNew(rCnt, SumEmpty);
-                for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getAt(k)); continue(k + 1) } else () };
-                for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getAt(lCnt + m)); continue(m + 1) } else () };
-                JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
-            }
-        },
-    }
+  let n = immArrayLen(children);
+  match res {
+    JoinOne(single) -> {
+      let arr = arrayNew(n, SumEmpty);
+      arraySet(arr, 0, single);
+      for (i = 1) { if (i < n) { arraySet(arr, i, immArrayGet(children, i)); continue(i + 1) } else () };
+      JoinOne(makeBranchFromMut(h, arr, n))
+    },
+    JoinTwo(a, b) -> {
+      let total = n + 1;
+      if (total <= 16) {
+        let arr = arrayNew(total, SumEmpty);
+        arraySet(arr, 0, a);
+        arraySet(arr, 1, b);
+        for (i = 1) { if (i < n) { arraySet(arr, i + 1, immArrayGet(children, i)); continue(i + 1) } else () };
+        JoinOne(makeBranchFromMut(h, arr, total))
+      } else {
+        let (lCnt, rCnt) = btreeSplitMid(total);
+        let getAt = (idx: Int) ->
+          if (idx == 0) a
+          else if (idx == 1) b
+          else immArrayGet(children, idx - 1);
+        let lArr = arrayNew(lCnt, SumEmpty);
+        let rArr = arrayNew(rCnt, SumEmpty);
+        for (k = 0) { if (k < lCnt) { arraySet(lArr, k, getAt(k)); continue(k + 1) } else () };
+        for (m = 0) { if (m < rCnt) { arraySet(rArr, m, getAt(lCnt + m)); continue(m + 1) } else () };
+        JoinTwo(makeBranchFromMut(h, lArr, lCnt), makeBranchFromMut(h, rArr, rCnt))
+      }
+    },
+  }
 }
 
 def joinSameOrTaller(left: SumNode, right: SumNode): JoinResult = {
-    let hl = nodeHeight(left);
-    let hr = nodeHeight(right);
-    if (hl == hr) {
-        match (left, right) {
-            (SumLeaf { summary: _, pieces: pa }, SumLeaf { summary: _, pieces: pb }) -> mergeTwoLeaves(pa, pb),
-            (SumBranch { height: _, summary: _, children: ca }, SumBranch { height: _, summary: _, children: cb }) -> mergeTwoBranches(hl, ca, cb),
-            _ -> JoinOne(left),
-        }
-    } else if (hl > hr) {
-        match left {
-            SumBranch { height: h, summary: _, children: chs } -> {
-                let n = immArrayLen(chs);
-                let last = immArrayGet(chs, n - 1);
-                let sub = joinSameOrTaller(last, right);
-                replaceBranchLast(h, chs, sub)
-            },
-            _ -> JoinOne(left),
-        }
-    } else {
-        match right {
-            SumBranch { height: h, summary: _, children: chs } -> {
-                let first = immArrayGet(chs, 0);
-                let sub = joinSameOrTaller(left, first);
-                replaceBranchFirst(h, chs, sub)
-            },
-            _ -> JoinOne(right),
-        }
+  let hl = nodeHeight(left);
+  let hr = nodeHeight(right);
+  if (hl == hr) {
+    match (left, right) {
+      (SumLeaf { summary: _, pieces: pa }, SumLeaf { summary: _, pieces: pb }) -> mergeTwoLeaves(pa, pb),
+      (SumBranch { height: _, summary: _, children: ca }, SumBranch { height: _, summary: _, children: cb }) -> mergeTwoBranches(hl, ca, cb),
+      _ -> JoinOne(left),
     }
+  } else if (hl > hr) {
+    match left {
+      SumBranch { height: h, summary: _, children: chs } -> {
+        let n = immArrayLen(chs);
+        let last = immArrayGet(chs, n - 1);
+        let sub = joinSameOrTaller(last, right);
+        replaceBranchLast(h, chs, sub)
+      },
+      _ -> JoinOne(left),
+    }
+  } else {
+    match right {
+      SumBranch { height: h, summary: _, children: chs } -> {
+        let first = immArrayGet(chs, 0);
+        let sub = joinSameOrTaller(left, first);
+        replaceBranchFirst(h, chs, sub)
+      },
+      _ -> JoinOne(right),
+    }
+  }
 }
 
 /// Persistent O(log N) B-Tree concatenation with seam piece coalescing and balanced fanout.
 pub def sumTreeConcat(left: SumNode, right: SumNode): SumNode = match (left, right) {
-    (SumEmpty, r) -> r,
-    (l, SumEmpty) -> l,
-    _ -> match joinSameOrTaller(left, right) {
-        JoinOne(nd) -> nd,
-        JoinTwo(a, b) -> {
-            let h = nodeHeight(a) + 1;
-            let arr = arrayNew(2, SumEmpty);
-            arraySet(arr, 0, a);
-            arraySet(arr, 1, b);
-            makeBranchFromMut(h, arr, 2)
-        },
+  (SumEmpty, r) -> r,
+  (l, SumEmpty) -> l,
+  _ -> match joinSameOrTaller(left, right) {
+    JoinOne(nd) -> nd,
+    JoinTwo(a, b) -> {
+      let h = nodeHeight(a) + 1;
+      let arr = arrayNew(2, SumEmpty);
+      arraySet(arr, 0, a);
+      arraySet(arr, 1, b);
+      makeBranchFromMut(h, arr, 2)
     },
+  },
 }
 
 // ============================================================================
@@ -426,91 +426,91 @@ pub def sumTreeConcat(left: SumNode, right: SumNode): SumNode = match (left, rig
 // ============================================================================
 
 def branchSlice(h: Int, children: ImmArray SumNode, startIdx: Int, endIdx: Int): SumNode = {
-    let cnt = endIdx - startIdx;
-    if (cnt <= 0) SumEmpty
-    else if (cnt == 1) immArrayGet(children, startIdx)
-    else {
-        let arr = arrayNew(cnt, SumEmpty);
-        for (i = 0) {
-            if (i < cnt) {
-                arraySet(arr, i, immArrayGet(children, startIdx + i));
-                continue(i + 1)
-            } else ()
-        };
-        makeBranchFromMut(h, arr, cnt)
-    }
+  let cnt = endIdx - startIdx;
+  if (cnt <= 0) SumEmpty
+  else if (cnt == 1) immArrayGet(children, startIdx)
+  else {
+    let arr = arrayNew(cnt, SumEmpty);
+    for (i = 0) {
+      if (i < cnt) {
+        arraySet(arr, i, immArrayGet(children, startIdx + i));
+        continue(i + 1)
+      } else ()
+    };
+    makeBranchFromMut(h, arr, cnt)
+  }
 }
 
 def leafFromVec(v: Vec Piece): SumNode = {
-    let n = vecLen(v);
-    if (n == 0) SumEmpty
-    else {
-        let arr = arrayNew(n, pieceZero());
-        for (i = 0) {
-            if (i < n) {
-                match vecGet(v, i) { Some(p) -> arraySet(arr, i, p), None -> () };
-                continue(i + 1)
-            } else ()
-        };
-        makeLeafFromMut(arr, n)
-    }
+  let n = vecLen(v);
+  if (n == 0) SumEmpty
+  else {
+    let arr = arrayNew(n, pieceZero());
+    for (i = 0) {
+      if (i < n) {
+        match vecGet(v, i) { Some(p) -> arraySet(arr, i, p), None -> () };
+        continue(i + 1)
+      } else ()
+    };
+    makeLeafFromMut(arr, n)
+  }
 }
 
 /// Split `root` at byte offset `byteOff` into `(leftTree, rightTree)` in O(log N).
 pub def sumTreeSplitAtByte(
-    root: SumNode,
-    byteOff: Int,
-    splitPieceFn: (Piece, Int) -> (Piece, Piece)
+  root: SumNode,
+  byteOff: Int,
+  splitPieceFn: (Piece, Int) -> (Piece, Piece)
 ): (SumNode, SumNode) = {
-    let tot = (nodeSummary(root)).byteLen;
-    if (byteOff <= 0) (SumEmpty, root)
-    else if (byteOff >= tot) (root, SumEmpty)
-    else match root {
-        SumEmpty -> (SumEmpty, SumEmpty),
-        SumLeaf { summary: _, pieces: pieces } -> {
-            let n = immArrayLen(pieces);
-            let lVec: Vec Piece = vecNew();
-            let rVec: Vec Piece = vecNew();
-            for (i = 0, acc = 0) {
-                if (i < n) {
-                    let p = immArrayGet(pieces, i);
-                    let pEnd = acc + p.length;
-                    if (pEnd <= byteOff) {
-                        vecPush(lVec, p)
-                    } else if (acc >= byteOff) {
-                        vecPush(rVec, p)
-                    } else {
-                        let (lp, rp) = splitPieceFn(p, byteOff - acc);
-                        if (lp.length > 0) { vecPush(lVec, lp) };
-                        if (rp.length > 0) { vecPush(rVec, rp) }
-                    };
-                    continue(i + 1, pEnd)
-                } else ()
-            };
-            (leafFromVec(lVec), leafFromVec(rVec))
-        },
-        SumBranch { height: height, summary: _, children: children } -> {
-            let n = immArrayLen(children);
-            let (idx, foundAcc) = for (i = 0, acc = 0) {
-                if (i < n) {
-                    let ch = immArrayGet(children, i);
-                    let cLen = (nodeSummary(ch)).byteLen;
-                    if (byteOff < acc + cLen) (i, acc)
-                    else continue(i + 1, acc + cLen)
-                } else (-1, 0)
-            };
-            if (idx < 0) (root, SumEmpty)
-            else if (byteOff == foundAcc) {
-                (branchSlice(height, children, 0, idx), branchSlice(height, children, idx, n))
-            } else {
-                let ch = immArrayGet(children, idx);
-                let (midL, midR) = sumTreeSplitAtByte(ch, byteOff - foundAcc, splitPieceFn);
-                let leftSib = branchSlice(height, children, 0, idx);
-                let rightSib = branchSlice(height, children, idx + 1, n);
-                (sumTreeConcat(leftSib, midL), sumTreeConcat(midR, rightSib))
-            }
-        },
-    }
+  let tot = (nodeSummary(root)).byteLen;
+  if (byteOff <= 0) (SumEmpty, root)
+  else if (byteOff >= tot) (root, SumEmpty)
+  else match root {
+    SumEmpty -> (SumEmpty, SumEmpty),
+    SumLeaf { summary: _, pieces: pieces } -> {
+      let n = immArrayLen(pieces);
+      let lVec: Vec Piece = vecNew();
+      let rVec: Vec Piece = vecNew();
+      for (i = 0, acc = 0) {
+        if (i < n) {
+          let p = immArrayGet(pieces, i);
+          let pEnd = acc + p.length;
+          if (pEnd <= byteOff) {
+            vecPush(lVec, p)
+          } else if (acc >= byteOff) {
+            vecPush(rVec, p)
+          } else {
+            let (lp, rp) = splitPieceFn(p, byteOff - acc);
+            if (lp.length > 0) { vecPush(lVec, lp) };
+            if (rp.length > 0) { vecPush(rVec, rp) }
+          };
+          continue(i + 1, pEnd)
+        } else ()
+      };
+      (leafFromVec(lVec), leafFromVec(rVec))
+    },
+    SumBranch { height: height, summary: _, children: children } -> {
+      let n = immArrayLen(children);
+      let (idx, foundAcc) = for (i = 0, acc = 0) {
+        if (i < n) {
+          let ch = immArrayGet(children, i);
+          let cLen = (nodeSummary(ch)).byteLen;
+          if (byteOff < acc + cLen) (i, acc)
+          else continue(i + 1, acc + cLen)
+        } else (-1, 0)
+      };
+      if (idx < 0) (root, SumEmpty)
+      else if (byteOff == foundAcc) {
+        (branchSlice(height, children, 0, idx), branchSlice(height, children, idx, n))
+      } else {
+        let ch = immArrayGet(children, idx);
+        let (midL, midR) = sumTreeSplitAtByte(ch, byteOff - foundAcc, splitPieceFn);
+        let leftSib = branchSlice(height, children, 0, idx);
+        let rightSib = branchSlice(height, children, idx + 1, n);
+        (sumTreeConcat(leftSib, midL), sumTreeConcat(midR, rightSib))
+      }
+    },
+  }
 }
 
 // ============================================================================
@@ -520,65 +520,65 @@ pub def sumTreeSplitAtByte(
 /// Attempt an O(log N) path-copy coalescing append when inserting `insPiece` at `byteOff`
 /// immediately after an adjacent `SrcAdd` piece. Returns `Some(newRoot)` on hit, `None` otherwise.
 pub def sumTreeTryCoalesceInsert(root: SumNode, byteOff: Int, insPiece: Piece): Option SumNode = {
-    if (byteOff <= 0 || insPiece.length <= 0) None
-    else match root {
-        SumEmpty -> None,
-        SumLeaf { summary: _, pieces: pieces } -> {
-            let n = immArrayLen(pieces);
-            let hi = for (i = 0, acc = 0) {
-                if (i < n) {
-                    let p = immArrayGet(pieces, i);
-                    let pEnd = acc + p.length;
-                    if (pEnd == byteOff) {
-                        if (piecesCanCoalesce(p, insPiece)) i else -1
-                    } else if (pEnd > byteOff) {
-                        -1
-                    } else {
-                        continue(i + 1, pEnd)
-                    }
-                } else -1
+  if (byteOff <= 0 || insPiece.length <= 0) None
+  else match root {
+    SumEmpty -> None,
+    SumLeaf { summary: _, pieces: pieces } -> {
+      let n = immArrayLen(pieces);
+      let hi = for (i = 0, acc = 0) {
+        if (i < n) {
+          let p = immArrayGet(pieces, i);
+          let pEnd = acc + p.length;
+          if (pEnd == byteOff) {
+            if (piecesCanCoalesce(p, insPiece)) i else -1
+          } else if (pEnd > byteOff) {
+            -1
+          } else {
+            continue(i + 1, pEnd)
+          }
+        } else -1
+      };
+      if (hi < 0) None
+      else {
+        let arr = arrayNew(n, pieceZero());
+        for (j = 0) {
+          if (j < n) {
+            let p = immArrayGet(pieces, j);
+            arraySet(arr, j, if (j == hi) coalesceTwoPieces(p, insPiece) else p);
+            continue(j + 1)
+          } else ()
+        };
+        Some(makeLeafFromMut(arr, n))
+      }
+    },
+    SumBranch { height: height, summary: _, children: children } -> {
+      let n = immArrayLen(children);
+      let (ti, targetAcc) = for (i = 0, acc = 0) {
+        if (i < n) {
+          let ch = immArrayGet(children, i);
+          let cLen = (nodeSummary(ch)).byteLen;
+          if (byteOff <= acc + cLen) (i, acc)
+          else continue(i + 1, acc + cLen)
+        } else (-1, 0)
+      };
+      if (ti < 0) None
+      else {
+        match sumTreeTryCoalesceInsert(immArrayGet(children, ti), byteOff - targetAcc, insPiece) {
+          None -> None,
+          Some(updatedCh) -> {
+            let arr = arrayNew(n, SumEmpty);
+            for (j = 0) {
+              if (j < n) {
+                arraySet(arr, j, if (j == ti) updatedCh else immArrayGet(children, j));
+                continue(j + 1)
+              } else ()
             };
-            if (hi < 0) None
-            else {
-                let arr = arrayNew(n, pieceZero());
-                for (j = 0) {
-                    if (j < n) {
-                        let p = immArrayGet(pieces, j);
-                        arraySet(arr, j, if (j == hi) coalesceTwoPieces(p, insPiece) else p);
-                        continue(j + 1)
-                    } else ()
-                };
-                Some(makeLeafFromMut(arr, n))
-            }
-        },
-        SumBranch { height: height, summary: _, children: children } -> {
-            let n = immArrayLen(children);
-            let (ti, targetAcc) = for (i = 0, acc = 0) {
-                if (i < n) {
-                    let ch = immArrayGet(children, i);
-                    let cLen = (nodeSummary(ch)).byteLen;
-                    if (byteOff <= acc + cLen) (i, acc)
-                    else continue(i + 1, acc + cLen)
-                } else (-1, 0)
-            };
-            if (ti < 0) None
-            else {
-                match sumTreeTryCoalesceInsert(immArrayGet(children, ti), byteOff - targetAcc, insPiece) {
-                    None -> None,
-                    Some(updatedCh) -> {
-                        let arr = arrayNew(n, SumEmpty);
-                        for (j = 0) {
-                            if (j < n) {
-                                arraySet(arr, j, if (j == ti) updatedCh else immArrayGet(children, j));
-                                continue(j + 1)
-                            } else ()
-                        };
-                        Some(makeBranchFromMut(height, arr, n))
-                    },
-                }
-            }
-        },
-    }
+            Some(makeBranchFromMut(height, arr, n))
+          },
+        }
+      }
+    },
+  }
 }
 
 // ============================================================================
@@ -588,184 +588,184 @@ pub def sumTreeTryCoalesceInsert(root: SumNode, byteOff: Int, insPiece: Piece): 
 /// Locate the piece containing `targetByte` (`0 <= targetByte < totalBytes`) in O(log N).
 /// Returns `Some((piece, pieceDocByteStart, pieceDocNlStart, pieceDocUtf16Start))`.
 pub def sumTreeFindPieceAtByte(root: SumNode, targetByte: Int): Option (Piece, Int, Int, Int) = {
-    for (cur = root, accB = 0, accN = 0, accU = 0) {
-        match cur {
-            SumEmpty -> None,
-            SumLeaf { summary: _, pieces: pieces } -> {
-                let n = immArrayLen(pieces);
-                for (i = 0, b = accB, nl = accN, u = accU) {
-                    if (i < n) {
-                        let p = immArrayGet(pieces, i);
-                        if (targetByte < b + p.length) Some((p, b, nl, u))
-                        else continue(i + 1, b + p.length, nl + p.newlines, u + p.utf16Len)
-                    } else None
-                }
-            },
-            SumBranch { height: _, summary: _, children: children } -> {
-                let n = immArrayLen(children);
-                let step: Option (SumNode, Int, Int, Int) = for (i = 0, b = accB, nl = accN, u = accU) {
-                    if (i < n) {
-                        let ch = immArrayGet(children, i);
-                        let s = nodeSummary(ch);
-                        if (targetByte < b + s.byteLen) Some((ch, b, nl, u))
-                        else continue(i + 1, b + s.byteLen, nl + s.newlines, u + s.utf16Len)
-                    } else None
-                };
-                match step {
-                    Some((ch, nb, nn, nu)) -> continue(ch, nb, nn, nu),
-                    None -> None,
-                }
-            },
+  for (cur = root, accB = 0, accN = 0, accU = 0) {
+    match cur {
+      SumEmpty -> None,
+      SumLeaf { summary: _, pieces: pieces } -> {
+        let n = immArrayLen(pieces);
+        for (i = 0, b = accB, nl = accN, u = accU) {
+          if (i < n) {
+            let p = immArrayGet(pieces, i);
+            if (targetByte < b + p.length) Some((p, b, nl, u))
+            else continue(i + 1, b + p.length, nl + p.newlines, u + p.utf16Len)
+          } else None
         }
+      },
+      SumBranch { height: _, summary: _, children: children } -> {
+        let n = immArrayLen(children);
+        let step: Option (SumNode, Int, Int, Int) = for (i = 0, b = accB, nl = accN, u = accU) {
+          if (i < n) {
+            let ch = immArrayGet(children, i);
+            let s = nodeSummary(ch);
+            if (targetByte < b + s.byteLen) Some((ch, b, nl, u))
+            else continue(i + 1, b + s.byteLen, nl + s.newlines, u + s.utf16Len)
+          } else None
+        };
+        match step {
+          Some((ch, nb, nn, nu)) -> continue(ch, nb, nn, nu),
+          None -> None,
+        }
+      },
     }
+  }
 }
 
 /// Locate the piece containing the 0-based `targetNl`-th newline (`0 <= targetNl < totalNewlines`) in O(log N).
 /// Returns `Some((piece, pieceDocByteStart, pieceDocNlStart))`.
 pub def sumTreeFindPieceAtNewline(root: SumNode, targetNl: Int): Option (Piece, Int, Int) = {
-    for (cur = root, accB = 0, accN = 0) {
-        match cur {
-            SumEmpty -> None,
-            SumLeaf { summary: _, pieces: pieces } -> {
-                let n = immArrayLen(pieces);
-                for (i = 0, b = accB, nl = accN) {
-                    if (i < n) {
-                        let p = immArrayGet(pieces, i);
-                        if (p.newlines > 0 && targetNl < nl + p.newlines) Some((p, b, nl))
-                        else continue(i + 1, b + p.length, nl + p.newlines)
-                    } else None
-                }
-            },
-            SumBranch { height: _, summary: _, children: children } -> {
-                let n = immArrayLen(children);
-                let step: Option (SumNode, Int, Int) = for (i = 0, b = accB, nl = accN) {
-                    if (i < n) {
-                        let ch = immArrayGet(children, i);
-                        let s = nodeSummary(ch);
-                        if (s.newlines > 0 && targetNl < nl + s.newlines) Some((ch, b, nl))
-                        else continue(i + 1, b + s.byteLen, nl + s.newlines)
-                    } else None
-                };
-                match step {
-                    Some((ch, nb, nn)) -> continue(ch, nb, nn),
-                    None -> None,
-                }
-            },
+  for (cur = root, accB = 0, accN = 0) {
+    match cur {
+      SumEmpty -> None,
+      SumLeaf { summary: _, pieces: pieces } -> {
+        let n = immArrayLen(pieces);
+        for (i = 0, b = accB, nl = accN) {
+          if (i < n) {
+            let p = immArrayGet(pieces, i);
+            if (p.newlines > 0 && targetNl < nl + p.newlines) Some((p, b, nl))
+            else continue(i + 1, b + p.length, nl + p.newlines)
+          } else None
         }
+      },
+      SumBranch { height: _, summary: _, children: children } -> {
+        let n = immArrayLen(children);
+        let step: Option (SumNode, Int, Int) = for (i = 0, b = accB, nl = accN) {
+          if (i < n) {
+            let ch = immArrayGet(children, i);
+            let s = nodeSummary(ch);
+            if (s.newlines > 0 && targetNl < nl + s.newlines) Some((ch, b, nl))
+            else continue(i + 1, b + s.byteLen, nl + s.newlines)
+          } else None
+        };
+        match step {
+          Some((ch, nb, nn)) -> continue(ch, nb, nn),
+          None -> None,
+        }
+      },
     }
+  }
 }
 
 /// Locate the piece containing `targetUtf16` (`0 <= targetUtf16 < totalUtf16`) in O(log N).
 /// Returns `Some((piece, pieceDocByteStart, pieceDocUtf16Start))`.
 pub def sumTreeFindPieceAtUtf16(root: SumNode, targetUtf16: Int): Option (Piece, Int, Int) = {
-    for (cur = root, accB = 0, accU = 0) {
-        match cur {
-            SumEmpty -> None,
-            SumLeaf { summary: _, pieces: pieces } -> {
-                let n = immArrayLen(pieces);
-                for (i = 0, b = accB, u = accU) {
-                    if (i < n) {
-                        let p = immArrayGet(pieces, i);
-                        if (p.utf16Len > 0 && targetUtf16 < u + p.utf16Len) Some((p, b, u))
-                        else continue(i + 1, b + p.length, u + p.utf16Len)
-                    } else None
-                }
-            },
-            SumBranch { height: _, summary: _, children: children } -> {
-                let n = immArrayLen(children);
-                let step: Option (SumNode, Int, Int) = for (i = 0, b = accB, u = accU) {
-                    if (i < n) {
-                        let ch = immArrayGet(children, i);
-                        let s = nodeSummary(ch);
-                        if (s.utf16Len > 0 && targetUtf16 < u + s.utf16Len) Some((ch, b, u))
-                        else continue(i + 1, b + s.byteLen, u + s.utf16Len)
-                    } else None
-                };
-                match step {
-                    Some((ch, nb, nu)) -> continue(ch, nb, nu),
-                    None -> None,
-                }
-            },
+  for (cur = root, accB = 0, accU = 0) {
+    match cur {
+      SumEmpty -> None,
+      SumLeaf { summary: _, pieces: pieces } -> {
+        let n = immArrayLen(pieces);
+        for (i = 0, b = accB, u = accU) {
+          if (i < n) {
+            let p = immArrayGet(pieces, i);
+            if (p.utf16Len > 0 && targetUtf16 < u + p.utf16Len) Some((p, b, u))
+            else continue(i + 1, b + p.length, u + p.utf16Len)
+          } else None
         }
+      },
+      SumBranch { height: _, summary: _, children: children } -> {
+        let n = immArrayLen(children);
+        let step: Option (SumNode, Int, Int) = for (i = 0, b = accB, u = accU) {
+          if (i < n) {
+            let ch = immArrayGet(children, i);
+            let s = nodeSummary(ch);
+            if (s.utf16Len > 0 && targetUtf16 < u + s.utf16Len) Some((ch, b, u))
+            else continue(i + 1, b + s.byteLen, u + s.utf16Len)
+          } else None
+        };
+        match step {
+          Some((ch, nb, nu)) -> continue(ch, nb, nu),
+          None -> None,
+        }
+      },
     }
+  }
 }
 
 def visitRangeRec(
-    node: SumNode,
-    nodeStart: Int,
-    lo: Int,
-    hi: Int,
-    visitFn: (Piece, Int, Int, Int) -> Void
+  node: SumNode,
+  nodeStart: Int,
+  lo: Int,
+  hi: Int,
+  visitFn: (Piece, Int, Int, Int) -> Void
 ): Void = match node {
-    SumEmpty -> (),
-    SumLeaf { summary: _, pieces: pieces } -> {
-        let n = immArrayLen(pieces);
-        for (i = 0, acc = nodeStart) {
-            if (i < n && acc < hi) {
-                let p = immArrayGet(pieces, i);
-                let pEnd = acc + p.length;
-                if (pEnd > lo) {
-                    let sLo = if (lo > acc) lo - acc else 0;
-                    let sHi = if (hi < pEnd) hi - acc else p.length;
-                    if (sHi > sLo) { visitFn(p, acc, sLo, sHi) }
-                };
-                continue(i + 1, pEnd)
-            } else ()
-        }
-    },
-    SumBranch { height: _, summary: _, children: children } -> {
-        let n = immArrayLen(children);
-        for (i = 0, acc = nodeStart) {
-            if (i < n && acc < hi) {
-                let ch = immArrayGet(children, i);
-                let cLen = (nodeSummary(ch)).byteLen;
-                let cEnd = acc + cLen;
-                if (cEnd > lo) {
-                    visitRangeRec(ch, acc, lo, hi, visitFn)
-                };
-                continue(i + 1, cEnd)
-            } else ()
-        }
-    },
+  SumEmpty -> (),
+  SumLeaf { summary: _, pieces: pieces } -> {
+    let n = immArrayLen(pieces);
+    for (i = 0, acc = nodeStart) {
+      if (i < n && acc < hi) {
+        let p = immArrayGet(pieces, i);
+        let pEnd = acc + p.length;
+        if (pEnd > lo) {
+          let sLo = if (lo > acc) lo - acc else 0;
+          let sHi = if (hi < pEnd) hi - acc else p.length;
+          if (sHi > sLo) { visitFn(p, acc, sLo, sHi) }
+        };
+        continue(i + 1, pEnd)
+      } else ()
+    }
+  },
+  SumBranch { height: _, summary: _, children: children } -> {
+    let n = immArrayLen(children);
+    for (i = 0, acc = nodeStart) {
+      if (i < n && acc < hi) {
+        let ch = immArrayGet(children, i);
+        let cLen = (nodeSummary(ch)).byteLen;
+        let cEnd = acc + cLen;
+        if (cEnd > lo) {
+          visitRangeRec(ch, acc, lo, hi, visitFn)
+        };
+        continue(i + 1, cEnd)
+      } else ()
+    }
+  },
 }
 
 /// Visit strictly the pieces overlapping byte range `[lo, hi)` in O(log N + overlapping pieces).
 /// Calls `visitFn(piece, pieceDocStart, relLo, relHi)` for each overlapping sub-piece.
 pub def sumTreeForEachInRange(
-    root: SumNode,
-    lo: Int,
-    hi: Int,
-    visitFn: (Piece, Int, Int, Int) -> Void
+  root: SumNode,
+  lo: Int,
+  hi: Int,
+  visitFn: (Piece, Int, Int, Int) -> Void
 ): Void = {
-    if (lo < hi) { visitRangeRec(root, 0, lo, hi, visitFn) }
+  if (lo < hi) { visitRangeRec(root, 0, lo, hi, visitFn) }
 }
 
 /// Visit every piece in document order without allocating intermediate arrays.
 /// Callback returns `true` to continue, `false` to abort early (e.g. on I/O error).
 def visitAllRec(node: SumNode, docOff: Cell Int, visitFn: (Piece, Int) -> Bool): Bool = match node {
-    SumEmpty -> true,
-    SumLeaf { summary: _, pieces: pieces } -> {
-        let n = immArrayLen(pieces);
-        for (i = 0) {
-            if (i < n) {
-                let p = immArrayGet(pieces, i);
-                let start = @docOff;
-                docOff <- start + p.length;
-                if (visitFn(p, start)) continue(i + 1) else false
-            } else true
-        }
-    },
-    SumBranch { height: _, summary: _, children: children } -> {
-        let n = immArrayLen(children);
-        for (i = 0) {
-            if (i < n) {
-                if (visitAllRec(immArrayGet(children, i), docOff, visitFn)) continue(i + 1) else false
-            } else true
-        }
-    },
+  SumEmpty -> true,
+  SumLeaf { summary: _, pieces: pieces } -> {
+    let n = immArrayLen(pieces);
+    for (i = 0) {
+      if (i < n) {
+        let p = immArrayGet(pieces, i);
+        let start = @docOff;
+        docOff <- start + p.length;
+        if (visitFn(p, start)) continue(i + 1) else false
+      } else true
+    }
+  },
+  SumBranch { height: _, summary: _, children: children } -> {
+    let n = immArrayLen(children);
+    for (i = 0) {
+      if (i < n) {
+        if (visitAllRec(immArrayGet(children, i), docOff, visitFn)) continue(i + 1) else false
+      } else true
+    }
+  },
 }
 
 pub def sumTreeForEachPiece(root: SumNode, visitFn: (Piece, Int) -> Bool): Bool = {
-    let off = cell 0;
-    visitAllRec(root, off, visitFn)
+  let off = cell 0;
+  visitAllRec(root, off, visitFn)
 }

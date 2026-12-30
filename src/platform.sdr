@@ -14,90 +14,90 @@ extern "tamp_host_modifiers" def tampHostModifiers(): Int32
 pub def hostAltHeld(): Bool = (i32ToInt(tampHostModifiers()) & 1) != 0
 pub def hostShiftHeld(): Bool = (i32ToInt(tampHostModifiers()) & 8) != 0
 pub def hostCtrlOnlyHeld(): Bool = {
-    let m = i32ToInt(tampHostModifiers());
-    (m & 2) != 0 && (m & 4) == 0
+  let m = i32ToInt(tampHostModifiers());
+  (m & 2) != 0 && (m & 4) == 0
 }
 
 /// Return `true` if `--vim` was passed on the command line (`tamp --vim [files...]`).
 pub def cliHasVimFlag(): Bool = {
-    let n = i32ToInt(tampHostArgCount());
-    for (i = 1) {
-        if (i < n) {
-            if (tampHostArgAt(intToI32(i)) == "--vim") true
-            else continue(i + 1)
-        } else false
-    }
+  let n = i32ToInt(tampHostArgCount());
+  for (i = 1) {
+    if (i < n) {
+      if (tampHostArgAt(intToI32(i)) == "--vim") true
+      else continue(i + 1)
+    } else false
+  }
 }
 
 /// Return optional `--select <pattern>` query passed on the command line (`tamp --select foo file.sdr`).
 pub def cliSelectPattern(): String = {
-    let n = i32ToInt(tampHostArgCount());
-    for (i = 1) {
-        if (i + 1 < n) {
-            if (tampHostArgAt(intToI32(i)) == "--select") tampHostArgAt(intToI32(i + 1))
-            else continue(i + 1)
-        } else ""
-    }
+  let n = i32ToInt(tampHostArgCount());
+  for (i = 1) {
+    if (i + 1 < n) {
+      if (tampHostArgAt(intToI32(i)) == "--select") tampHostArgAt(intToI32(i + 1))
+      else continue(i + 1)
+    } else ""
+  }
 }
 
 /// Return optional `--diff <left> <right>` file paths passed on the command line.
 pub def cliDiffPaths(): Option (String, String) = {
-    let n = i32ToInt(tampHostArgCount());
-    for (i = 1) {
-        if (i + 2 < n) {
-            if (tampHostArgAt(intToI32(i)) == "--diff") {
-                let lp = tampHostArgAt(intToI32(i + 1));
-                let rp = tampHostArgAt(intToI32(i + 2));
-                if (strLen(lp) > 0 && strLen(rp) > 0) Some((lp, rp))
-                else continue(i + 1)
-            } else continue(i + 1)
-        } else None
-    }
+  let n = i32ToInt(tampHostArgCount());
+  for (i = 1) {
+    if (i + 2 < n) {
+      if (tampHostArgAt(intToI32(i)) == "--diff") {
+        let lp = tampHostArgAt(intToI32(i + 1));
+        let rp = tampHostArgAt(intToI32(i + 2));
+        if (strLen(lp) > 0 && strLen(rp) > 0) Some((lp, rp))
+        else continue(i + 1)
+      } else continue(i + 1)
+    } else None
+  }
 }
 
 /// Return optional `--filter <pattern>` query passed on the command line (`tamp --filter ERROR app.log`).
 pub def cliFilterPattern(): String = {
-    let n = i32ToInt(tampHostArgCount());
-    for (i = 1) {
-        if (i + 1 < n) {
-            if (tampHostArgAt(intToI32(i)) == "--filter") tampHostArgAt(intToI32(i + 1))
-            else continue(i + 1)
-        } else ""
-    }
+  let n = i32ToInt(tampHostArgCount());
+  for (i = 1) {
+    if (i + 1 < n) {
+      if (tampHostArgAt(intToI32(i)) == "--filter") tampHostArgAt(intToI32(i + 1))
+      else continue(i + 1)
+    } else ""
+  }
 }
 
 /// Return `true` if `--tail` was passed on the command line (`tamp --tail app.log`).
 pub def cliHasTailFlag(): Bool = {
-    let n = i32ToInt(tampHostArgCount());
-    for (i = 1) {
-        if (i < n) {
-            if (tampHostArgAt(intToI32(i)) == "--tail") true
-            else continue(i + 1)
-        } else false
-    }
+  let n = i32ToInt(tampHostArgCount());
+  for (i = 1) {
+    if (i < n) {
+      if (tampHostArgAt(intToI32(i)) == "--tail") true
+      else continue(i + 1)
+    } else false
+  }
 }
 
 /// Return file path arguments passed on the command line (`tamp [--vim] [--tail] [--filter <pat>] [--diff <l> <r>] [--select <pat>] [file1 ...]`),
 /// filtering out Carafe host flags (`--smoke`, `--shot <path>`, `--width <w>`, `--height <h>`, `--click <x> <y>`).
 pub def cliFileArgs(): List String = {
-    let n = i32ToInt(tampHostArgCount());
-    let rev = for (i = 1, acc: List String = Nil) {
-        if (i < n) {
-            let arg = tampHostArgAt(intToI32(i));
-            if (arg == "--smoke" || arg == "--vim" || arg == "--tail" || arg == "--dark" || arg == "--light") {
-                continue(i + 1, acc)
-            } else if (arg == "--shot" || arg == "--width" || arg == "--height" || arg == "--select" || arg == "--filter") {
-                continue(i + 2, acc)
-            } else if (arg == "--click" || arg == "--diff") {
-                continue(i + 3, acc)
-            } else if (strStartsWith(arg, "-psn_")) {
-                continue(i + 1, acc)
-            } else if (strLen(arg) > 0) {
-                continue(i + 1, Cons(arg, acc))
-            } else {
-                continue(i + 1, acc)
-            }
-        } else acc
-    };
-    listRev(rev)
+  let n = i32ToInt(tampHostArgCount());
+  let rev = for (i = 1, acc: List String = Nil) {
+    if (i < n) {
+      let arg = tampHostArgAt(intToI32(i));
+      if (arg == "--smoke" || arg == "--vim" || arg == "--tail" || arg == "--dark" || arg == "--light") {
+        continue(i + 1, acc)
+      } else if (arg == "--shot" || arg == "--width" || arg == "--height" || arg == "--select" || arg == "--filter") {
+        continue(i + 2, acc)
+      } else if (arg == "--click" || arg == "--diff") {
+        continue(i + 3, acc)
+      } else if (strStartsWith(arg, "-psn_")) {
+        continue(i + 1, acc)
+      } else if (strLen(arg) > 0) {
+        continue(i + 1, Cons(arg, acc))
+      } else {
+        continue(i + 1, acc)
+      }
+    } else acc
+  };
+  listRev(rev)
 }
