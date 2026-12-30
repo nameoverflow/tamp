@@ -38,8 +38,8 @@ app: release
 	  '<key>CFBundleName</key><string>Tamp</string>' \
 	  '<key>CFBundleDisplayName</key><string>Tamp</string>' \
 	  '<key>CFBundleIdentifier</key><string>org.sidralang.tamp</string>' \
-	  '<key>CFBundleVersion</key><string>0.1.0</string>' \
-	  '<key>CFBundleShortVersionString</key><string>0.1.0</string>' \
+	  '<key>CFBundleVersion</key><string>0.1.1</string>' \
+	  '<key>CFBundleShortVersionString</key><string>0.1.1</string>' \
 	  '<key>CFBundleExecutable</key><string>tamp</string>' \
 	  '<key>CFBundleIconFile</key><string>AppIcon</string>' \
 	  '<key>CFBundlePackageType</key><string>APPL</string>' \
