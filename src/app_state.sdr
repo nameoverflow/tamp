@@ -19,7 +19,7 @@ use tamp.buffer_kernel.wrapMatchIndex
 use tamp.buffer.{
     TextBuffer, bufFromString, bufOpenFile, bufSaveStreamingAtomic, bufLen, bufLineCount,
     bufVersion, bufIsDirty, bufMarkSaved,
-    bufCursor, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufPasteText, bufInsertNewlineAutoIndent,
+    bufCursor, bufAnchor, bufByteToLine, bufSetPreedit, bufOffsetToLineCol, bufInsertText, bufPasteText, bufInsertNewlineAutoIndent,
     bufBackspace, bufDelete, bufIndentLines, bufUndo, bufRedo,
     bufMoveLeft, bufMoveRight, bufMoveVertical, bufMoveHome, bufMoveEnd,
     bufMoveDocStart, bufMoveDocEnd, bufSelectAll, bufSelectedText, bufSetSelection,
@@ -44,10 +44,23 @@ use tamp.json_tape.{
 }
 use tamp.editor_view.{
     EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible,
-    editorEnsureCaretVisibleEx, editorRevealLineCentered, editorRevealByteCentered,
+    editorEnsureCaretVisibleEx, editorEnsureCaretVisibleFull,
+    editorRevealLineCentered, editorRevealByteCentered,
     editorViewportLineCount
 }
 use tamp.structured_view.{StructuredViewState, structuredStateNew}
+use tamp.filter_lens.{
+    FilterLensState, TailFollowState, filterLensStateNew, tailFollowStateNew,
+    lensIsActive, lensDisplayLineCount, lensApplyFilter, lensExit,
+    lensSyncAfterBufferEdits, lensSrcByteToDispPoint, lensDispPointToSrcByte,
+    lensSelectAllMatches, lensReplaceAllInProjected,
+    tailIsActive, tailStart, tailStop, tailSetFollow, tailPollTick
+}
+use tamp.diff_engine.{
+    DiffSession, diffSessionCreate, diffSyncAfterEdit, diffStepHunk, diffToggleCollapseContext
+}
+use tamp.diff_view.diffScrollToRow
+use carafe.geom.roundInt
 
 pub data ViewMode {
     ModeSource,
@@ -71,6 +84,8 @@ pub data TabDoc {
     buf: TextBuffer,
     vp: EditorViewport,
     vpPretty: VirtualPrettyState,
+    lens: FilterLensState,
+    tail: TailFollowState,
     hlCache: LineHighlightCache,
     structured: StructuredViewState,
     dirty: Signal Bool,
@@ -96,6 +111,17 @@ pub data AppState {
     findMatches: Cell (Vec (Int, Int)),
     findMatchCount: Signal Int,
     findActiveIdx: Signal Int,
+    lensBarOpen: Signal Bool,
+    lensQueryInput: Signal String,
+    lensReplaceInput: Signal String,
+    lensRegexFlag: Signal Bool,
+    lensCaseFlag: Signal Bool,
+    diffSession: Signal (Option DiffSession),
+    diffLeftHlCache: LineHighlightCache,
+    diffRightHlCache: LineHighlightCache,
+    diffDialogOpen: Signal Bool,
+    diffLeftInput: Signal String,
+    diffRightInput: Signal String,
     gotoOpen: Signal Bool,
     gotoQuery: Signal String,
     paletteOpen: Signal Bool,
@@ -106,6 +132,8 @@ pub data AppState {
     imeGen: Cell Int,
     editorActive: Cell Bool,
     findFocus: FocusController,
+    lensFocus: FocusController,
+    diffLeftFocus: FocusController,
     gotoFocus: FocusController,
     pathFocus: FocusController,
 }
@@ -140,6 +168,8 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
         buf: buf,
         vp: editorViewportNew(),
         vpPretty: virtualPrettyStateNew(),
+        lens: filterLensStateNew(),
+        tail: tailFollowStateNew(),
         hlCache: lineHighlightCacheNew(),
         structured: structuredStateNew(),
         dirty: signal(false),
@@ -171,6 +201,17 @@ pub def appStateNew(): AppState = {
         findMatches: cell vecNew(),
         findMatchCount: signal(0),
         findActiveIdx: signal(-1),
+        lensBarOpen: signal(false),
+        lensQueryInput: signal(""),
+        lensReplaceInput: signal(""),
+        lensRegexFlag: signal(false),
+        lensCaseFlag: signal(false),
+        diffSession: signal(None),
+        diffLeftHlCache: lineHighlightCacheNew(),
+        diffRightHlCache: lineHighlightCacheNew(),
+        diffDialogOpen: signal(false),
+        diffLeftInput: signal(""),
+        diffRightInput: signal(""),
         gotoOpen: signal(false),
         gotoQuery: signal(""),
         paletteOpen: signal(false),
@@ -181,6 +222,8 @@ pub def appStateNew(): AppState = {
         imeGen: cell 1,
         editorActive: cell true,
         findFocus: focusController(),
+        lensFocus: focusController(),
+        diffLeftFocus: focusController(),
         gotoFocus: focusController(),
         pathFocus: focusController(),
     }
@@ -242,11 +285,264 @@ pub def appSyncTabMetrics(app: AppState, tab: TabDoc): Void = {
     let _ = setEq(tab.byteSize, bufLen(tab.buf));
     let _ = setEq(tab.lineCount, bufLineCount(tab.buf));
     let _ = setEq(app.cursorCount, bufSelectionCount(tab.buf));
+    lensSyncAfterBufferEdits(tab.lens, tab.buf);
     app.imeGen <- @(app.imeGen) + 1;
     editorBumpPaint(tab.vp);
     if (peek(app.findOpen)) {
         appRunFind(app)
     }
+}
+
+// ============================================================================
+// Wave 2C: Editable Live Filter Lens, `tail -f`, and Side-by-Side Diff Actions
+// ============================================================================
+
+pub def appOpenFilterLens(app: AppState): Void = {
+    set(app.findOpen, false);
+    set(app.gotoOpen, false);
+    set(app.lensBarOpen, true);
+    app.editorActive <- false;
+    match appActiveTab(app) {
+        Some(tab) -> {
+            let sel = bufSelectedText(tab.buf);
+            if (strLen(sel) > 0 && strLen(sel) < 120) {
+                set(app.lensQueryInput, sel)
+            } else if (strLen(peek(tab.lens.query)) > 0) {
+                set(app.lensQueryInput, peek(tab.lens.query))
+            }
+        },
+        None -> (),
+    };
+    focusInput(app.lensFocus)
+}
+
+pub def appApplyFilterLens(app: AppState): Int = match appActiveTab(app) {
+    None -> 0,
+    Some(tab) -> {
+        let q = peek(app.lensQueryInput);
+        let isRx = peek(app.lensRegexFlag);
+        let cs = peek(app.lensCaseFlag);
+        if (strLen(q) == 0) {
+            lensExit(tab.lens);
+            tab.vp.scrollY <- 0.0;
+            editorBumpPaint(tab.vp);
+            0
+        } else {
+            match lensApplyFilter(tab.lens, tab.buf, q, isRx, cs) {
+                Err(msg) -> {
+                    appNotifyError(app, "Filter regex error: " + msg);
+                    0
+                },
+                Ok(cnt) -> {
+                    set(app.lensBarOpen, true);
+                    tab.vp.scrollY <- 0.0;
+                    tab.vp.scrollX <- 0.0;
+                    if (cnt > 0) {
+                        let firstOff = lensDispPointToSrcByte(tab.lens, tab.buf, 0, 0);
+                        bufSetSelection(tab.buf, firstOff, firstOff)
+                    };
+                    app.editorActive <- true;
+                    appSyncTabMetrics(app, tab);
+                    appNotifySuccess(
+                        app,
+                        "Filter Lens: " + intToStr(cnt) + " / " + intToStr(bufLineCount(tab.buf)) + " lines matched"
+                    );
+                    cnt
+                },
+            }
+        }
+    },
+}
+
+pub def appExitFilterLens(app: AppState): Void = {
+    set(app.lensBarOpen, false);
+    app.editorActive <- true;
+    match appActiveTab(app) {
+        Some(tab) -> {
+            if (lensIsActive(tab.lens)) {
+                lensExit(tab.lens);
+                let curLine = bufByteToLine(tab.buf, bufCursor(tab.buf));
+                editorRevealLineCentered(tab.buf, tab.vp, curLine);
+                appSyncTabMetrics(app, tab)
+            }
+        },
+        None -> (),
+    }
+}
+
+pub def appLensSelectAllMatches(app: AppState): Int = match appActiveTab(app) {
+    None -> 0,
+    Some(tab) -> {
+        if (!lensIsActive(tab.lens)) 0
+        else {
+            let n = lensSelectAllMatches(
+                tab.lens, tab.buf, peek(tab.lens.query), peek(tab.lens.useRegex), peek(tab.lens.caseSensitive)
+            );
+            appSyncTabMetrics(app, tab);
+            appNotify(app, "Selected " + intToStr(n) + " matches across filtered lines");
+            n
+        }
+    },
+}
+
+pub def appLensReplaceAll(app: AppState): Int = match appActiveTab(app) {
+    None -> 0,
+    Some(tab) -> {
+        if (!lensIsActive(tab.lens)) 0
+        else {
+            let q = peek(tab.lens.query);
+            let repl = peek(app.lensReplaceInput);
+            let n = lensReplaceAllInProjected(
+                tab.lens, tab.buf, q, repl, peek(tab.lens.useRegex), peek(tab.lens.caseSensitive)
+            );
+            appSyncTabMetrics(app, tab);
+            appNotifySuccess(app, "Replaced " + intToStr(n) + " matches in Filter Lens (1 Undo step)");
+            n
+        }
+    },
+}
+
+pub def appToggleTailMode(app: AppState): Bool = match appActiveTab(app) {
+    None -> false,
+    Some(tab) -> {
+        if (tailIsActive(tab.tail)) {
+            tailStop(tab.tail);
+            appNotify(app, "Live tail stopped");
+            false
+        } else {
+            let p = peek(tab.filePath);
+            match tailStart(tab.tail, p, tab.buf) {
+                Err(msg) -> {
+                    appNotifyError(app, "Tail failed: " + msg);
+                    false
+                },
+                Ok(_) -> {
+                    let _ = appPollTailTabs(app);
+                    appNotifySuccess(app, "Live tail -f active (Following)");
+                    true
+                },
+            }
+        }
+    },
+}
+
+pub def appToggleTailFollow(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        if (tailIsActive(tab.tail)) {
+            let next = !peek(tab.tail.followTail);
+            tailSetFollow(tab.tail, next);
+            appNotify(app, if (next) "Tail: Following bottom" else "Tail: Paused scroll")
+        }
+    },
+}
+
+/// Poll all tabs with active `tail -f`, incrementally appending new disk bytes and updating scroll/lens.
+pub def appPollTailTabs(app: AppState): Int = {
+    let totalAdded = cell 0;
+    let activeId = peek(app.activeTabId);
+    for tab in peek(app.tabs) {
+        if (tailIsActive(tab.tail)) {
+            let r = @(tab.vp.lastRect);
+            let vpH = if (r.h > 40.0) roundInt(r.h) else 600;
+            let lh = roundInt(@(tab.vp.lineHeight));
+            let res = tailPollTick(tab.tail, tab.buf, tab.lens, roundInt(@(tab.vp.scrollY)), lh, vpH);
+            if (res.eventKind != 0) {
+                tab.vp.scrollY <- intToFloat(res.nextScrollY);
+                totalAdded <- @totalAdded + res.bytesDelta;
+                if (tab.id == activeId) {
+                    appSyncTabMetrics(app, tab)
+                } else {
+                    let _ = setEq(tab.byteSize, bufLen(tab.buf));
+                    let _ = setEq(tab.lineCount, bufLineCount(tab.buf));
+                    let _ = setEq(tab.docVersion, bufVersion(tab.buf));
+                    ()
+                }
+            }
+        }
+    };
+    @totalAdded
+}
+
+pub def appOpenDiffDialog(app: AppState): Void = {
+    match appActiveTab(app) {
+        Some(tab) -> {
+            let p = peek(tab.filePath);
+            if (strLen(p) > 0) { set(app.diffLeftInput, p) }
+        },
+        None -> (),
+    };
+    set(app.diffDialogOpen, true);
+    app.editorActive <- false;
+    focusInput(app.diffLeftFocus)
+}
+
+pub def appOpenDiffBuffers(
+    app: AppState,
+    leftTitle: String,
+    leftPath: String,
+    leftBuf: TextBuffer,
+    rightTitle: String,
+    rightPath: String,
+    rightBuf: TextBuffer
+): DiffSession = {
+    let ds = diffSessionCreate(
+        leftTitle, leftPath, detectLanguage(leftPath), leftBuf,
+        rightTitle, rightPath, detectLanguage(rightPath), rightBuf
+    );
+    set(app.diffSession, Some(ds));
+    set(app.diffDialogOpen, false);
+    app.editorActive <- true;
+    ds
+}
+
+pub def appOpenDiffPaths(app: AppState, rawLeft: String, rawRight: String): Bool = {
+    let lp = strTrim(rawLeft);
+    let rp = strTrim(rawRight);
+    if (strLen(lp) == 0 || strLen(rp) == 0) {
+        appNotifyError(app, "Provide both left and right file paths for Diff");
+        false
+    } else match bufOpenFile(lp) {
+        Err(e) -> { appNotifyError(app, "Left diff open failed: " + e); false },
+        Ok(lBuf) -> match bufOpenFile(rp) {
+            Err(e) -> { appNotifyError(app, "Right diff open failed: " + e); false },
+            Ok(rBuf) -> {
+                let lBase = pathBasename(lp);
+                let rBase = pathBasename(rp);
+                let ds = appOpenDiffBuffers(
+                    app,
+                    if (strLen(lBase) > 0) lBase else lp, lp, lBuf,
+                    if (strLen(rBase) > 0) rBase else rp, rp, rBuf
+                );
+                appNotifySuccess(
+                    app,
+                    "Diff ready: " + intToStr(peek(ds.hunkCount)) + " hunks in " + intToStr(peek(ds.lastDiffMs)) + " ms"
+                );
+                true
+            },
+        },
+    }
+}
+
+pub def appCloseDiff(app: AppState): Void = {
+    set(app.diffSession, None);
+    app.editorActive <- true
+}
+
+pub def appDiffStepHunk(app: AppState, delta: Int): Void = match peek(app.diffSession) {
+    None -> (),
+    Some(ds) -> {
+        let row = diffStepHunk(ds, delta);
+        if (row >= 0) { diffScrollToRow(ds, row, 640.0) }
+    },
+}
+
+pub def appDiffToggleCollapse(app: AppState): Void = match peek(app.diffSession) {
+    None -> (),
+    Some(ds) -> {
+        let on = diffToggleCollapseContext(ds);
+        appNotify(app, if (on) "Collapsed unchanged context" else "Expanded all context lines")
+    },
 }
 
 pub def appToggleVimMode(app: AppState): Void = {
@@ -662,12 +958,15 @@ pub def appOpenGoto(app: AppState): Void = {
 }
 
 pub def appCloseBars(app: AppState): Bool = {
-    let anyOpen = peek(app.findOpen) || peek(app.gotoOpen) || peek(app.paletteOpen) || peek(app.pathDialogMode) != 0;
+    let anyOpen = peek(app.findOpen) || peek(app.gotoOpen) || peek(app.paletteOpen)
+        || peek(app.pathDialogMode) != 0 || peek(app.diffDialogOpen) || peek(app.lensBarOpen);
     if (anyOpen) {
         set(app.findOpen, false);
         set(app.gotoOpen, false);
         set(app.paletteOpen, false);
         set(app.pathDialogMode, 0);
+        set(app.diffDialogOpen, false);
+        if (peek(app.lensBarOpen)) { appExitFilterLens(app) };
         app.findMatches <- vecNew();
         let _ = setEq(app.findMatchCount, 0);
         let _ = setEq(app.findActiveIdx, -1);
@@ -739,7 +1038,7 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
         }
     } else if (key == "f" || key == "F") {
         app.chordCmdK <- false;
-        appOpenFind(app);
+        if (shift) { appOpenFilterLens(app) } else { appOpenFind(app) };
         true
     } else if (key == "g" || key == "G") {
         app.chordCmdK <- false;
@@ -794,10 +1093,71 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
     }
 }
 
-/// Handle editing keys directly on the active GPU editor buffer (with Vim Mode + Multi-Select support).
+/// Handle editing keys directly on the active GPU editor buffer (with Side-by-Side Diff,
+/// Filter Lens, Vim Mode, and Multi-Select support).
 pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: Bool, cmd: Bool): Bool = {
     if (appHandleGlobalShortcut(app, key, shift, ctrlOnly, cmd)) true
-    else match appActiveTab(app) {
+    else match peek(app.diffSession) {
+        Some(ds) -> {
+            let side = peek(ds.focusedSide);
+            let buf = if (side == 0) ds.leftBuf else ds.rightBuf;
+            if (key == "Escape") {
+                if (!appCloseBars(app)) { appCloseDiff(app) };
+                true
+            } else if (key == "F7") {
+                appDiffStepHunk(app, if (shift) -1 else 1);
+                true
+            } else {
+                let handled = if (cmd && (key == "z" || key == "Z")) {
+                    let _ = if (shift) bufRedo(buf) else bufUndo(buf);
+                    true
+                } else if (cmd && (key == "y" || key == "Y")) {
+                    let _ = bufRedo(buf);
+                    true
+                } else if (cmd && (key == "c" || key == "C")) {
+                    let sel = bufSelectedText(buf);
+                    if (strLen(sel) > 0) { copyText(sel) };
+                    true
+                } else if (cmd && (key == "x" || key == "X")) {
+                    let sel = bufSelectedText(buf);
+                    if (strLen(sel) > 0) { copyText(sel); bufInsertText(buf, "") };
+                    true
+                } else if (cmd && (key == "v" || key == "V")) {
+                    pasteText(pasted -> {
+                        if (strLen(pasted) > 0) {
+                            bufPasteText(buf, pasted);
+                            let _ = diffSyncAfterEdit(ds);
+                            ()
+                        }
+                    });
+                    true
+                } else if (key == "Backspace") {
+                    bufBackspace(buf); true
+                } else if (key == "Delete") {
+                    bufDelete(buf); true
+                } else if (key == "Enter") {
+                    bufInsertNewlineAutoIndent(buf); true
+                } else if (key == "ArrowLeft") {
+                    bufMoveLeft(buf, shift); true
+                } else if (key == "ArrowRight") {
+                    bufMoveRight(buf, shift); true
+                } else if (key == "ArrowUp") {
+                    bufMoveVertical(buf, -1, shift); true
+                } else if (key == "ArrowDown") {
+                    bufMoveVertical(buf, 1, shift); true
+                } else if (key == "Home") {
+                    bufMoveHome(buf, shift); true
+                } else if (key == "End") {
+                    bufMoveEnd(buf, shift); true
+                } else false;
+                if (handled) {
+                    let _ = diffSyncAfterEdit(ds);
+                    set(ds.paintTick, peek(ds.paintTick) + 1)
+                };
+                handled
+            }
+        },
+        None -> match appActiveTab(app) {
         None -> if (key == "Escape") appCloseBars(app) else false,
         Some(tab) -> {
             let buf = tab.buf;
@@ -881,7 +1241,12 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                     bufMoveRight(buf, shift);
                     true
                 } else if (key == "ArrowUp") {
-                    if (vpIsActive(tab.vpPretty)) {
+                    if (lensIsActive(tab.lens)) {
+                        let (_, dr, relB) = lensSrcByteToDispPoint(tab.lens, buf, bufCursor(buf));
+                        let targetR = if (dr > 0) dr - 1 else 0;
+                        let off = lensDispPointToSrcByte(tab.lens, buf, targetR, relB);
+                        bufSetSelection(buf, if (shift) bufAnchor(buf) else off, off)
+                    } else if (vpIsActive(tab.vpPretty)) {
                         match vpCurrentTape(tab.vpPretty) {
                             Some(tape) -> {
                                 let (dl, dc) = vpSrcByteToDisplayLineCol(tab.vpPretty, tape, bufCursor(buf));
@@ -896,7 +1261,13 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                     };
                     true
                 } else if (key == "ArrowDown") {
-                    if (vpIsActive(tab.vpPretty)) {
+                    if (lensIsActive(tab.lens)) {
+                        let cnt = lensDisplayLineCount(tab.lens);
+                        let (_, dr, relB) = lensSrcByteToDispPoint(tab.lens, buf, bufCursor(buf));
+                        let targetR = if (dr + 1 < cnt) dr + 1 else if (cnt > 0) cnt - 1 else 0;
+                        let off = lensDispPointToSrcByte(tab.lens, buf, targetR, relB);
+                        bufSetSelection(buf, if (shift) bufAnchor(buf) else off, off)
+                    } else if (vpIsActive(tab.vpPretty)) {
                         match vpCurrentTape(tab.vpPretty) {
                             Some(tape) -> {
                                 let lc = vpDisplayLineCount(tab.vpPretty);
@@ -954,12 +1325,13 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                 } else false;
 
                 if (handled) {
-                    editorEnsureCaretVisibleEx(buf, tab.vp, tab.vpPretty);
+                    editorEnsureCaretVisibleFull(buf, tab.vp, tab.vpPretty, tab.lens);
                     appSyncTabMetrics(app, tab)
                 };
                 handled
             }
         },
+    }
     }
 }
 
@@ -968,20 +1340,29 @@ pub def appHandleEditorKey(app: AppState, key: String, shift: Bool, cmd: Bool): 
 
 pub def appHandleEditorText(app: AppState, txt: String): Void = {
     if (strLen(txt) > 0) {
-        if (vimIsEnabled(app.vim) && vimCurrentMode(app.vim) != VimInsert) {
-            let _ = appHandleEditorKeyEx(app, txt, false, false, false);
-            ()
-        } else match appActiveTab(app) {
-            Some(tab) -> {
-                tab.vp.interacted <- true;
-                tab.vp.highlightLine <- -1;
-                bufSetPreedit(tab.buf, "");
-                bufInsertText(tab.buf, txt);
-                vimRecordInsertText(app.vim, txt);
-                editorEnsureCaretVisibleEx(tab.buf, tab.vp, tab.vpPretty);
-                appSyncTabMetrics(app, tab)
+        match peek(app.diffSession) {
+            Some(ds) -> {
+                let buf = if (peek(ds.focusedSide) == 0) ds.leftBuf else ds.rightBuf;
+                bufSetPreedit(buf, "");
+                bufInsertText(buf, txt);
+                let _ = diffSyncAfterEdit(ds);
+                set(ds.paintTick, peek(ds.paintTick) + 1)
             },
-            None -> (),
+            None -> if (vimIsEnabled(app.vim) && vimCurrentMode(app.vim) != VimInsert) {
+                let _ = appHandleEditorKeyEx(app, txt, false, false, false);
+                ()
+            } else match appActiveTab(app) {
+                Some(tab) -> {
+                    tab.vp.interacted <- true;
+                    tab.vp.highlightLine <- -1;
+                    bufSetPreedit(tab.buf, "");
+                    bufInsertText(tab.buf, txt);
+                    vimRecordInsertText(app.vim, txt);
+                    editorEnsureCaretVisibleFull(tab.buf, tab.vp, tab.vpPretty, tab.lens);
+                    appSyncTabMetrics(app, tab)
+                },
+                None -> (),
+            },
         }
     }
 }

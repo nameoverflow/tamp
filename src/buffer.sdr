@@ -9,7 +9,13 @@
 
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
-use std.bytes.{Bytes, ImmBytes, bytesNew, bytesLen, bytesGet, bytesPushByte, bytesPushStr, bytesToString, bytesSliceToString}
+use std.bytes.{
+    Bytes, ImmBytes, bytesNew, bytesWithCap, bytesClear, bytesLen, bytesGet,
+    bytesPushByte, bytesPushStr, bytesPushImmSlice, bytesToString, bytesSliceToString,
+    bytesFreeze, immBytesLen, immBytesGet, immBytesSliceToString
+}
+use std.bits.{popCount, trailingZeros}
+use std.simd.{U8x16, splat, (==~), simdLoadImmBytes4x16, simdU8x16Bitmask}
 use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush}
 use std.list.listRev
 use std.str.isIdentContByte
@@ -33,7 +39,7 @@ use tamp.sumtree_kernel.{
     sumSplitRemainder, utf16CountFromBytes, advanceMultiCursorOffset
 }
 use tamp.sumtree.{
-    TextSummary, PieceSource, SrcOrig, SrcAdd, Piece, SumNode, SumEmpty,
+    TextSummary, PieceSource, SrcOrig, SrcAdd, SrcTail, Piece, SumNode, SumEmpty,
     nodeSummary, nodeHeight, sumTreePieceCount, sumTreeFromPiecesVec,
     sumTreeSinglePiece, sumTreeConcat, sumTreeSplitAtByte, sumTreeTryCoalesceInsert,
     sumTreeFindPieceAtByte, sumTreeFindPieceAtNewline, sumTreeFindPieceAtUtf16,
@@ -72,6 +78,7 @@ pub data TextBuffer {
     orig: OrigBacking,
     origImm: Option ImmBytes,
     addBuf: Bytes,
+    tailSegs: Vec ImmBytes,
     root: Cell SumNode,
     version: Cell Int,
     savedVersion: Cell Int,
@@ -88,7 +95,126 @@ pub data TextBuffer {
 }
 
 // ============================================================================
-// Low-Level Backing Helpers (Zero-Copy `OrigStr` / `OrigMmap` / `addBuf`)
+// Pure-Sidra Hardware SIMD Helpers for Zero-Copy `ImmBytes` (`SrcTail` segments)
+// ============================================================================
+
+/// 100% pure-Sidra 64-byte SIMD newline & UTF-16 code-unit counter over `ImmBytes`.
+pub def immBytesCountNlU16Simd(ib: ImmBytes, off: Int, count: Int): (Int, Int) = {
+    let total = immBytesLen(ib);
+    if (count <= 0 || off < 0 || off >= total) (0, 0)
+    else {
+        let avail = total - off;
+        let len = if (count < avail) count else avail;
+        let end = off + len;
+        let vNl: U8x16 = splat(10);
+        let vMaskC0: U8x16 = splat(192);
+        let vCont: U8x16 = splat(128);
+        let vMaskF0: U8x16 = splat(240);
+        let vLead4: U8x16 = splat(240);
+        let (i1, nl1, cont1, lead41) = for (i = off, nl = 0, cont = 0, lead4 = 0) {
+            if (i + 64 <= end) {
+                let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+                let mNl = simdU8x16Bitmask(v0 ==~ vNl)
+                        | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+                        | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+                        | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+                let nextNl = if (mNl != 0) nl + popCount(mNl) else nl;
+                let mCont = simdU8x16Bitmask((v0 & vMaskC0) ==~ vCont)
+                          | (simdU8x16Bitmask((v1 & vMaskC0) ==~ vCont) << 16)
+                          | (simdU8x16Bitmask((v2 & vMaskC0) ==~ vCont) << 32)
+                          | (simdU8x16Bitmask((v3 & vMaskC0) ==~ vCont) << 48);
+                let nextCont = if (mCont != 0) cont + popCount(mCont) else cont;
+                let mL4 = simdU8x16Bitmask((v0 & vMaskF0) ==~ vLead4)
+                        | (simdU8x16Bitmask((v1 & vMaskF0) ==~ vLead4) << 16)
+                        | (simdU8x16Bitmask((v2 & vMaskF0) ==~ vLead4) << 32)
+                        | (simdU8x16Bitmask((v3 & vMaskF0) ==~ vLead4) << 48);
+                let nextL4 = if (mL4 != 0) lead4 + popCount(mL4) else lead4;
+                continue(i + 64, nextNl, nextCont, nextL4)
+            } else (i, nl, cont, lead4)
+        };
+        let (nl2, cont2, lead42) = for (i = i1, nl = nl1, cont = cont1, lead4 = lead41) {
+            if (i < end) {
+                let b = immBytesGet(ib, i) & 255;
+                let nextNl = if (b == 10) nl + 1 else nl;
+                let nextCont = if ((b & 192) == 128) cont + 1 else cont;
+                let nextL4 = if ((b & 192) != 128 && (b & 240) == 240) lead4 + 1 else lead4;
+                continue(i + 1, nextNl, nextCont, nextL4)
+            } else (nl, cont, lead4)
+        };
+        (nl2, utf16CountFromBytes(len, cont2, lead42))
+    }
+}
+
+/// 100% pure-Sidra 64-byte SIMD `nth` newline finder (0-based `nth`) inside `ImmBytes[off .. off + count)`.
+/// Returns relative byte offset of that `\n`, or `count` if fewer than `nth + 1` newlines exist.
+pub def immBytesFindNthNlSimd(ib: ImmBytes, off: Int, count: Int, nth: Int): Int = {
+    let total = immBytesLen(ib);
+    if (count <= 0 || off < 0 || off >= total || nth < 0) 0
+    else {
+        let avail = total - off;
+        let len = if (count < avail) count else avail;
+        let end = off + len;
+        let vNl: U8x16 = splat(10);
+        let (i1, seen1, res1) = for (i = off, seen = 0, res = len) {
+            if (i + 64 <= end && res == len) {
+                let (v0, v1, v2, v3) = simdLoadImmBytes4x16(ib, i);
+                let m = simdU8x16Bitmask(v0 ==~ vNl)
+                      | (simdU8x16Bitmask(v1 ==~ vNl) << 16)
+                      | (simdU8x16Bitmask(v2 ==~ vNl) << 32)
+                      | (simdU8x16Bitmask(v3 ==~ vNl) << 48);
+                if (m != 0) {
+                    let pc = popCount(m);
+                    if (seen + pc > nth) {
+                        let found = for (bits = m, k = seen) {
+                            if (bits != 0) {
+                                let tz = trailingZeros(bits);
+                                if (k == nth) (i - off) + tz
+                                else continue(bits & (bits - 1), k + 1)
+                            } else len
+                        };
+                        continue(i + 64, seen + pc, found)
+                    } else {
+                        continue(i + 64, seen + pc, res)
+                    }
+                } else {
+                    continue(i + 64, seen, res)
+                }
+            } else (i, seen, res)
+        };
+        for (i = i1, seen = seen1, res = res1) {
+            if (i < end && res == len) {
+                if ((immBytesGet(ib, i) & 255) == 10) {
+                    if (seen == nth) i - off
+                    else continue(i + 1, seen + 1, res)
+                } else {
+                    continue(i + 1, seen, res)
+                }
+            } else res
+        }
+    }
+}
+
+def immBytesUtf16ToByte(ib: ImmBytes, off: Int, count: Int, targetU16: Int): Int = {
+    let total = immBytesLen(ib);
+    if (count <= 0 || off < 0 || off >= total || targetU16 <= 0) 0
+    else {
+        let avail = total - off;
+        let len = if (count < avail) count else avail;
+        for (i = 0, u16 = 0) {
+            if (i < len && u16 < targetU16) {
+                let b = immBytesGet(ib, off + i) & 255;
+                if (b < 128) continue(i + 1, u16 + 1)
+                else if (b < 192) continue(i + 1, u16)
+                else if (b < 224) continue(i + (if (i + 2 <= len) 2 else len - i), u16 + 1)
+                else if (b < 240) continue(i + (if (i + 3 <= len) 3 else len - i), u16 + 1)
+                else continue(i + (if (i + 4 <= len) 4 else len - i), u16 + 2)
+            } else i
+        }
+    }
+}
+
+// ============================================================================
+// Low-Level Backing Helpers (Zero-Copy `OrigStr` / `OrigMmap` / `addBuf` / `tailSegs`)
 // ============================================================================
 
 def backingByteAt(buf: TextBuffer, src: PieceSource, absOff: Int): Int = match src {
@@ -97,6 +223,10 @@ def backingByteAt(buf: TextBuffer, src: PieceSource, absOff: Int): Int = match s
         OrigMmap(mf) -> mmapFileByteAt(mf, absOff),
     },
     SrcAdd -> if (absOff >= 0 && absOff < bytesLen(buf.addBuf)) bytesGet(buf.addBuf, absOff) & 255 else 0,
+    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+        Some(ib) -> if (absOff >= 0 && absOff < immBytesLen(ib)) immBytesGet(ib, absOff) & 255 else 0,
+        None -> 0,
+    },
 }
 
 def backingCountNlU16(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int): (Int, Int) = {
@@ -121,6 +251,10 @@ def backingCountNlU16(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int
             OrigMmap(mf) -> mmapFileCountNlU16(mf, absOff, count),
         },
         SrcAdd -> simdBytesCountNlU16(buf.addBuf, absOff, count),
+        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+            Some(ib) -> immBytesCountNlU16Simd(ib, absOff, count),
+            None -> (0, 0),
+        },
     }
 }
 
@@ -147,6 +281,10 @@ def backingFindNthNl(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int,
             OrigMmap(mf) -> mmapFileFindNthNl(mf, absOff, count, nth),
         },
         SrcAdd -> simdBytesFindNthNl(buf.addBuf, absOff, count, nth),
+        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+            Some(ib) -> immBytesFindNthNlSimd(ib, absOff, count, nth),
+            None -> 0,
+        },
     }
 
 def backingUtf16ToByte(buf: TextBuffer, src: PieceSource, absOff: Int, count: Int, targetU16: Int): Int =
@@ -156,6 +294,10 @@ def backingUtf16ToByte(buf: TextBuffer, src: PieceSource, absOff: Int, count: In
             OrigMmap(mf) -> mmapFileUtf16ToByte(mf, absOff, count, targetU16),
         },
         SrcAdd -> simdBytesUtf16ToByte(buf.addBuf, absOff, count, targetU16),
+        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+            Some(ib) -> immBytesUtf16ToByte(ib, absOff, count, targetU16),
+            None -> 0,
+        },
     }
 
 def backingPushSlice(buf: TextBuffer, dst: Bytes, src: PieceSource, absOff: Int, count: Int): Void = {
@@ -166,6 +308,10 @@ def backingPushSlice(buf: TextBuffer, dst: Bytes, src: PieceSource, absOff: Int,
                 OrigMmap(mf) -> mmapFileCopyIntoBytes(mf, absOff, count, dst),
             },
             SrcAdd -> bytesPushStr(dst, bytesSliceToString(buf.addBuf, absOff, count)),
+            SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+                Some(ib) -> bytesPushImmSlice(dst, ib, absOff, count),
+                None -> (),
+            },
         }
     }
 }
@@ -178,6 +324,10 @@ def backingSliceToString(buf: TextBuffer, src: PieceSource, absOff: Int, count: 
             OrigMmap(mf) -> mmapFileSliceToString(mf, absOff, count),
         },
         SrcAdd -> bytesSliceToString(buf.addBuf, absOff, count),
+        SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+            Some(ib) -> immBytesSliceToString(ib, absOff, count),
+            None -> "",
+        },
     }
 }
 
@@ -238,6 +388,7 @@ def makeBufferFromBacking(orig: OrigBacking, origImm: Option ImmBytes, root: Sum
         orig: orig,
         origImm: origImm,
         addBuf: bytesNew(),
+        tailSegs: vecNew(),
         root: cell root,
         version: cell 0,
         savedVersion: cell 0,
@@ -340,6 +491,7 @@ pub def bufSaveStreamingAtomic(buf: TextBuffer, path: String): Result Void Strin
         Err(msg) -> Err(msg),
         Ok(writer) -> {
             let errMsg = cell "";
+            let tailScratch = bytesWithCap(65536);
             let ok = sumTreeForEachPiece(@(buf.root), (p, _) -> {
                 let res = match p.src {
                     SrcOrig -> match buf.orig {
@@ -347,6 +499,24 @@ pub def bufSaveStreamingAtomic(buf: TextBuffer, path: String): Result Void Strin
                         OrigMmap(mf) -> streamSaveWriteMmap(writer, mf, p.start, p.length),
                     },
                     SrcAdd -> streamSaveWriteBytes(writer, buf.addBuf, p.start, p.length),
+                    SrcTail(segIdx) -> match vecGet(buf.tailSegs, segIdx) {
+                        None -> Ok(()),
+                        Some(ib) -> {
+                            let end = p.start + p.length;
+                            for (off = p.start) {
+                                if (off < end) {
+                                    let rem = end - off;
+                                    let take = if (rem > 65536) 65536 else rem;
+                                    bytesClear(tailScratch);
+                                    bytesPushImmSlice(tailScratch, ib, off, take);
+                                    match streamSaveWriteBytes(writer, tailScratch, 0, take) {
+                                        Ok(_) -> continue(off + take),
+                                        Err(e) -> Err(e),
+                                    }
+                                } else Ok(())
+                            }
+                        },
+                    },
                 };
                 match res {
                     Ok(_) -> true,
@@ -389,8 +559,145 @@ pub def bufSelectionsVec(buf: TextBuffer): Vec Selection = @(buf.selections)
 pub def bufSelectionCount(buf: TextBuffer): Int = vecLen(@(buf.selections))
 pub def bufHasMultiCursor(buf: TextBuffer): Bool = vecLen(@(buf.selections)) > 1
 pub def bufIsMmapBacked(buf: TextBuffer): Bool = match buf.orig { OrigMmap(_) -> true, OrigStr(_) -> false }
-pub def bufIsUnmodifiedOrig(buf: TextBuffer): Bool = @(buf.version) == 0
+pub def bufIsUnmodifiedOrig(buf: TextBuffer): Bool = @(buf.version) == 0 && vecLen(buf.tailSegs) == 0
 pub def bufForEachPiece(buf: TextBuffer, f: (Piece, Int) -> Bool): Bool = sumTreeForEachPiece(@(buf.root), f)
+pub def bufTailSegment(buf: TextBuffer, segIdx: Int): Option ImmBytes = vecGet(buf.tailSegs, segIdx)
+pub def bufOrigImmBytes(buf: TextBuffer): Option ImmBytes = buf.origImm
+
+/// Append a zero-copy read-only `ImmBytes` segment (e.g. from `tail -f` burst `mmapBytes` slice)
+/// to the SumTree tail in O(log N + chunks) using 100% pure-Sidra SIMD 64KB chunk scanning.
+/// Preserves cursor/selections untouched and keeps the buffer clean if it had no user edits.
+pub def bufAppendTailImm(buf: TextBuffer, seg: ImmBytes): Int = {
+    let segLen = immBytesLen(seg);
+    if (segLen <= 0) 0
+    else {
+        let wasClean = !bufIsDirty(buf);
+        let oldLen = bufLen(buf);
+        let oldLines = bufLineCount(buf);
+        let segIdx = vecLen(buf.tailSegs);
+        vecPush(buf.tailSegs, seg);
+        let ps: Vec Piece = vecNew();
+        for (off = 0) {
+            if (off < segLen) {
+                let rem = segLen - off;
+                let clen = if (rem > 65536) 65536 else rem;
+                let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
+                vecPush(ps, Piece {
+                    src: SrcTail(segIdx),
+                    start: off,
+                    length: clen,
+                    newlines: nl,
+                    utf16Len: u16,
+                });
+                continue(off + clen)
+            }
+        };
+        let tailTree = sumTreeFromPiecesVec(ps);
+        buf.root <- sumTreeConcat(@(buf.root), tailTree);
+        let nextVer = @(buf.version) + 1;
+        buf.version <- nextVer;
+        if (wasClean) { buf.savedVersion <- nextVer };
+        let newLines = bufLineCount(buf);
+        recordEditDelta(buf, EditDelta {
+            version: nextVer,
+            startByte: oldLen,
+            oldEndByte: oldLen,
+            newEndByte: oldLen + segLen,
+            startLine: if (oldLines > 0) oldLines - 1 else 0,
+            oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+            newEndLine: if (newLines > 0) newLines - 1 else 0,
+        });
+        segLen
+    }
+}
+
+/// Append a small `Bytes` trickle chunk (e.g. from `tail -f` `pread`) to the SumTree tail.
+/// Uses `SrcAdd` when `< 64KB` so adjacent trickle appends coalesce automatically inside SumTree leaves!
+pub def bufAppendTailBytes(buf: TextBuffer, chunk: Bytes): Int = {
+    let n = bytesLen(chunk);
+    if (n <= 0) 0
+    else if (n >= 65536) {
+        bufAppendTailImm(buf, bytesFreeze(chunk))
+    } else {
+        let wasClean = !bufIsDirty(buf);
+        let oldLen = bufLen(buf);
+        let oldLines = bufLineCount(buf);
+        let addStart = bytesLen(buf.addBuf);
+        let s = bytesToString(chunk);
+        bytesPushStr(buf.addBuf, s);
+        let (nl, u16) = simdBytesCountNlU16(buf.addBuf, addStart, n);
+        let piece = Piece {
+            src: SrcAdd,
+            start: addStart,
+            length: n,
+            newlines: nl,
+            utf16Len: u16,
+        };
+        buf.root <- sumTreeConcat(@(buf.root), sumTreeSinglePiece(piece));
+        let nextVer = @(buf.version) + 1;
+        buf.version <- nextVer;
+        if (wasClean) { buf.savedVersion <- nextVer };
+        let newLines = bufLineCount(buf);
+        recordEditDelta(buf, EditDelta {
+            version: nextVer,
+            startByte: oldLen,
+            oldEndByte: oldLen,
+            newEndByte: oldLen + n,
+            startLine: if (oldLines > 0) oldLines - 1 else 0,
+            oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+            newEndLine: if (newLines > 0) newLines - 1 else 0,
+        });
+        n
+    }
+}
+
+/// Reset buffer contents from a fresh zero-copy `ImmBytes` snapshot (used on `tail -f` truncation/rotation).
+pub def bufResetFromTailImm(buf: TextBuffer, seg: ImmBytes): Void = {
+    let segLen = immBytesLen(seg);
+    let wasClean = !bufIsDirty(buf);
+    let oldLen = bufLen(buf);
+    let oldLines = bufLineCount(buf);
+    if (segLen <= 0) {
+        buf.root <- SumEmpty
+    } else {
+        let segIdx = vecLen(buf.tailSegs);
+        vecPush(buf.tailSegs, seg);
+        let ps: Vec Piece = vecNew();
+        for (off = 0) {
+            if (off < segLen) {
+                let rem = segLen - off;
+                let clen = if (rem > 65536) 65536 else rem;
+                let (nl, u16) = immBytesCountNlU16Simd(seg, off, clen);
+                vecPush(ps, Piece {
+                    src: SrcTail(segIdx),
+                    start: off,
+                    length: clen,
+                    newlines: nl,
+                    utf16Len: u16,
+                });
+                continue(off + clen)
+            }
+        };
+        buf.root <- sumTreeFromPiecesVec(ps)
+    };
+    let nextVer = @(buf.version) + 1;
+    buf.version <- nextVer;
+    if (wasClean) { buf.savedVersion <- nextVer };
+    buf.undoStack <- Nil;
+    buf.redoStack <- Nil;
+    let clampedCur = clampOffset(@(buf.cursor), segLen);
+    bufSetSelection(buf, clampedCur, clampedCur);
+    let newLines = bufLineCount(buf);
+    recordEditDelta(buf, EditDelta {
+        version: nextVer,
+        startByte: 0,
+        oldEndByte: oldLen,
+        newEndByte: segLen,
+        startLine: 0,
+        oldEndLine: if (oldLines > 0) oldLines - 1 else 0,
+        newEndLine: if (newLines > 0) newLines - 1 else 0,
+    })
+}
 
 pub def bufSelections(buf: TextBuffer): List Selection = {
     let v = @(buf.selections);
@@ -2074,6 +2381,36 @@ pub def bufFindAll(buf: TextBuffer, query: String, caseSensitive: Bool): Vec (In
     }
 }
 
+/// Replace an arbitrary set of disjoint byte ranges `(lo, hi)` with `replacement` in ONE
+/// single-pass O(P + K) vectorized SumTree rebuild and ONE atomic structural-sharing Undo entry!
+/// Used by Filter Lens batch replace so edits on projected lines write straight back into the SumTree.
+pub def bufReplaceRangesVectorized(buf: TextBuffer, ranges: Vec (Int, Int), replacement: String): Int = {
+    let mCount = vecLen(ranges);
+    if (mCount == 0) 0
+    else {
+        let sharedPiece = match appendInsertToAddBuf(buf, replacement) {
+            Some(p) -> p,
+            None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
+        };
+        let total = bufLen(buf);
+        let prepared: Vec PreparedEdit = vecNew();
+        for (mi = 0) {
+            if (mi < mCount) {
+                match vecGet(ranges, mi) {
+                    Some((rawLo, rawHi)) -> {
+                        let (lo, hi) = normalizeRange(rawLo, rawHi, total);
+                        vecPush(prepared, PreparedEdit { lo: lo, hi: hi, insPiece: sharedPiece })
+                    },
+                    None -> (),
+                };
+                continue(mi + 1)
+            }
+        };
+        applyPreparedEditsVectorized(buf, prepared);
+        vecLen(prepared)
+    }
+}
+
 /// Replace all occurrences of `query` with `replacement` in a SINGLE O(P + K) vectorized SumTree pass
 /// and ONE structural-sharing UndoEntry!
 pub def bufReplaceAll(buf: TextBuffer, query: String, replacement: String, caseSensitive: Bool): Int = {
@@ -2081,22 +2418,9 @@ pub def bufReplaceAll(buf: TextBuffer, query: String, replacement: String, caseS
     let mCount = vecLen(matches);
     if (mCount == 0) 0
     else {
-        let sharedPiece = match appendInsertToAddBuf(buf, replacement) {
-            Some(p) -> p,
-            None -> Piece { src: SrcAdd, start: 0, length: 0, newlines: 0, utf16Len: 0 },
-        };
-        let prepared: Vec PreparedEdit = vecNew();
-        let mi = cell 0;
-        while (@mi < mCount) {
-            match vecGet(matches, @mi) {
-                Some((s, e)) -> vecPush(prepared, PreparedEdit { lo: s, hi: e, insPiece: sharedPiece }),
-                None -> (),
-            };
-            mi <- @mi + 1
-        };
-        applyPreparedEditsVectorized(buf, prepared);
+        let n = bufReplaceRangesVectorized(buf, matches, replacement);
         // Collapse back to single caret at end of last replacement (consistent with classic Replace All)
         bufCollapseToPrimary(buf);
-        mCount
+        n
     }
 }

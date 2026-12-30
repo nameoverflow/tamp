@@ -17,17 +17,23 @@ use carafe.{
     runtimeOnClipboard, runtimeOnImageLoaded, runtimeOnFilePicked, runtimeOnFileHandle
 }
 use carafe.host.{envHost, systemDarkMode, carafeHostMeasureText}
+use carafe.async.scheduleRuntimeTimer
+use carafe.signal.set
 use carafe_ui.theme.setDarkTheme
 use carafe_ui.overlay.installCarafeThemeBridge
 use std.vec.{vecLen, vecGet}
-use tamp.platform.{cliFileArgs, cliHasVimFlag, cliSelectPattern, hostAltHeld, hostCtrlOnlyHeld}
+use tamp.platform.{
+    cliFileArgs, cliHasVimFlag, cliSelectPattern, cliDiffPaths, cliFilterPattern, cliHasTailFlag,
+    hostAltHeld, hostCtrlOnlyHeld
+}
 use tamp.buffer.{Selection, bufFindAll, bufSetSelections}
 use tamp.vim.{vimSetEnabled, vimShouldAllowIme}
 use tamp.editor_view.editorCaretScreenRectEx
 use tamp.app_state.{
     AppState, appStateNew, appActiveTab, appOpenPath, appSyncTabMetrics,
     appHandleGlobalShortcut, appHandleEditorKeyEx, appHandleEditorText,
-    appHandleEditorPreedit, appHandleEditorCommit, appCloseBars
+    appHandleEditorPreedit, appHandleEditorCommit, appCloseBars,
+    appOpenDiffPaths, appApplyFilterLens, appToggleTailMode, appPollTailTabs
 }
 use tamp.app_ui.tampAppView
 
@@ -39,6 +45,19 @@ def hostMeasureMono(txt: String, sizePx: Float): Float =
 
 def isCarafeInputFocused(rt: Runtime): Bool = runtimeImeInfo(rt, 0) == 1
 
+def scheduleTailPollLoop(): Void = {
+    let _ = scheduleRuntimeTimer(250, () -> {
+        match @appSt {
+            Some(app) -> {
+                let _ = appPollTailTabs(app);
+                scheduleTailPollLoop()
+            },
+            None -> (),
+        }
+    });
+    ()
+}
+
 pub def carafe_init(w: Float, h: Float): Void = {
     installCarafeThemeBridge();
     setDarkTheme(systemDarkMode());
@@ -46,6 +65,20 @@ pub def carafe_init(w: Float, h: Float): Void = {
     if (cliHasVimFlag()) { vimSetEnabled(app.vim, true) };
     for path in cliFileArgs() {
         let _ = appOpenPath(app, path);
+        ()
+    };
+    match cliDiffPaths() {
+        Some((lp, rp)) -> { let _ = appOpenDiffPaths(app, lp, rp); () },
+        None -> (),
+    };
+    let filterPat = cliFilterPattern();
+    if (strLen(filterPat) > 0) {
+        set(app.lensQueryInput, filterPat);
+        let _ = appApplyFilterLens(app);
+        ()
+    };
+    if (cliHasTailFlag()) {
+        let _ = appToggleTailMode(app);
         ()
     };
     let selPat = cliSelectPattern();
@@ -76,6 +109,7 @@ pub def carafe_init(w: Float, h: Float): Void = {
     let rt = runtimeCreateDsl(w, h, envHost(), () -> tampAppView(app, hostMeasureMono, hostAltHeld));
     appRt <- Some(rt);
     let _ = runtimeStepFrame(rt, w, h);
+    scheduleTailPollLoop();
     ()
 }
 

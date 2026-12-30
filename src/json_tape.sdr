@@ -36,11 +36,11 @@ use tamp_io.{
     mmapFileCopyIntoBytes,
     streamSaveOpen, streamSaveWriteBytes, streamSaveCommit, streamSaveAbort
 }
-use tamp.sumtree.{PieceSource, SrcOrig, SrcAdd}
+use tamp.sumtree.{PieceSource, SrcOrig, SrcAdd, SrcTail}
 use tamp.sumtree_kernel.packLexerState
 use tamp.buffer.{
     TextBuffer, OrigBacking, OrigStr, OrigMmap, bufLen, bufVersion, bufSlice,
-    bufIsUnmodifiedOrig, bufForEachPiece, bufMarkSaved
+    bufIsUnmodifiedOrig, bufForEachPiece, bufMarkSaved, bufTailSegment
 }
 use tamp.json_tape_kernel.{
     tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
@@ -1014,6 +1014,10 @@ pub def buildJsonTapeFromBuffer(buf: TextBuffer): Result JsonTape TapeError = {
                 },
             },
             SrcAdd -> feedBytesRange(b, buf.addBuf, p.start, p.length),
+            SrcTail(segIdx) -> match bufTailSegment(buf, segIdx) {
+                Some(ib) -> feedImmBytesRange(b, ib, p.start, p.length),
+                None -> true,
+            },
         });
         finishTapeBuild(b, ver, false)
     }

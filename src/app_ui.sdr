@@ -21,9 +21,9 @@ use carafe.viewport.viewportSignal
 use carafe.signal.{get, set, peek}
 use carafe_ui.theme.{T, theme, FieldSubtle}
 use carafe_ui.icon.{
-    icon, iconSize, iconPlus, iconClose, iconSun, iconMoon, iconSearch,
+    icon, iconSize, iconPlus, iconClose, iconSun, iconMoon, iconSearch, iconFilter,
     iconChevronUp, iconChevronDown, iconFolderOpen, iconSave, iconCommand,
-    iconCode, iconBraces, iconColumns, iconTerminal, iconLayers
+    iconCode, iconBraces, iconColumns, iconTerminal, iconLayers, iconPlay
 }
 use carafe_ui.ui.{
     IntoView, intoView, textField, fieldStyle, fieldHeight, fieldFontSize, fieldMono,
@@ -42,6 +42,7 @@ use tamp.structured.{StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, forma
 use tamp.highlight.languageDisplayName
 use tamp.editor_view.editorCanvasView
 use tamp.structured_view.structuredPanelView
+use tamp.diff_view.{diffToolbarView, diffCanvasView}
 use tamp.vim_kernel.{VimMode, VimNormal, VimInsert, VimVisualChar, VimVisualLine, VimCmdLine, VimSearch}
 use tamp.vim.{vimModeBadge, vimShouldUseBlockCursor}
 use tamp.app_state.{
@@ -55,7 +56,11 @@ use tamp.app_state.{
     appSelectNextOccurrence, appSplitSelectionIntoLines,
     appJumpToLine, appJumpToByte, appRunFind, appFindNext, appReplaceCurrent, appReplaceAll,
     appOpenFind, appOpenGoto, appCloseBars, appSubmitGoto, appNotify, appNotifyError,
-    appHandleEditorKey
+    appHandleEditorKey,
+    appOpenFilterLens, appApplyFilterLens, appExitFilterLens,
+    appLensSelectAllMatches, appLensReplaceAll,
+    appToggleTailMode, appToggleTailFollow,
+    appOpenDiffDialog, appOpenDiffPaths, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse
 }
 
 /// Top tab bar (`36px` tall, flat hairline border, macOS traffic-light clearance,
@@ -303,6 +308,99 @@ def findBarView(app: AppState): View / {Build, Env} = {
     )
 }
 
+/// Contextual Inline Filter Lens Bar (appears on `Cmd/Ctrl+Shift+F` or Command Palette).
+/// Minimalist flat bar: filter query, Regex (`.*`), Case (`Aa`), live matched count, Replace in Lens, Exit.
+def filterLensBarView(app: AppState): View / {Build, Env} = {
+    when(() -> get(app.lensBarOpen), () ->
+        row([
+            icon(iconFilter()) |> iconSize(12.5) |> ink(T.accent),
+            textField(app.lensQueryInput, "Filter lines (Lens)...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(26.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> { let _ = appApplyFilterLens(app); () })
+                |> fieldFocus(app.lensFocus)
+                |> intoView
+                |> width(220.0),
+            row([
+                text(".*")
+                    |> size(11.5)
+                    |> mono
+                    |> weight(600)
+                    |> ink(() -> if (get(app.lensRegexFlag)) theme().accent else theme().inkMuted),
+            ])
+                |> padXY(6.0, 3.0)
+                |> radius(4.0)
+                |> bg(() -> if (get(app.lensRegexFlag)) theme().accentSoft else transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-lens-regex")
+                |> onClick(() -> {
+                    set(app.lensRegexFlag, !peek(app.lensRegexFlag));
+                    if (strLen(peek(app.lensQueryInput)) > 0) { let _ = appApplyFilterLens(app); () }
+                }),
+            row([
+                text("Aa")
+                    |> size(11.5)
+                    |> mono
+                    |> weight(600)
+                    |> ink(() -> if (get(app.lensCaseFlag)) theme().accent else theme().inkMuted),
+            ])
+                |> padXY(6.0, 3.0)
+                |> radius(4.0)
+                |> bg(() -> if (get(app.lensCaseFlag)) theme().accentSoft else transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> testId("tamp-lens-case")
+                |> onClick(() -> {
+                    set(app.lensCaseFlag, !peek(app.lensCaseFlag));
+                    if (strLen(peek(app.lensQueryInput)) > 0) { let _ = appApplyFilterLens(app); () }
+                }),
+            button("Filter", () -> { let _ = appApplyFilterLens(app); () })
+                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+            text(() -> match appActiveTabReactive(app) {
+                Some(tab) -> if (get(tab.lens.enabled)) {
+                    intToStr(get(tab.lens.matchedCount)) + " / " + intToStr(get(tab.lineCount)) + " lines"
+                } else "",
+                None -> "",
+            })
+                |> size(11.5)
+                |> tabularNums
+                |> ink(T.inkMuted)
+                |> testId("tamp-lens-count"),
+            emptyBox() |> width(6.0) |> height(1.0),
+            textField(app.lensReplaceInput, "Replace in lens...")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(26.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> { let _ = appLensReplaceAll(app); () })
+                |> intoView
+                |> width(160.0),
+            button("Replace", () -> { let _ = appLensReplaceAll(app); () })
+                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+            button("Select All", () -> { let _ = appLensSelectAllMatches(app); () })
+                |> subtle |> sm |> btnMetrics(25.0, 8.0, 11.5) |> intoView,
+            spacer(),
+            iconButton(iconClose(), () -> appExitFilterLens(app))
+                |> iconBtnDim(24.0)
+                |> iconBtnIconSize(12.0)
+                |> intoView
+                |> testId("tamp-lens-close"),
+        ])
+            |> fillW
+            |> height(36.0)
+            |> padXY(12.0, 0.0)
+            |> gap(6.0)
+            |> alignMid
+            |> bg(T.surface)
+            |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle)
+    )
+}
+
 /// Contextual Inline Goto Line Bar (appears only on `Cmd/Ctrl+G`).
 def gotoBarView(app: AppState): View / {Build, Env} = {
     when(() -> get(app.gotoOpen), () ->
@@ -413,8 +511,49 @@ def statusBarView(app: AppState): View / {Build, Env} = {
             |> maxLines(1)
             |> growW(1.0),
 
-        // Right: multi-cursor pill, Ln:Col, file size, language, view mode, VIM toggle, Minimap toggle, theme toggle
+        // Right: tail badge, lens badge, multi-cursor pill, Ln:Col, file size, language, view mode, VIM toggle, Minimap toggle, theme toggle
         row([
+            when(() -> match appActiveTabReactive(app) { Some(t) -> get(t.tail.enabled), None -> false }, () ->
+                row([
+                    text(() -> match appActiveTabReactive(app) {
+                        Some(t) -> if (get(t.tail.followTail)) "TAIL · Live" else "TAIL · Paused",
+                        None -> "TAIL",
+                    })
+                        |> size(10.5)
+                        |> mono
+                        |> weight(600)
+                        |> ink(() -> match appActiveTabReactive(app) {
+                            Some(t) -> if (get(t.tail.followTail)) theme().success else theme().inkMuted,
+                            None -> theme().inkMuted,
+                        }),
+                ])
+                    |> padXY(6.0, 2.0)
+                    |> radius(3.5)
+                    |> bg(T.surfaceHover)
+                    |> cursor(CursorPointer)
+                    |> testId("tamp-tail-badge")
+                    |> onClick(() -> appToggleTailFollow(app))
+            ),
+
+            when(() -> match appActiveTabReactive(app) { Some(t) -> get(t.lens.enabled), None -> false }, () ->
+                row([
+                    text(() -> match appActiveTabReactive(app) {
+                        Some(t) -> "LENS " + intToStr(get(t.lens.matchedCount)),
+                        None -> "LENS",
+                    })
+                        |> size(10.5)
+                        |> mono
+                        |> weight(600)
+                        |> ink(T.accent),
+                ])
+                    |> padXY(6.0, 2.0)
+                    |> radius(3.5)
+                    |> bg(T.accentSoft)
+                    |> cursor(CursorPointer)
+                    |> testId("tamp-lens-badge")
+                    |> onClick(() -> appExitFilterLens(app))
+            ),
+
             when(() -> get(app.cursorCount) > 1, () ->
                 text(() -> intToStr(get(app.cursorCount)) + " cursors")
                     |> size(11.0)
@@ -546,6 +685,22 @@ def buildCommandItems(app: AppState): List CommandItem = {
             |> cmdGroup("File") |> cmdShortcut(sc + "W") |> cmdIcon(iconClose()),
         commandItem("find", "Find & Replace", () -> appOpenFind(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "F") |> cmdIcon(iconSearch()),
+        commandItem("filter-lens", "Filter Lens: Live Editable Filter...", () -> appOpenFilterLens(app))
+            |> cmdGroup("Log & Filter") |> cmdShortcut(sc + "⇧F") |> cmdIcon(iconFilter()),
+        commandItem("filter-lens-exit", "Filter Lens: Exit Filter View", () -> appExitFilterLens(app))
+            |> cmdGroup("Log & Filter") |> cmdIcon(iconClose()),
+        commandItem("tail-toggle", "Tail: Toggle Live Follow (tail -f)", () -> { let _ = appToggleTailMode(app); () })
+            |> cmdGroup("Log & Filter") |> cmdIcon(iconPlay()),
+        commandItem("diff-open", "Diff: Compare Two Files Side-by-Side...", () -> appOpenDiffDialog(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconColumns()),
+        commandItem("diff-next", "Diff: Next Difference", () -> appDiffStepHunk(app, 1))
+            |> cmdGroup("Diff") |> cmdShortcut("F7") |> cmdIcon(iconChevronDown()),
+        commandItem("diff-prev", "Diff: Previous Difference", () -> appDiffStepHunk(app, -1))
+            |> cmdGroup("Diff") |> cmdShortcut("⇧F7") |> cmdIcon(iconChevronUp()),
+        commandItem("diff-collapse", "Diff: Toggle Collapse Unchanged Context", () -> appDiffToggleCollapse(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconLayers()),
+        commandItem("diff-close", "Diff: Exit Side-by-Side Diff", () -> appCloseDiff(app))
+            |> cmdGroup("Diff") |> cmdIcon(iconClose()),
         commandItem("goto-line", "Go to Line...", () -> appOpenGoto(app))
             |> cmdGroup("Edit") |> cmdShortcut(sc + "G") |> cmdIcon(iconCode()),
         commandItem("select-next", "Multi-Select: Add Next Occurrence", () -> appSelectNextOccurrence(app))
@@ -650,6 +805,52 @@ def pathDialogView(app: AppState): View / {Build, Env} = {
         |> intoView
 }
 
+/// Side-by-Side Diff two-file path picker dialog.
+def diffDialogView(app: AppState): View / {Build, Env} = {
+    dialogOn(
+        () -> get(app.diffDialogOpen),
+        () -> {
+            set(app.diffDialogOpen, false);
+            app.editorActive <- true
+        },
+        "Compare Two Files (Side-by-Side Diff)"
+    )
+        |> dialogWidth(480.0)
+        |> dialogBody(() -> col([
+            text("Left file path:") |> size(12.0) |> ink(T.inkMuted),
+            textField(app.diffLeftInput, "/path/to/left.log")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(30.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldFocus(app.diffLeftFocus)
+                |> intoView
+                |> fillW,
+            text("Right file path:") |> size(12.0) |> ink(T.inkMuted),
+            textField(app.diffRightInput, "/path/to/right.log")
+                |> fieldStyle(FieldSubtle)
+                |> fieldHeight(30.0)
+                |> fieldFontSize(12.0)
+                |> fieldMono
+                |> fieldSubmitOnEnter
+                |> fieldOnSubmit(_ -> {
+                    let _ = appOpenDiffPaths(app, peek(app.diffLeftInput), peek(app.diffRightInput));
+                    ()
+                })
+                |> intoView
+                |> fillW,
+        ]) |> fillW |> gap(8.0))
+        |> dialogPrimary("Compare", () -> {
+            let _ = appOpenDiffPaths(app, peek(app.diffLeftInput), peek(app.diffRightInput));
+            ()
+        })
+        |> dialogSecondary("Cancel", () -> {
+            set(app.diffDialogOpen, false);
+            app.editorActive <- true
+        })
+        |> intoView
+}
+
 /// Root `tamp` application view (pure L1 DSL, zero FFI, works in both native GPU & headless `Tester`).
 pub def tampAppView(
     app: AppState,
@@ -664,6 +865,8 @@ pub def tampAppView(
             () -> tab.buf,
             () -> tab.vp,
             () -> tab.vpPretty,
+            () -> tab.lens,
+            () -> tab.tail,
             () -> tab.hlCache,
             () -> get(tab.lang),
             () -> @(app.findMatches),
@@ -696,22 +899,45 @@ pub def tampAppView(
         col([
             tabBarView(app),
             findBarView(app),
+            filterLensBarView(app),
             gotoBarView(app),
 
-            // Main workspace canvas: Source / Structured / Split
+            // Main workspace canvas: Side-by-Side Diff OR Tab (Source / Structured / Split)
             switchView(
-                () -> match appActiveTabReactive(app) {
-                    Some(tab) -> {
-                        let mCode = match get(tab.viewMode) {
-                            ModeSource -> 0,
-                            ModeStructured -> 1,
-                            ModeSplit -> 2,
-                        };
-                        tab.id * 4 + mCode
+                () -> match get(app.diffSession) {
+                    Some(_) -> -1,
+                    None -> match appActiveTabReactive(app) {
+                        Some(tab) -> {
+                            let mCode = match get(tab.viewMode) {
+                                ModeSource -> 0,
+                                ModeStructured -> 1,
+                                ModeSplit -> 2,
+                            };
+                            tab.id * 4 + mCode
+                        },
+                        None -> 0,
                     },
-                    None -> 0,
                 },
-                _ -> match appActiveTab(app) {
+                modeKey -> if (modeKey == -1) {
+                    match peek(app.diffSession) {
+                        None -> emptyBox() |> fill,
+                        Some(ds) -> col([
+                            diffToolbarView(
+                                ds,
+                                delta -> appDiffStepHunk(app, delta),
+                                () -> appDiffToggleCollapse(app),
+                                () -> appCloseDiff(app)
+                            ),
+                            diffCanvasView(
+                                ds,
+                                app.diffLeftHlCache,
+                                app.diffRightHlCache,
+                                measureFn,
+                                () -> { app.editorActive <- true }
+                            ) |> fillW |> growH(1.0),
+                        ]) |> fill,
+                    }
+                } else match appActiveTab(app) {
                     None -> emptyBox() |> fill,
                     Some(tab) -> match peek(tab.viewMode) {
                         ModeSource -> renderEditorFor(tab),
@@ -753,12 +979,13 @@ pub def tampAppView(
             statusBarView(app),
         ]) |> fill |> bg(T.canvas),
 
-        // Floating overlays (Command Palette, Path Dialog, Toasts)
+        // Floating overlays (Command Palette, Path Dialog, Diff Dialog, Toasts)
         commandPalette(app.paletteOpen, buildCommandItems(app))
             |> palettePlaceholder("Type a command...")
             |> paletteWidth(500.0)
             |> intoView,
         pathDialogView(app),
+        diffDialogView(app),
         themedToastHost(app.toastCtrl, None),
     ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm))
 }

@@ -18,6 +18,7 @@ pub data TextSummary {
 pub data PieceSource {
     SrcOrig,
     SrcAdd,
+    SrcTail(Int),
 } : Eq
 
 pub data Piece {

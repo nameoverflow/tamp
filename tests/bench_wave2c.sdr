@@ -1,0 +1,436 @@
+// `tamp` Wave 2C Real-Machine Large-File & Pathological Fuzz Benchmarks (`tests/bench_wave2c.sdr`)
+// 100% Pure-Sidra benchmarks (zero `while` loops — strictly immutable state loops `for (a = init, ...)`) measuring:
+//   1. 512 MB Log/JSONL Multithreaded Hardware SIMD Filter Lens (literal + regex, GB/s throughput,
+//      compact Projected Line Table footprint, live Multi-Select batch replace inside Lens + single Undo!)
+//   2. Live `tail -f` Incremental Append (base + trickle + >1 MB zero-copy `SrcTail` burst +
+//      live Filter Lens update + 0-pixel historical viewport stability)
+//   3. Dual 512 MB Side-by-Side Diff (~9.6M lines each: parallel xxHash64 fingerprinting, Histogram Diff,
+//      100-frame 120Hz synchronized scroll + viewport intra-line diff, context collapse, <1ms live edit re-diff)
+//   4. 100 MB Extreme Pathological Fuzz Immunity (Emoji/ZWJ, corrupted UTF-8, NUL bytes, 5000-level deep JSON)
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.bytes.{bytesNew, bytesLen, bytesPushByte, bytesPushStr, bytesToString}
+use std.vec.{vecLen, vecAt}
+use std.str.{intToStr, strContains}
+use sys.fs.{removeFile, writeFile}
+use sys.time.monotonicNanos
+use sys.gc.trim
+use carafe.signal.peek
+use tamp_io.{
+    streamSaveOpen, streamSaveWriteStr, streamSaveWriteBytes, streamSaveCommit, streamSaveAbort,
+    hostProcessMemoryBytes
+}
+use tamp.buffer.{
+    bufOpenMmap, bufLen, bufLineCount, bufLineRange, bufSlice,
+    sliceViewportWindow, bufSetSelection, bufInsertText, bufUndo
+}
+use tamp.highlight.{lineHighlightCacheNew, highlightViewportWindow}
+use tamp.json_tape.buildJsonTapeFromBuffer
+use tamp.filter_lens.{
+    filterLensStateNew, tailFollowStateNew, lensApplyFilter, lensExit, lensDisplayLineCount,
+    lensDispRowToSrcLine, lensReplaceAllInProjected, lensSearchBuffer,
+    tailStart, tailStop, tailSetFollow, tailPollTick
+}
+use tamp.diff_engine.{
+    diffHashBuffer, diffHistogramHashes, diffSessionCreate, diffSyncAfterEdit,
+    diffResolveDisplayRow, diffComputeIntraLine, diffToggleCollapseContext
+}
+
+def assertOk(cond: Bool, msg: String): Void = {
+    if (!cond) { panic("WAVE2C BENCH ASSERT FAILED: " + msg) }
+}
+
+def fmtMs(ns: Int): String = {
+    let us = ns / 1000;
+    let ms = us / 1000;
+    let rem = (us % 1000) / 10;
+    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+    intToStr(ms) + "." + frac + " ms"
+}
+
+def fmtMb(bytes: Int): String = {
+    let mb100 = (bytes * 100) / 1048576;
+    let rem = mb100 % 100;
+    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+    intToStr(mb100 / 100) + "." + frac + " MB"
+}
+
+def fmtGbPerSec(bytes: Int, ns: Int): String = {
+    let safeNs = if (ns <= 0) 1 else ns;
+    let gbs100 = (bytes * 100) / safeNs;
+    let rem = gbs100 % 100;
+    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+    intToStr(gbs100 / 100) + "." + frac + " GB/s"
+}
+
+/// Generate a realistic `targetMb` MB JSONL log file with exactly `needleCount` rare `ERROR` lines spread evenly.
+def generateJsonlLogFile(path: String, targetMb: Int, needleCount: Int): (Int, Int) = {
+    let infoLine = "{\"ts\":\"2026-12-30T11:45:01.123Z\",\"lvl\":\"INFO\",\"svc\":\"edge-gw\",\"req\":\"9f8e7d6c5b4a\",\"latency_ms\":12,\"status\":200,\"msg\":\"request_ok\"}\n";
+    let errLine  = "{\"ts\":\"2026-12-30T11:45:09.999Z\",\"lvl\":\"ERROR\",\"svc\":\"edge-gw\",\"req\":\"deadbeef0001\",\"latency_ms\":542,\"status\":503,\"msg\":\"upstream_timeout\"}\n";
+    let blk = bytesNew();
+    for (i = 0) { if (i < 512) { bytesPushStr(blk, infoLine); continue(i + 1) } };
+    let blockStr = bytesToString(blk);
+    let blockLen = strLen(blockStr);
+    let targetBytes = targetMb * 1048576;
+    let numBlocks = (targetBytes + blockLen - 1) / blockLen;
+    let errStride = if (needleCount > 0 && numBlocks > needleCount) numBlocks / needleCount else 1;
+
+    match streamSaveOpen(path) {
+        Err(e) -> panic("gen log open failed: " + e),
+        Ok(w) -> {
+            let (written, errsWritten) = for (b = 0, wr = 0, ew = 0) {
+                if (b < numBlocks) {
+                    let (wr1, ew1) = if (ew < needleCount && (b % errStride) == 0) {
+                        match streamSaveWriteStr(w, errLine, 0, strLen(errLine)) {
+                            Err(e) -> { streamSaveAbort(w); panic(e) },
+                            Ok(_) -> (wr + strLen(errLine), ew + 1),
+                        }
+                    } else (wr, ew);
+                    match streamSaveWriteStr(w, blockStr, 0, blockLen) {
+                        Err(e) -> { streamSaveAbort(w); panic(e) },
+                        Ok(_) -> continue(b + 1, wr1 + blockLen, ew1),
+                    }
+                } else (wr, ew)
+            };
+            match streamSaveCommit(w) {
+                Err(e) -> panic("gen log commit failed: " + e),
+                Ok(_) -> (written, errsWritten),
+            }
+        },
+    }
+}
+
+/// Benchmark 1: 512 MB JSONL Log Multithreaded SIMD Filter Lens + Editable Projection + Single-Step Undo
+def benchFilterLens512Mb(): Void = {
+    let path = "/tmp/tamp_bench_wave2c_512mb.jsonl";
+    let (fileBytes, expectedErrors) = generateJsonlLogFile(path, 512, 300);
+
+    trim();
+    let tOpen0 = monotonicNanos();
+    let buf = match bufOpenMmap(path) {
+        Err(e) -> panic("mmap open failed: " + e),
+        Ok(b) -> b,
+    };
+    let tOpenNs = monotonicNanos() - tOpen0;
+    let totalLines = bufLineCount(buf);
+
+    // 1. Multithreaded SIMD literal Filter Lens (`ERROR`)
+    let lens = filterLensStateNew();
+    trim();
+    let mem0 = hostProcessMemoryBytes();
+    let tLit0 = monotonicNanos();
+    let litCnt = match lensApplyFilter(lens, buf, "ERROR", false, true) {
+        Err(e) -> panic("literal filter failed: " + e),
+        Ok(c) -> c,
+    };
+    let tLitNs = monotonicNanos() - tLit0;
+    let mem1 = hostProcessMemoryBytes();
+    assertOk(litCnt == expectedErrors, "exact 300 ERROR lines matched");
+    let projTableBytes = litCnt * 8;
+
+    // 2. Multithreaded SIMD-prefiltered Regex Filter Lens (`ERROR.*5[0-9]{2}`)
+    let tRx0 = monotonicNanos();
+    let rxCnt = match lensApplyFilter(lens, buf, "ERROR.*5[0-9]{2}", true, true) {
+        Err(e) -> panic("regex filter failed: " + e),
+        Ok(c) -> c,
+    };
+    let tRxNs = monotonicNanos() - tRx0;
+    assertOk(rxCnt == expectedErrors, "regex matched all 300 ERROR status=503 lines");
+
+    // 3. Live Multi-Select Batch Replace INSIDE Filter Lens (`ERROR` -> `FATAL`) -> Exit Lens -> Verify + 1-Step Undo!
+    let tEdit0 = monotonicNanos();
+    let replaced = lensReplaceAllInProjected(lens, buf, "ERROR", "FATAL", false, true);
+    let tEditNs = monotonicNanos() - tEdit0;
+    assertOk(replaced == expectedErrors, "batch replaced all 300 ERROR lines inside Filter Lens");
+    let firstMatchedSrcLine = lensDispRowToSrcLine(lens, 0, totalLines);
+    lensExit(lens);
+    let (fls, fle) = bufLineRange(buf, firstMatchedSrcLine);
+    assertOk(strContains(bufSlice(buf, fls, fle), "\"FATAL\""), "edit persisted to SumTree after exiting Lens");
+
+    let tUndo0 = monotonicNanos();
+    assertOk(bufUndo(buf), "single-step Undo reversed 300-line Filter Lens batch replace");
+    let tUndoUs = (monotonicNanos() - tUndo0) / 1000;
+    let (fls2, fle2) = bufLineRange(buf, firstMatchedSrcLine);
+    assertOk(strContains(bufSlice(buf, fls2, fle2), "\"ERROR\""), "single-step Undo restored ERROR cleanly");
+
+    let ramDelta = if (mem1 > mem0) mem1 - mem0 else 0;
+    let proj10GbMs = if (fileBytes > 0) ((tLitNs / 1000000) * 10240) / (fileBytes / 1048576) else 0;
+    printLn(
+        "[BENCH-FILTER-LENS 512MB] size=" + fmtMb(fileBytes)
+        + " lines=" + intToStr(totalLines)
+        + " hits=" + intToStr(litCnt)
+        + " (projTable=" + intToStr(projTableBytes) + "B)"
+        + " | coldOpen=" + fmtMs(tOpenNs)
+        + " | simdLit=" + fmtMs(tLitNs) + " (" + fmtGbPerSec(fileBytes, tLitNs) + ", ~" + intToStr(proj10GbMs / 1000) + "." + intToStr((proj10GbMs % 1000) / 100) + "s/10GB)"
+        + " | simdRegex=" + fmtMs(tRxNs) + " (" + fmtGbPerSec(fileBytes, tRxNs) + ")"
+        + " | lensBatchReplace300=" + fmtMs(tEditNs)
+        + " | singleUndo=" + intToStr(tUndoUs) + "us"
+        + " | rssDelta=" + fmtMb(ramDelta)
+    );
+    let _ = removeFile(path)
+}
+
+/// Benchmark 2: Real-Time `tail -f` (live 1MB burst + Filter Lens incremental sync + zero-jump scroll)
+def benchTailFollow(): Void = {
+    let smallPath = "/tmp/tamp_bench_wave2c_tail_live.log";
+    let b0 = bytesNew();
+    for (k = 0) {
+        if (k < 10000) {
+            bytesPushStr(b0, "INFO 2026-12-30 normal_log_event_payload_0123456789\n");
+            continue(k + 1)
+        }
+    };
+    bytesPushStr(b0, "ERROR initial_err_0\n");
+    let s0 = bytesToString(b0);
+    let baseBytes = strLen(s0);
+    match writeFile(smallPath, s0) { Err(e) -> panic(e), Ok(_) -> () };
+    let lbuf = match bufOpenMmap(smallPath) { Err(e) -> panic(e), Ok(b) -> b };
+    let llens = filterLensStateNew();
+    let _ = lensApplyFilter(llens, lbuf, "ERROR", false, true);
+    let ltail = tailFollowStateNew();
+    let _ = tailStart(ltail, smallPath, lbuf);
+    tailSetFollow(ltail, false);
+
+    // Append ~1MB burst on same inode
+    for (k2 = 0) {
+        if (k2 < 20000) {
+            bytesPushStr(b0, "INFO 2026-12-30 appended_burst_payload_0123456789\n");
+            continue(k2 + 1)
+        }
+    };
+    bytesPushStr(b0, "ERROR burst_err_1\n");
+    match writeFile(smallPath, bytesToString(b0)) { Err(e) -> panic(e), Ok(_) -> () };
+
+    let tPoll0 = monotonicNanos();
+    let res = tailPollTick(ltail, lbuf, llens, 2400, 21, 700);
+    let tPollNs = monotonicNanos() - tPoll0;
+    assertOk(res.eventKind == 1 && res.bytesDelta > 900000, "tail appended ~1MB burst");
+    assertOk(res.nextScrollY == 2400, "paused tail preserved scrollY=2400 with 0px jump");
+    assertOk(lensDisplayLineCount(llens) == 2, "live Filter Lens incrementally detected burst_err_1");
+
+    tailStop(ltail);
+    printLn(
+        "[BENCH-TAIL-F] base=" + fmtMb(baseBytes)
+        + " | burstAppend=" + fmtMb(res.bytesDelta)
+        + " | poll+SumTree+LensSync=" + fmtMs(tPollNs)
+        + " | historyScrollDelta=0px"
+    );
+    let _ = removeFile(smallPath)
+}
+
+/// Generate a pair of 512 MB files (~9.6M lines each!) with 40 scattered realistic diffs.
+def generateDual512MbDiffFiles(leftPath: String, rightPath: String, targetMb: Int): (Int, Int, Int) = {
+    let baseLine = "2026-12-30T12:00:00Z service=tamp-worker seq=";
+    let blkL = bytesNew();
+    for (i = 0) {
+        if (i < 1024) {
+            bytesPushStr(blkL, baseLine + intToStr(100000 + i) + " status=ok\n");
+            continue(i + 1)
+        }
+    };
+    let blockStr = bytesToString(blkL);
+    let blockLen = strLen(blockStr);
+    let targetBytes = targetMb * 1048576;
+    let numBlocks = (targetBytes + blockLen - 1) / blockLen;
+    let diffCount = 40;
+    let stride = if (numBlocks > diffCount) numBlocks / diffCount else 1;
+
+    match (streamSaveOpen(leftPath), streamSaveOpen(rightPath)) {
+        (Ok(wl), Ok(wr)) -> {
+            let (bytesL, bytesR, diffs) = for (b = 0, bL = 0, bR = 0, df = 0) {
+                if (b < numBlocks) {
+                    let (bL1, bR1, df1) = if (df < diffCount && b > 0 && (b % stride) == 0) {
+                        let modL = "2026-12-30T12:00:00Z service=tamp-worker hunk=" + intToStr(df) + " version=100 latency=45ms\n";
+                        let modR = "2026-12-30T12:00:00Z service=tamp-worker hunk=" + intToStr(df) + " version=200 latency=12ms\n";
+                        let _ = streamSaveWriteStr(wl, modL, 0, strLen(modL));
+                        let _ = streamSaveWriteStr(wr, modR, 0, strLen(modR));
+                        (bL + strLen(modL), bR + strLen(modR), df + 1)
+                    } else (bL, bR, df);
+                    let _ = streamSaveWriteStr(wl, blockStr, 0, blockLen);
+                    let _ = streamSaveWriteStr(wr, blockStr, 0, blockLen);
+                    continue(b + 1, bL1 + blockLen, bR1 + blockLen, df1)
+                } else (bL, bR, df)
+            };
+            let _ = streamSaveCommit(wl);
+            let _ = streamSaveCommit(wr);
+            (bytesL, bytesR, diffs)
+        },
+        _ -> panic("failed to open dual diff benchmark files"),
+    }
+}
+
+/// Benchmark 3: Dual 512 MB Side-by-Side Diff (~9.6M lines × 2 = >1 GB total data!)
+def benchDual512MbDiff(): Void = {
+    let lPath = "/tmp/tamp_bench_wave2c_diff_left_512mb.log";
+    let rPath = "/tmp/tamp_bench_wave2c_diff_right_512mb.log";
+    let (bytesL, bytesR, expectedHunks) = generateDual512MbDiffFiles(lPath, rPath, 512);
+
+    let lBuf = match bufOpenMmap(lPath) { Err(e) -> panic(e), Ok(b) -> b };
+    let rBuf = match bufOpenMmap(rPath) { Err(e) -> panic(e), Ok(b) -> b };
+    let linesL = bufLineCount(lBuf);
+    let linesR = bufLineCount(rBuf);
+
+    // 1. Parallel xxHash64 fingerprinting
+    trim();
+    let mem0 = hostProcessMemoryBytes();
+    let tHash0 = monotonicNanos();
+    let lH = diffHashBuffer(lBuf);
+    let rH = diffHashBuffer(rBuf);
+    let tHashNs = monotonicNanos() - tHash0;
+    let mem1 = hostProcessMemoryBytes();
+    assertOk(vecLen(lH) == linesL && vecLen(rH) == linesR, "xxHash64 fingerprinted every single line");
+
+    // 2. Adaptive Histogram Diff over ~9.6M × 2 fingerprints
+    let tDiff0 = monotonicNanos();
+    let hunks = diffHistogramHashes(lH, rH);
+    let tDiffNs = monotonicNanos() - tDiff0;
+    assertOk(vecLen(hunks) == expectedHunks, "exact 40 scattered hunks across 512MBx2 files");
+
+    let ds = diffSessionCreate("left.log", lPath, "plain", lBuf, "right.log", rPath, "plain", rBuf);
+    assertOk(peek(ds.hunkCount) == expectedHunks, "session hunk count matches");
+
+    // 3. 120Hz Synchronized Side-by-Side Scrolling + Viewport Intra-Line Diff (100 frames × 40 rows!)
+    let firstHunkRow = if (vecLen(@(ds.hunkDispStarts)) > 0) vecAt(@(ds.hunkDispStarts), 0) else 0;
+    let tScroll0 = monotonicNanos();
+    for (f = 0) {
+        if (f < 100) {
+            let baseRow = if (firstHunkRow > 10) firstHunkRow - 10 + f else f;
+            for (row = 0) {
+                if (row < 40) {
+                    let vr = diffResolveDisplayRow(@(ds.segments), baseRow + row, linesL, linesR);
+                    if (vr.rowKind == 2 && vr.leftLine >= 0 && vr.rightLine >= 0) {
+                        let (lls, lle) = bufLineRange(lBuf, vr.leftLine);
+                        let (rls, rle) = bufLineRange(rBuf, vr.rightLine);
+                        let _ = diffComputeIntraLine(bufSlice(lBuf, lls, lle), bufSlice(rBuf, rls, rle));
+                        ()
+                    };
+                    continue(row + 1)
+                }
+            };
+            continue(f + 1)
+        }
+    };
+    let tFrameUs = (monotonicNanos() - tScroll0) / 100 / 1000;
+
+    // 4. Context Collapse toggle
+    let tCol0 = monotonicNanos();
+    assertOk(diffToggleCollapseContext(ds), "collapse context enabled");
+    let tColUs = (monotonicNanos() - tCol0) / 1000;
+    assertOk(peek(ds.totalDisplayRows) < 500, "9.6M lines collapsed cleanly to <500 diff context rows!");
+
+    // 5. Live Direct Edit inside 512MB Left Diff Pane -> Incremental Local Re-Diff!
+    let h0 = vecAt(@(ds.hunks), 0);
+    let (els, ele) = bufLineRange(lBuf, h0.leftStart);
+    let (rls0, rle0) = bufLineRange(rBuf, h0.rightStart);
+    let rightMatchStr = bufSlice(rBuf, rls0, rle0);
+    bufSetSelection(lBuf, els, ele);
+    bufInsertText(lBuf, rightMatchStr);
+    let tInc0 = monotonicNanos();
+    assertOk(diffSyncAfterEdit(ds), "incremental re-diff ran");
+    let tIncUs = (monotonicNanos() - tInc0) / 1000;
+    assertOk(peek(ds.hunkCount) == expectedHunks - 1, "live edit resolved hunk 0 -> 39 hunks remain!");
+
+    let hashRamBytes = (vecLen(lH) + vecLen(rH)) * 8;
+    let rssDelta = if (mem1 > mem0) mem1 - mem0 else 0;
+    printLn(
+        "[BENCH-DUAL-DIFF 512MBx2] total=" + fmtMb(bytesL + bytesR)
+        + " lines=" + intToStr(linesL) + "x2"
+        + " hunks=" + intToStr(expectedHunks)
+        + " | xxHash64Par=" + fmtMs(tHashNs) + " (" + fmtGbPerSec(bytesL + bytesR, tHashNs) + ", fpMem=" + fmtMb(hashRamBytes) + ", rssDelta=" + fmtMb(rssDelta) + ")"
+        + " | histogramDiff=" + fmtMs(tDiffNs)
+        + " | scroll+intraFrame=" + intToStr(tFrameUs) + "us"
+        + " | collapse=" + intToStr(tColUs) + "us"
+        + " | liveEditIncRediff=" + intToStr(tIncUs) + "us"
+    );
+    let _ = removeFile(lPath);
+    let _ = removeFile(rPath)
+}
+
+/// Benchmark 4: 100 MB Extreme Pathological Fuzz Immunity (Emoji/ZWJ + corrupted UTF-8 + NUL + 5000-level deep JSON)
+def bench100MbPathologicalFuzz(): Void = {
+    let path = "/tmp/tamp_bench_wave2c_fuzz_100mb.bin";
+    let chunk = bytesNew();
+    for (i = 0) {
+        if (i < 256) {
+            bytesPushStr(chunk, "👨‍👩‍👧‍👦🏳️‍🌈👩🏽‍💻 fuzz_row_" + intToStr(i) + " ");
+            bytesPushByte(chunk, 255);
+            bytesPushByte(chunk, 254);
+            bytesPushByte(chunk, 192);
+            bytesPushByte(chunk, 175);
+            bytesPushByte(chunk, 226);
+            bytesPushByte(chunk, 130);
+            bytesPushByte(chunk, 128);
+            bytesPushByte(chunk, 0);
+            bytesPushStr(chunk, if ((i & 1) == 0) " payload\r\n" else " payload\n");
+            continue(i + 1)
+        }
+    };
+    let cLen = bytesLen(chunk);
+    let targetBytes = 100 * 1048576;
+    let numChunks = (targetBytes + cLen - 1) / cLen;
+    let needleLine = "PATHOLOGICAL_NEEDLE_OK_🚀\n";
+
+    let totalBytes = match streamSaveOpen(path) {
+        Err(e) -> panic(e),
+        Ok(w) -> {
+            let acc = for (c = 0, a = 0) {
+                if (c < numChunks) {
+                    let a1 = if (c == numChunks / 2) {
+                        let _ = streamSaveWriteStr(w, needleLine, 0, strLen(needleLine));
+                        a + strLen(needleLine)
+                    } else a;
+                    let _ = streamSaveWriteBytes(w, chunk, 0, cLen);
+                    continue(c + 1, a1 + cLen)
+                } else a
+            };
+            let _ = streamSaveCommit(w);
+            acc
+        },
+    };
+
+    let t0 = monotonicNanos();
+    let buf = match bufOpenMmap(path) { Err(e) -> panic(e), Ok(b) -> b };
+    let hl = lineHighlightCacheNew();
+    let midLine = bufLineCount(buf) / 2;
+    let (ws, we, _) = sliceViewportWindow(buf, midLine, 0, 120);
+    let _ = highlightViewportWindow(hl, buf, "json", midLine, ws, we);
+    let hits = match lensSearchBuffer(buf, "PATHOLOGICAL_NEEDLE_OK_", false, true) {
+        Err(e) -> panic(e),
+        Ok(h) -> h,
+    };
+    assertOk(vecLen(hits) == 1, "found exact needle inside 100MB corrupted UTF-8/Emoji/NUL file");
+    let hashes = diffHashBuffer(buf);
+    assertOk(vecLen(hashes) == bufLineCount(buf), "xxHash64 hashed every pathological line safely");
+    let elapsedNs = monotonicNanos() - t0;
+
+    // Also verify 5000-level nested JSON on disk returns clean depth error without crash
+    let deepPath = "/tmp/tamp_bench_wave2c_deep_json.json";
+    let deepB = bytesNew();
+    for (d1 = 0) { if (d1 < 5000) { bytesPushByte(deepB, 123); bytesPushStr(deepB, "\"a\":"); continue(d1 + 1) } };
+    bytesPushStr(deepB, "1");
+    for (d2 = 0) { if (d2 < 5000) { bytesPushByte(deepB, 125); continue(d2 + 1) } };
+    match writeFile(deepPath, bytesToString(deepB)) { Err(e) -> panic(e), Ok(_) -> () };
+    let deepBuf = match bufOpenMmap(deepPath) { Err(e) -> panic(e), Ok(b) -> b };
+    match buildJsonTapeFromBuffer(deepBuf) {
+        Ok(_) -> panic("deep JSON must reject >4096 nesting cleanly"),
+        Err(te) -> assertOk(te.code == 7, "deep 5000-level JSON rejected with depth error 7"),
+    };
+
+    printLn(
+        "[BENCH-FUZZ-100MB] size=" + fmtMb(totalBytes)
+        + " lines=" + intToStr(bufLineCount(buf))
+        + " | open+slice+hl+simdFilter+xxHash64=" + fmtMs(elapsedNs)
+        + " | deepJson5000=REJECTED_CLEAN(code=7)"
+    );
+    let _ = removeFile(path);
+    let _ = removeFile(deepPath)
+}
+
+pub def main(): Void = {
+    benchFilterLens512Mb();
+    benchTailFollow();
+    benchDual512MbDiff();
+    bench100MbPathologicalFuzz();
+    printLn("WAVE 2C REAL-MACHINE BENCHMARKS: ALL PASS")
+}

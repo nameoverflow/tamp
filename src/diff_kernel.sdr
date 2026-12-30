@@ -1,0 +1,132 @@
+// `tamp` Verified Side-by-Side Diff Kernels (`src/diff_kernel.sdr`)
+// Spec-First SMT-verified pure invariants for:
+// 1. Unified Hunk row count (`max(leftCount, rightCount)`) & synchronized side-pane alignment
+// 2. Exact 1:1 scroll anchor mapping inside unchanged equal spans
+// 3. Context-collapse layout conservation (`leadKeep + hiddenCount + trailKeep == equalLen`)
+// 4. Wrap-around Hunk navigation (`Next` / `Prev` difference)
+// 5. Intra-line character/word highlight span ordering & clamping
+// 6. Downstream Hunk line-index shift preservation after live in-place editing
+// Every `verified def` here is called directly by production code (`sidra verify --check-wired`).
+
+/// Unified visual row count occupied by a side-by-side Diff Hunk (`max(leftCount, rightCount)`).
+pub verified def diffHunkUnifiedRows(leftCount: Int, rightCount: Int): Int
+    requires leftCount >= 0 && leftCount <= 1073741824
+        && rightCount >= 0 && rightCount <= 1073741824
+    ensures rows -> rows >= 0 && rows >= leftCount && rows >= rightCount
+        && (rows == leftCount || rows == rightCount)
+= if (leftCount >= rightCount) leftCount else rightCount
+
+/// Map a 0-based row offset `off` inside a Hunk segment onto a concrete source line index on one side,
+/// or `-1` when this side has fewer lines than the opposite side (renders an alignment filler row).
+pub verified def diffMapUnifiedRowToSide(
+    off: Int,
+    sideCount: Int,
+    sideStart: Int,
+    totalSideLines: Int
+): Int
+    requires totalSideLines >= 1 && totalSideLines <= 1073741824
+        && sideStart >= 0 && sideStart <= totalSideLines
+        && sideCount >= 0 && sideCount <= totalSideLines - sideStart
+        && off >= 0 && off <= 1073741824
+    ensures ln -> (off >= sideCount ==> ln == -1)
+        && (off < sideCount ==> (ln == sideStart + off && ln >= 0 && ln < totalSideLines))
+= if (off >= sideCount) -1 else sideStart + off
+
+/// Synchronized 1:1 scroll anchor mapping inside an unchanged equal span `[sideStart, sideStart + spanLen)`.
+pub verified def diffEqualSpanSyncLine(
+    sideStart: Int,
+    off: Int,
+    spanLen: Int,
+    totalSideLines: Int
+): Int
+    requires totalSideLines >= 1 && totalSideLines <= 1073741824
+        && spanLen >= 1 && spanLen <= totalSideLines
+        && sideStart >= 0 && sideStart <= totalSideLines - spanLen
+        && off >= 0 && off < spanLen
+    ensures ln -> ln == sideStart + off && ln >= 0 && ln < totalSideLines
+= sideStart + off
+
+/// Compute context-collapse segmentation for an unchanged span of `equalLen` lines given
+/// `contextLines` visible surrounding lines (`hasLeftHunk` / `hasRightHunk` indicate boundary hunks).
+/// Returns `(leadKeep, hiddenCount, trailKeep)` and proves exact line conservation:
+/// `leadKeep + hiddenCount + trailKeep == equalLen`.
+pub verified def diffCollapseLayout(
+    equalLen: Int,
+    contextLines: Int,
+    hasPrevHunk: Bool,
+    hasNextHunk: Bool
+): (Int, Int, Int)
+    requires equalLen >= 0 && equalLen <= 1073741824
+        && contextLines >= 0 && contextLines <= 64
+    ensures res -> {
+        let (lead, hidden, trail) = res;
+        lead >= 0 && hidden >= 0 && trail >= 0
+            && lead + hidden + trail == equalLen
+            && (hidden == 0 ==> (lead == equalLen && trail == 0))
+            && (hidden > 0 ==> hidden >= 2)
+    }
+= {
+    let wantLead = if (hasPrevHunk) contextLines else 0;
+    let wantTrail = if (hasNextHunk) contextLines else 0;
+    if (equalLen > wantLead + wantTrail + 1) {
+        (wantLead, equalLen - wantLead - wantTrail, wantTrail)
+    } else {
+        (equalLen, 0, 0)
+    }
+}
+
+/// Cyclic wrap-around navigation across Diff Hunks (`delta` in `[-1, 1]`).
+pub verified def diffWrapHunkIndex(curIdx: Int, delta: Int, hunkCount: Int): Int
+    requires hunkCount >= 0 && hunkCount <= 1073741824
+        && curIdx >= -1 && curIdx <= hunkCount
+        && delta >= -1 && delta <= 1
+    ensures next -> (hunkCount == 0 ==> next == -1)
+        && (hunkCount > 0 ==> (next >= 0 && next < hunkCount))
+= if (hunkCount == 0) -1
+  else if (curIdx < 0) {
+      if (delta < 0) hunkCount - 1 else 0
+  } else {
+      let raw = curIdx + delta;
+      if (raw < 0) hunkCount - 1
+      else if (raw >= hunkCount) 0
+      else raw
+  }
+
+/// Clamp and order an intra-line highlight byte span `[startOff, endOff)` strictly within `[0, lineLen]`.
+pub verified def diffIntraHighlightClamp(startOff: Int, endOff: Int, lineLen: Int): (Int, Int)
+    requires lineLen >= 0 && lineLen <= 1048576
+        && startOff >= -1048576 && startOff <= 1048576
+        && endOff >= -1048576 && endOff <= 1048576
+    ensures span -> {
+        let (s, e) = span;
+        s >= 0 && s <= e && e <= lineLen
+    }
+= {
+    let s0 = if (startOff < 0) 0 else if (startOff > lineLen) lineLen else startOff;
+    let e0 = if (endOff < s0) s0 else if (endOff > lineLen) lineLen else endOff;
+    (s0, e0)
+}
+
+/// Shift a downstream Hunk's starting line index after a live edit `[editStartLine, oldEndLine] -> [editStartLine, newEndLine]`
+/// on that side's document (resulting in `totalLinesAfter` lines).
+pub verified def diffAdjustHunkStartAfterEdit(
+    hunkStart: Int,
+    editStartLine: Int,
+    oldEndLine: Int,
+    newEndLine: Int,
+    totalLinesAfter: Int
+): Int
+    requires totalLinesAfter >= 1 && totalLinesAfter <= 1073741824
+        && hunkStart >= 0 && hunkStart <= 1073741824
+        && editStartLine >= 0 && editStartLine <= oldEndLine && oldEndLine <= 1073741824
+        && newEndLine >= editStartLine && newEndLine < totalLinesAfter
+    ensures hs -> hs >= 0 && hs <= totalLinesAfter
+        && (hunkStart > oldEndLine && hunkStart + (newEndLine - oldEndLine) <= totalLinesAfter
+            ==> hs == hunkStart + (newEndLine - oldEndLine))
+= {
+    let raw = if (hunkStart <= oldEndLine) hunkStart
+              else hunkStart + (newEndLine - oldEndLine);
+    if (raw < 0) 0
+    else if (raw > totalLinesAfter) totalLinesAfter
+    else raw
+}

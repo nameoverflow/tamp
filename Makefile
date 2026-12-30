@@ -1,7 +1,7 @@
 SIDRA ?= sidra
 MACOS_ENV := MACOSX_DEPLOYMENT_TARGET=14.0
 
-.PHONY: check verify test bench bench-wave2b release app smoke clean
+.PHONY: check verify test bench bench-wave2b bench-wave2c release app smoke clean
 
 check:
 	$(MACOS_ENV) $(SIDRA) check
@@ -17,6 +17,9 @@ bench:
 
 bench-wave2b:
 	$(MACOS_ENV) $(SIDRA) test --release --contracts=erase --timeout 300 tests/bench_wave2b.sdr
+
+bench-wave2c:
+	$(MACOS_ENV) $(SIDRA) test --release --contracts=erase --timeout 300 tests/bench_wave2c.sdr
 
 release:
 	mkdir -p build

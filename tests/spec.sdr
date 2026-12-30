@@ -13,12 +13,12 @@
 
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
-use std.bytes.{bytesNew, bytesPushStr, bytesToString}
+use std.bytes.{bytesNew, bytesPushByte, bytesPushStr, bytesToString}
 use std.vec.{Vec, vecLen, vecGet, vecAt}
 use std.control.len
 use std.map.{Map, mapNew, mapInsert}
 use std.str.{intToStr, strContains}
-use sys.fs.{writeFile, removeFile, readFile}
+use sys.fs.{writeFile, writeFileBytes, removeFile, readFile, renameFile}
 use sys.time.monotonicNanos
 use carafe.signal.{peek, set}
 use carafe.tester.{testerNewDsl, testerStep, testerFrame, testerClickTag, testerScrollAt}
@@ -88,8 +88,31 @@ use tamp.app_state.{
     appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
     appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
     appToggleMinimap, appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
-    appSelectNextOccurrence, appSplitSelectionIntoLines
+    appSelectNextOccurrence, appSplitSelectionIntoLines,
+    appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
+    appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse
 }
+use tamp.filter_lens_kernel.{
+    lensClampDispRow, lensValidateMonotonicStep, lensMapDispColToSrcByte,
+    lensMapSrcByteToDispCol, lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
+}
+use tamp.filter_lens.{
+    filterLensStateNew, tailFollowStateNew, regexCompile, regexMatchLineStr,
+    lensSearchBuffer, lensApplyFilter, lensExit, lensIsActive, lensDisplayLineCount,
+    lensDispRowToSrcLine, lensDispPointToSrcByte, lensSrcByteToDispPoint,
+    lensSelectAllMatches, lensReplaceAllInProjected,
+    tailStart, tailStop, tailSetFollow, tailPollTick
+}
+use tamp.diff_kernel.{
+    diffHunkUnifiedRows, diffMapUnifiedRowToSide, diffEqualSpanSyncLine,
+    diffCollapseLayout, diffWrapHunkIndex, diffIntraHighlightClamp, diffAdjustHunkStartAfterEdit
+}
+use tamp.diff_engine.{
+    xxh64ImmSlice, xxh64Str, diffHashBuffer, diffHistogramHashes,
+    diffSessionCreate, diffSyncAfterEdit, diffResolveDisplayRow, diffComputeIntraLine,
+    diffStepHunk, diffToggleCollapseContext, diffExpandCollapseId
+}
+use std.bytes.immBytesFromString
 use tamp.app_ui.tampAppView
 
 def check(cond: Bool, label: String): Void = {
@@ -1053,6 +1076,265 @@ def testWave2bJsonTapeVirtualPrettyAndStructured(): Void = {
     check(tapeFoldHiddenLines(5, 25) == 20 && tapeDisplayToUnfoldedVLine(6, 20, 100) == 26, "fold kernels")
 }
 
+def testWave2cFilterLensAndTail(): Void = {
+    // 1. Verified Filter Lens & Tail kernel sanity
+    check(lensClampDispRow(-5, 10) == 0 && lensClampDispRow(99, 10) == 9 && lensClampDispRow(3, 0) == 0, "lensClampDispRow");
+    check(lensValidateMonotonicStep(2, 5, 10) && !lensValidateMonotonicStep(5, 5, 10), "lensValidateMonotonicStep");
+    check(lensMapDispColToSrcByte(100, 120, 7, 500) == 107, "lensMapDispColToSrcByte");
+    check(lensMapSrcByteToDispCol(107, 100, 120) == 7, "lensMapSrcByteToDispCol round-trip");
+    check(lensAdjustLineAfterEdit(50, 10, 10, 13, 100) == 53, "lensAdjustLineAfterEdit shift");
+    check(tailClassifyGrowth(100, 100, 0) == 0 && tailClassifyGrowth(100, 150, 10) == 1, "tailClassifyGrowth append");
+    check(tailClassifyGrowth(100, 40, 0) == 2 && tailClassifyGrowth(100, 150, 0) == 3, "tailClassifyGrowth trunc/rot");
+    check(tailComputeScrollY(420, 5000, 600, false) == 420, "tailComputeScrollY zero-jump when paused");
+    check(tailComputeScrollY(420, 5000, 600, true) == 4400, "tailComputeScrollY follow bottom");
+
+    // 2. Thompson NFA regex: literals, classes, alternation, anchors, invalid syntax, ReDoS immunity
+    match regexCompile("ERROR.*status=[45]\\d\\d", true) {
+        Err(e) -> panic("regex compile failed: " + e),
+        Ok(pr) -> {
+            check(pr.requiredLit == "status=", "regex SIMD prefilter extracted longest required literal 'status='");
+            check(regexMatchLineStr(pr, "2026-12-30 ERROR req status=503 timeout"), "regex matched 503");
+            check(!regexMatchLineStr(pr, "2026-12-30 ERROR req status=200 ok"), "regex rejected 200")
+        },
+    };
+    match regexCompile("FATAL|PANIC", true) {
+        Err(e) -> panic(e),
+        Ok(pr) -> {
+            check(regexMatchLineStr(pr, "node PANIC at 0x0"), "alt regex matched PANIC");
+            check(!regexMatchLineStr(pr, "node INFO ok"), "alt regex rejected INFO")
+        },
+    };
+    match regexCompile("[unclosed", true) {
+        Err(_) -> (),
+        Ok(_) -> panic("invalid regex must return Err"),
+    };
+    // Classic catastrophic-backtracking ReDoS pattern `(a+)+b` finishes instantaneously in Thompson NFA!
+    match regexCompile("(a+)+b", true) {
+        Err(e) -> panic(e),
+        Ok(pr) -> {
+            let t0 = monotonicNanos();
+            check(!regexMatchLineStr(pr, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"), "ReDoS non-match");
+            check((monotonicNanos() - t0) < 50000000, "Thompson NFA immune to ReDoS (<50ms)")
+        },
+    };
+
+    // 3. Editable Live Filter Lens: SIMD search -> bidirectional map -> direct edit + batch replace -> exit -> 1-step Undo!
+    let logSrc = "INFO boot ok\nERROR disk full id=1\nDEBUG ping\nERROR timeout id=2\nINFO heartbeat\nERROR oom id=3\nINFO done";
+    let buf = bufFromString(logSrc);
+    let lens = filterLensStateNew();
+    match lensApplyFilter(lens, buf, "ERROR", false, true) {
+        Err(e) -> panic("lensApplyFilter failed: " + e),
+        Ok(cnt) -> check(cnt == 3, "matched 3 ERROR lines"),
+    };
+    check(lensIsActive(lens) && lensDisplayLineCount(lens) == 3, "3 projected lines");
+    check(lensDispRowToSrcLine(lens, 0, 7) == 1 && lensDispRowToSrcLine(lens, 1, 7) == 3 && lensDispRowToSrcLine(lens, 2, 7) == 5, "projected source lines [1,3,5]");
+
+    // Bidirectional round-trip check
+    let srcOff = lensDispPointToSrcByte(lens, buf, 1, 6);
+    let (hit, rtRow, rtCol) = lensSrcByteToDispPoint(lens, buf, srcOff);
+    check(hit && rtRow == 1 && rtCol == 6, "Filter Lens bidirectional mapping exact");
+
+    // Batch Multi-Select Replace ONLY in projected lines (`ERROR` -> `CRITICAL`) -> single atomic Undo!
+    let repCnt = lensReplaceAllInProjected(lens, buf, "ERROR", "CRITICAL", false, true);
+    check(repCnt == 3, "replaced 3 occurrences inside Filter Lens");
+    lensExit(lens);
+    check(!lensIsActive(lens), "exited Filter Lens");
+    check(strContains(bufText(buf), "CRITICAL disk full") && strContains(bufText(buf), "CRITICAL oom") && strContains(bufText(buf), "INFO boot ok"), "edits persisted into SumTree after exiting Lens");
+    check(bufUndo(buf), "single-step Undo reversed Filter Lens batch edit");
+    check(bufText(buf) == logSrc, "exact original text restored by single Undo");
+
+    // 4. Live `tail -f` append (trickle + >64KB zero-copy mmap burst + Filter Lens live sync + viewport stability + truncation + POSIX inode rotation!)
+    let tailPath = "tamp_spec_wave2c_tail.log";
+    let rotPath = "tamp_spec_wave2c_tail_old.log";
+    match writeFile(tailPath, "INFO line0\nERROR line1\n") { Err(e) -> panic(e), Ok(_) -> () };
+    let tbuf = match bufOpenMmap(tailPath) { Err(e) -> panic(e), Ok(b) -> b };
+    let tlens = filterLensStateNew();
+    match lensApplyFilter(tlens, tbuf, "ERROR", false, true) {
+        Err(e) -> panic(e),
+        Ok(c) -> check(c == 1, "initial tail lens has 1 ERROR"),
+    };
+    let tail = tailFollowStateNew();
+    match tailStart(tail, tailPath, tbuf) { Err(e) -> panic(e), Ok(_) -> () };
+
+    // Pause followTail (user inspecting history) -> verify ZERO viewport jump & live Lens sync!
+    tailSetFollow(tail, false);
+    // (a) `tailPollTick` with no change -> eventKind == 0
+    let r0 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
+    check(r0.eventKind == 0 && r0.nextScrollY == 120, "no-change tick preserves scrollY");
+
+    // (b) Same-inode grow using `sys.fs.writeFile` (O_CREAT|O_WRONLY|O_TRUNC keeps the exact same inode and grows size past prevSize!)
+    let grown = "INFO line0\nERROR line1\nINFO line2\nERROR line3\n";
+    match writeFile(tailPath, grown) { Err(e) -> panic(e), Ok(_) -> () };
+    let r1 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
+    check(r1.eventKind == 1 && r1.bytesDelta > 0, "tail detected incremental append");
+    check(r1.nextScrollY == 120, "paused followTail kept scrollY strictly at 120 (zero jump)");
+    check(lensDisplayLineCount(tlens) == 2, "active Filter Lens incrementally picked up ERROR line3!");
+    check(bufText(tbuf) == grown, "tailed buffer matches disk content");
+
+    // (c) Re-enable followTail + >64KB burst append -> zero-copy `SrcTail` mmapBytes slice!
+    tailSetFollow(tail, true);
+    let bigB = bytesNew();
+    bytesPushStr(bigB, grown);
+    for (bi = 0) {
+        if (bi < 1800) {
+            bytesPushStr(bigB, "INFO burst_log_entry_0123456789abcdefghijklmnopqrstuvwxyz\n");
+            continue(bi + 1)
+        }
+    };
+    bytesPushStr(bigB, "ERROR burst_final_marker\n");
+    let bigStr = bytesToString(bigB);
+    match writeFile(tailPath, bigStr) { Err(e) -> panic(e), Ok(_) -> () };
+    let r2 = tailPollTick(tail, tbuf, tlens, 120, 21, 400);
+    check(r2.eventKind == 1 && r2.bytesDelta > 65536, "tail burst >64KB appended via zero-copy SrcTail");
+    check(lensDisplayLineCount(tlens) == 3, "Filter Lens caught ERROR burst_final_marker");
+    check(bufLen(tbuf) == strLen(bigStr), "exact byte len after burst");
+
+    // (d) Truncation detection (`eventKind == 2`)
+    match writeFile(tailPath, "INFO truncated_fresh\n") { Err(e) -> panic(e), Ok(_) -> () };
+    let r3 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
+    check(r3.eventKind == 2 && bufText(tbuf) == "INFO truncated_fresh\n", "tail detected truncation and reloaded");
+
+    // (e) POSIX inode rotation detection (`eventKind == 3`: rename old file away and write larger new file!)
+    let _ = renameFile(tailPath, rotPath);
+    match writeFile(tailPath, "INFO rotated_new_inode_file_longer_than_before\nERROR rotated_hit\n") { Err(e) -> panic(e), Ok(_) -> () };
+    let r4 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
+    check(r4.eventKind == 3 && lensDisplayLineCount(tlens) == 1, "tail detected POSIX inode rotation via ReadFd EOF + fileSize");
+    tailStop(tail);
+    let _ = removeFile(tailPath);
+    let _ = removeFile(rotPath);
+    let _ = removeFile(tailPath + ".tmp")
+}
+
+def testWave2cSideBySideDiffAndFuzz(): Void = {
+    // 1. Verified Diff kernel sanity
+    check(diffHunkUnifiedRows(3, 5) == 5 && diffHunkUnifiedRows(4, 1) == 4, "diffHunkUnifiedRows");
+    check(diffMapUnifiedRowToSide(2, 2, 10, 100) == -1 && diffMapUnifiedRowToSide(1, 2, 10, 100) == 11, "diffMapUnifiedRowToSide");
+    check(diffEqualSpanSyncLine(10, 4, 20, 100) == 14, "diffEqualSpanSyncLine");
+    let (ld, hd, tr) = diffCollapseLayout(50, 3, true, true);
+    check(ld == 3 && hd == 44 && tr == 3 && ld + hd + tr == 50, "diffCollapseLayout conservation");
+    check(diffWrapHunkIndex(2, 1, 3) == 0 && diffWrapHunkIndex(0, -1, 3) == 2 && diffWrapHunkIndex(0, 1, 0) == -1, "diffWrapHunkIndex");
+    let (cs, ce) = diffIntraHighlightClamp(-3, 999, 20);
+    check(cs == 0 && ce == 20, "diffIntraHighlightClamp");
+    check(diffAdjustHunkStartAfterEdit(40, 10, 10, 15, 100) == 45, "diffAdjustHunkStartAfterEdit");
+
+    // 2. xxHash64 exact parity between `ImmBytes` and `String`
+    let samples = ["", "a", "hello world", "0123456789abcdef0123456789abcdef_long_line_over_32_bytes_🚀"];
+    for s in samples {
+        let ib = immBytesFromString(s);
+        check(xxh64ImmSlice(ib, 0, strLen(s)) == xxh64Str(s), "xxh64 parity for: " + s)
+    };
+
+    // 3. Parallel xxHash64 + Histogram Diff + Synchronized Display Segments + Context Collapse + Intra-Line Diff + Live Incremental Re-Diff!
+    let lB = bytesNew();
+    let rB = bytesNew();
+    for (idx = 0) {
+        if (idx < 120) {
+            if (idx == 10) {
+                bytesPushStr(lB, "let timeout = 1000; // old value\n");
+                bytesPushStr(rB, "let timeout = 5000; // tuned value\n")
+            } else if (idx == 60) {
+                bytesPushStr(lB, "deleted_left_only_line\n")
+            } else if (idx == 95) {
+                bytesPushStr(lB, "common_line_95\n");
+                bytesPushStr(rB, "common_line_95\n");
+                bytesPushStr(rB, "inserted_right_only_line_1\n");
+                bytesPushStr(rB, "inserted_right_only_line_2\n")
+            } else {
+                bytesPushStr(lB, "common_line_" + intToStr(idx) + "\n");
+                bytesPushStr(rB, "common_line_" + intToStr(idx) + "\n")
+            };
+            continue(idx + 1)
+        }
+    };
+    let lBuf = bufFromString(bytesToString(lB));
+    let rBuf = bufFromString(bytesToString(rB));
+    let ds = diffSessionCreate("left.sdr", "left.sdr", "sidra", lBuf, "right.sdr", "right.sdr", "sidra", rBuf);
+    check(peek(ds.hunkCount) == 3, "exact 3 hunks found (modify, delete, insert)");
+    check(peek(ds.addedLines) == 3 && peek(ds.removedLines) == 2, "exact +3 / -2 diff line counts");
+
+    // Collapse unchanged context -> shrinks total display rows dramatically!
+    let fullRows = peek(ds.totalDisplayRows);
+    check(diffToggleCollapseContext(ds), "collapse unchanged context enabled");
+    let collapsedRows = peek(ds.totalDisplayRows);
+    check(collapsedRows < fullRows / 2, "collapsed display rows shrank sharply");
+    // Click-to-expand a collapsed banner
+    let foundBanner = for (ri = 0) {
+        if (ri < collapsedRows) {
+            let vr = diffResolveDisplayRow(@(ds.segments), ri, bufLineCount(lBuf), bufLineCount(rBuf));
+            if (vr.rowKind == 1) vr.collapseId else continue(ri + 1)
+        } else -1
+    };
+    check(foundBanner > 0, "found clickable collapsed context banner");
+    diffExpandCollapseId(ds, foundBanner);
+    check(peek(ds.totalDisplayRows) > collapsedRows, "expanding banner increased display rows");
+    let _ = diffToggleCollapseContext(ds); // expand all again
+
+    // Viewport intra-line word/character diff on line 10
+    let (lSp, rSp) = diffComputeIntraLine("let timeout = 1000; // old value", "let timeout = 5000; // tuned value");
+    check(vecLen(lSp) >= 2 && vecLen(rSp) >= 2, "intra-line diff pinpointed changed tokens ('1000'/'old' vs '5000'/'tuned')");
+
+    // Live in-place edit inside Left pane -> incremental Hunk update!
+    let (ls10, le10) = bufLineRange(lBuf, 10);
+    bufSetSelection(lBuf, ls10, le10);
+    bufInsertText(lBuf, "let timeout = 5000; // tuned value");
+    check(diffSyncAfterEdit(ds), "incremental re-diff ran on edit");
+    check(peek(ds.hunkCount) == 2, "resolving line 10 diff reduced hunk count from 3 to 2!");
+    check(bufUndo(lBuf), "undo edit on left diff pane");
+    check(diffSyncAfterEdit(ds) && peek(ds.hunkCount) == 3, "incremental re-diff restored 3 hunks after Undo");
+
+    // 4. Pathological Fuzz Immunity: Emoji/ZWJ, corrupted UTF-8 bytes, NUL bytes, 5000-level deep JSON!
+    let fuzzB = bytesNew();
+    bytesPushStr(fuzzB, "valid emoji 👨‍👩‍👧‍👦 🏳️‍🌈 CJK 中文\n");
+    // Corrupted UTF-8 bytes: 0xFF, 0xFE, overlong 0xC0 0xAF, truncated 3-byte lead 0xE2 0x82, NUL 0x00
+    bytesPushByte(fuzzB, 255);
+    bytesPushByte(fuzzB, 254);
+    bytesPushByte(fuzzB, 192);
+    bytesPushByte(fuzzB, 175);
+    bytesPushByte(fuzzB, 226);
+    bytesPushByte(fuzzB, 130);
+    bytesPushByte(fuzzB, 0);
+    bytesPushStr(fuzzB, "ERROR_FUZZ_NEEDLE_OK\n");
+    let fuzzBuf = bufFromString(bytesToString(fuzzB));
+    let (ws, we, wt) = sliceViewportWindow(fuzzBuf, 1, 0, 64);
+    check(we >= ws && strLen(wt) >= 0, "sliceViewportWindow safe on corrupted UTF-8 + NUL");
+    match lensSearchBuffer(fuzzBuf, "ERROR_FUZZ_NEEDLE_OK", false, true) {
+        Err(e) -> panic(e),
+        Ok(hits) -> check(vecLen(hits) == 1 && vecAt(hits, 0) == 1, "SIMD Filter Lens safe on corrupted UTF-8 + NUL"),
+    };
+    let hlFuzz = lineHighlightCacheNew();
+    let _ = highlightViewportWindow(hlFuzz, fuzzBuf, "json", 0, 0, bufLen(fuzzBuf));
+
+    // Deeply nested JSON (5000 levels > 4096 max depth) must return clean Err(code=7), ZERO stack overflow!
+    let deepB = bytesNew();
+    for (dk = 0) { if (dk < 5000) { bytesPushByte(deepB, 91); continue(dk + 1) } };
+    for (dm = 0) { if (dm < 5000) { bytesPushByte(deepB, 93); continue(dm + 1) } };
+    let deepBuf = bufFromString(bytesToString(deepB));
+    match buildJsonTapeFromBuffer(deepBuf) {
+        Ok(_) -> panic("5000-deep JSON should hit depth limit 4096"),
+        Err(te) -> check(te.code == 7, "5000-deep JSON cleanly rejected with code 7 (no stack overflow)"),
+    };
+
+    // 5. Headless Carafe UI smoke test: Filter Lens + Side-by-Side Diff toolbar & canvas!
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let _ = appOpenVirtual(app, "app.log", "INFO a\nERROR b\nINFO c\nERROR d\n");
+    set(app.lensQueryInput, "ERROR");
+    check(appApplyFilterLens(app) == 2, "UI Filter Lens matched 2 lines");
+    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    let _ = testerStep(tUi);
+    let _ = appOpenDiffBuffers(app, "L.sdr", "L.sdr", lBuf, "R.sdr", "R.sdr", rBuf);
+    let _ = testerStep(tUi);
+    check(testerClickTag(tUi, "tamp-diff-next"), "clicked Diff Next Hunk button");
+    let _ = testerStep(tUi);
+    check(testerClickTag(tUi, "tamp-diff-collapse"), "clicked Diff Collapse toggle");
+    let _ = testerStep(tUi);
+    let _ = testerScrollAt(tUi, 400.0, 300.0, 0.0, 80.0);
+    let _ = testerStep(tUi);
+    check(testerClickTag(tUi, "tamp-diff-close"), "clicked Diff Close button");
+    let _ = testerStep(tUi);
+    check(match peek(app.diffSession) { None -> true, Some(_) -> false }, "Diff view closed cleanly")
+}
+
 pub def main(): Void = {
     testPieceTableCore();
     testUndoRedo();
@@ -1064,6 +1346,8 @@ pub def main(): Void = {
     testStructuredJsonYamlToml();
     testWave2aSumTreeMmapCheckpointsMultiCursor();
     testWave2bJsonTapeVirtualPrettyAndStructured();
+    testWave2cFilterLensAndTail();
+    testWave2cSideBySideDiffAndFuzz();
     testLargeFilePerformance();
     testHeadlessUiSmoke();
     printLn("tamp tests: ALL PASS")

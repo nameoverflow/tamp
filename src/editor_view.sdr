@@ -38,6 +38,11 @@ use tamp.json_tape.{
     vpUnfoldContaining, vpProjectDisplayLine, vpDisplayPointToSrcByte,
     vpSrcByteToDisplayLineCol, tapeByteToEntry, tapeSliceTokenCapped
 }
+use tamp.filter_lens.{
+    FilterLensState, TailFollowState, lensIsActive, lensDisplayLineCount,
+    lensDispRowToSrcLine, lensDispPointToSrcByte, lensSrcByteToDispPoint,
+    lensSyncAfterBufferEdits, tailIsActive, tailSetFollow
+}
 use tamp.buffer.{
     TextBuffer, Selection, bufLen, bufVersion, bufLineCount, bufLineStartByte, bufLineRange,
     bufLineFullRange, bufSlice, sliceViewportWindow, bufByteToLine, bufByteToUtf16,
@@ -171,6 +176,44 @@ def xToLineByteOffset(
 }
 
 /// O(log N) pointer-to-offset mapping without materializing mega-lines (>4096 bytes).
+/// Automatically projects through Filter Lens OR Virtual Pretty-Print when active.
+pub def editorPointToOffsetFull(
+    buf: TextBuffer,
+    vp: EditorViewport,
+    vpPretty: VirtualPrettyState,
+    lens: FilterLensState,
+    lx: Float,
+    ly: Float,
+    measureFn: (String, Float) -> Float
+): Int = {
+    if (lensIsActive(lens)) {
+        let projCnt = lensDisplayLineCount(lens);
+        if (projCnt == 0) 0
+        else {
+            let lh = maxFloat(@(vp.lineHeight), 1.0);
+            let totalLc = bufLineCount(buf);
+            let gutterW = editorGutterWidth(totalLc);
+            let rawRow = roundInt(floor((ly + @(vp.scrollY) - editorTopPad()) / lh));
+            let dispRow = clampLineIndex(rawRow, projCnt);
+            let srcLine = lensDispRowToSrcLine(lens, dispRow, totalLc);
+            let (ls, le) = bufLineRange(buf, srcLine);
+            let codeX = lx - gutterW - editorCodeLeftPad() + @(vp.scrollX);
+            let relByte = if (le - ls > 4096) {
+                let col = if (codeX <= 0.0) 0 else roundInt(codeX / maxFloat(@(vp.charWidth), 1.0));
+                bufLineColToOffset(buf, srcLine, col) - ls
+            } else {
+                let lineText = bufSlice(buf, ls, le);
+                let rb = xToLineByteOffset(lineText, codeX, @(vp.charWidth), measureFn, @(vp.fontSize));
+                utf8AlignFloor(lineText, rb)
+            };
+            lensDispPointToSrcByte(lens, buf, dispRow, relByte)
+        }
+    } else {
+        editorPointToOffsetEx(buf, vp, vpPretty, lx, ly, measureFn)
+    }
+}
+
+/// O(log N) pointer-to-offset mapping without materializing mega-lines (>4096 bytes).
 /// Automatically projects through Virtual Pretty-Print when active.
 pub def editorPointToOffsetEx(
     buf: TextBuffer,
@@ -244,6 +287,37 @@ pub def editorSetScrollYForLines(lc: Int, vp: EditorViewport, nextY: Float): Voi
 
 pub def editorSetScrollY(buf: TextBuffer, vp: EditorViewport, nextY: Float): Void =
     editorSetScrollYForLines(bufLineCount(buf), vp, nextY)
+
+pub def editorEnsureCaretVisibleFull(
+    buf: TextBuffer,
+    vp: EditorViewport,
+    vpPretty: VirtualPrettyState,
+    lens: FilterLensState
+): Void = {
+    if (lensIsActive(lens)) {
+        let projCnt = lensDisplayLineCount(lens);
+        if (projCnt == 0) editorBumpPaint(vp)
+        else {
+            let r = @(vp.lastRect);
+            let vpH = if (r.h > 40.0) r.h else 600.0;
+            let lh = maxFloat(@(vp.lineHeight), 1.0);
+            let (_, dispRow, _) = lensSrcByteToDispPoint(lens, buf, bufCursor(buf));
+            let caretTop = editorTopPad() + intToFloat(dispRow) * lh;
+            let caretBot = caretTop + lh;
+            let sy = @(vp.scrollY);
+            let margin = lh * 1.5;
+            if (caretTop < sy + margin) {
+                editorSetScrollYForLines(projCnt, vp, caretTop - margin)
+            } else if (caretBot > sy + vpH - margin) {
+                editorSetScrollYForLines(projCnt, vp, caretBot - vpH + margin)
+            } else {
+                editorBumpPaint(vp)
+            }
+        }
+    } else {
+        editorEnsureCaretVisibleEx(buf, vp, vpPretty)
+    }
+}
 
 pub def editorEnsureCaretVisibleEx(buf: TextBuffer, vp: EditorViewport, vpPretty: VirtualPrettyState): Void = {
     if (vpIsActive(vpPretty)) {
@@ -862,14 +936,206 @@ def paintVirtualPrettyCanvas(
     }
 }
 
+/// Render 120Hz Editable Live Filter Lens view: displays ONLY the matched projected lines
+/// with their real original source line numbers in the gutter, full syntax highlighting,
+/// viewport-clipped multi-selections & multi-cursors, and direct live edits back to `buf`!
+def paintFilterLensCanvas(
+    p: Painter,
+    bounds: Rect,
+    buf: TextBuffer,
+    vp: EditorViewport,
+    lens: FilterLensState,
+    hlCache: LineHighlightCache,
+    lang: String,
+    isFocused: Bool,
+    blockCursor: Bool,
+    measureFn: (String, Float) -> Float
+): Void = {
+    lensSyncAfterBufferEdits(lens, buf);
+    let th = peekTheme();
+    let isDark = th.colors.isDark;
+    let pal = editorSyntaxPalette(th);
+
+    let fs = @(vp.fontSize);
+    let lh = maxFloat(@(vp.lineHeight), 1.0);
+    let measuredM = measureFn("MMMMMMMM", fs) / 8.0;
+    let charW = if (measuredM > 3.0 && measuredM < 30.0) {
+        vp.charWidth <- measuredM;
+        measuredM
+    } else @(vp.charWidth);
+
+    let totalDocLines = bufLineCount(buf);
+    let projCnt = lensDisplayLineCount(lens);
+    let gutterW = editorGutterWidth(totalDocLines);
+    let codeAreaW = maxFloat(bounds.w - gutterW - 1.0, 0.0);
+    let codeRightX = bounds.x + bounds.w - 10.0;
+    let codeX0 = bounds.x + gutterW + editorCodeLeftPad() - @(vp.scrollX);
+    let sy = @(vp.scrollY);
+
+    let editorBg = if (isDark) hex(0x0E1014) else hex(0xFAFBFD);
+    let gutterInk = if (isDark) hex(0x4E5565) else hex(0x9BA3B4);
+    let gutterActiveInk = if (isDark) hex(0xB4BCCB) else hex(0x3B4252);
+    let hairlineCol = if (isDark) hex(0x1D212A) else hex(0xE6E9F0);
+    let activeLineBg = if (isDark) rgba(255, 255, 255, 9) else rgba(15, 23, 42, 7);
+    let selBg = if (isDark) rgba(96, 165, 250, 62) else rgba(37, 99, 235, 40);
+    let caretCol = th.colors.accent;
+    let blockCaretBg = withAlpha(caretCol, if (isDark) 145 else 125);
+
+    drawFillRect(p, bounds, editorBg);
+    // Subtle 2px accent indicator rail on left edge denoting Filter Lens projection
+    drawFillRect(p, rect(bounds.x, bounds.y, 2.0, bounds.h), withAlpha(caretCol, 150));
+    drawLine(p, bounds.x + gutterW, bounds.y, bounds.x + gutterW, bounds.y + bounds.h, 1.0, hairlineCol);
+
+    let monoFont = fontMono(fs);
+    let gutterFont = fontSansTabular(11.5);
+    let textBaselineOffset = (lh - fs) * 0.42;
+    let gutterBaselineOffset = (lh - 11.5) * 0.46;
+
+    if (projCnt == 0) {
+        let msg = "No matching lines for \"" + peek(lens.query) + "\"  ·  Esc to exit Filter Lens";
+        drawTextRunEx(p, bounds.x + gutterW + 18.0, bounds.y + 20.0, maxFloat(codeAreaW - 24.0, 120.0), monoFont, gutterInk, msg, false)
+    } else {
+        let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
+        let lhInt = if (lh >= 1.0) roundInt(lh) else 21;
+        let syInt = roundInt(maxFloat(sy - editorTopPad(), 0.0));
+        let (firstRow, endRow) = visibleLineRange(syInt, vpHInt, lhInt, projCnt, 2);
+
+        let cur = bufCursor(buf);
+        let caretSrcLine = bufByteToLine(buf, cur);
+        let selsVec = bufSelectionsVec(buf);
+        let totalDocLen = bufLen(buf);
+        let preedit = bufPreedit(buf);
+        let hasPreedit = strLen(preedit) > 0;
+
+        let rawFirstCol = roundInt(floor(@(vp.scrollX) / maxFloat(charW, 1.0))) - 2;
+        let firstCol = if (rawFirstCol < 0) 0 else rawFirstCol;
+        let visCols = roundInt(codeAreaW / maxFloat(charW, 1.0)) + 16;
+
+        for (dispIdx = firstRow) {
+            if (dispIdx < endRow) {
+                let rowY = bounds.y + editorTopPad() + intToFloat(dispIdx) * lh - sy;
+                let srcLine = lensDispRowToSrcLine(lens, dispIdx, totalDocLines);
+                let (ls, le) = bufLineRange(buf, srcLine);
+                let isMegaLine = (le - ls) > 4096;
+                let (winStart, winEnd, winText) = if (isMegaLine) {
+                    sliceViewportWindow(buf, srcLine, firstCol, visCols)
+                } else {
+                    (ls, le, if (le > ls) bufSlice(buf, ls, le) else "")
+                };
+                let winLen = strLen(winText);
+                let winX0 = if (isMegaLine) codeX0 + intToFloat(firstCol) * charW else codeX0;
+
+                if (srcLine == caretSrcLine) {
+                    drawFillRect(p, rect(bounds.x + gutterW + 1.0, rowY, codeAreaW, lh), activeLineBg)
+                };
+
+                // Viewport-clipped Multi-Selection highlights on this projected line
+                let (selIdxLo, selIdxHi) = editorVisibleCursorRange(selsVec, winStart, winEnd, totalDocLen);
+                for (si = selIdxLo) {
+                    if (si < selIdxHi) {
+                        match vecGet(selsVec, si) {
+                            Some(s) -> {
+                                let (selLo, selHi) = normalizeRange(s.anchor, s.cursor, totalDocLen);
+                                if (selHi > selLo && selHi > winStart && selLo <= winEnd) {
+                                    let cLo = clampOffset(selLo - winStart, winLen);
+                                    let cHi = clampOffset(selHi - winStart, winLen);
+                                    let x1 = maxFloat(winX0 + measureCodePrefix(winText, cLo, charW, measureFn, fs), bounds.x + gutterW + 1.0);
+                                    let x2 = minFloat(winX0 + measureCodePrefix(winText, cHi, charW, measureFn, fs), codeRightX);
+                                    if (x2 > x1) { drawFillRect(p, rect(x1, rowY, x2 - x1, lh), selBg) }
+                                }
+                            },
+                            None -> (),
+                        };
+                        continue(si + 1)
+                    }
+                };
+
+                // Real original source line number in gutter (`tabularNums`)
+                let numStr = intToStr(srcLine + 1);
+                let numW = intToFloat(strLen(numStr)) * 7.0;
+                let numX = bounds.x + gutterW - 14.0 - numW;
+                let numCol = if (srcLine == caretSrcLine) gutterActiveInk else gutterInk;
+                drawTextRunEx(p, numX, rowY + gutterBaselineOffset, gutterW, gutterFont, numCol, numStr, false);
+
+                // Syntax-highlighted projected line text
+                if (winLen > 0) {
+                    let toks = highlightViewportWindow(hlCache, buf, lang, srcLine, winStart, winEnd);
+                    let penX = cell winX0;
+                    for (tk, slice) in toks {
+                        let sl = strLen(slice);
+                        if (sl > 0) {
+                            let adv = if (isAsciiOnly(slice)) intToFloat(sl) * charW else measureFn(slice, fs);
+                            if (@penX + adv >= bounds.x + gutterW && @penX < codeRightX) {
+                                let availW = maxFloat(codeRightX - @penX, 0.0);
+                                let c = tokenColor(tk, pal, isDark);
+                                drawTextRunEx(p, @penX, rowY + textBaselineOffset, minFloat(adv + 16.0, availW), monoFont, c, slice, false)
+                            };
+                            penX <- @penX + adv
+                        }
+                    }
+                };
+
+                // Viewport-clipped Multi-Cursors + IME preedit
+                if (isFocused) {
+                    for (ci = selIdxLo) {
+                        if (ci < selIdxHi) {
+                            match vecGet(selsVec, ci) {
+                                Some(s) -> {
+                                    let sc = s.cursor;
+                                    if (sc >= winStart && sc <= winEnd) {
+                                        let relCur = clampOffset(sc - winStart, winLen);
+                                        let cx = winX0 + measureCodePrefix(winText, relCur, charW, measureFn, fs);
+                                        if (cx >= bounds.x + gutterW && cx < codeRightX - 2.0) {
+                                            if (sc == cur && hasPreedit) {
+                                                let preW = maxFloat(measureFn(preedit, fs), charW);
+                                                let preBg = if (isDark) rgba(96, 165, 250, 36) else rgba(37, 99, 235, 24);
+                                                drawFillRect(p, rect(cx, rowY + 1.0, preW, lh - 2.0), preBg);
+                                                drawTextRunEx(p, cx, rowY + textBaselineOffset, preW + 12.0, monoFont, th.colors.ink, preedit, false);
+                                                drawLine(p, cx, rowY + lh - 2.0, cx + preW, rowY + lh - 2.0, 1.5, caretCol);
+                                                drawFillRect(p, rect(cx + preW, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                                            } else if (blockCursor) {
+                                                drawQuad(p, rect(cx, rowY + 1.5, charW, lh - 3.0), blockCaretBg, caretCol, edgesAll(1.0), 1.5)
+                                            } else {
+                                                drawFillRect(p, rect(cx, rowY + 2.0, 2.0, lh - 4.0), caretCol)
+                                            }
+                                        }
+                                    }
+                                },
+                                None -> (),
+                            };
+                            continue(ci + 1)
+                        }
+                    }
+                };
+
+                continue(dispIdx + 1)
+            }
+        };
+
+        // Minimalist scrollbar thumb
+        let totalH = intToFloat(projCnt) * lh + editorTopPad() * 2.0 + 80.0;
+        if (totalH > bounds.h && bounds.h > 32.0) {
+            let trackH = bounds.h - 12.0;
+            let ratio = clampFloat(bounds.h / totalH, 0.04, 1.0);
+            let thumbH = maxFloat(28.0, trackH * ratio);
+            let maxScroll = maxFloat(totalH - bounds.h, 1.0);
+            let frac = clampFloat(sy / maxScroll, 0.0, 1.0);
+            let thumbY = bounds.y + 6.0 + frac * (trackH - thumbH);
+            let thumbCol = if (isDark) rgba(255, 255, 255, 42) else rgba(15, 23, 42, 34);
+            drawQuad(p, rect(bounds.x + bounds.w - 8.0, thumbY, 4.5, thumbH), thumbCol, thumbCol, edgesZero(), 2.25)
+        }
+    }
+}
+
 /// Render ONLY the visible line & horizontal viewport window + clipped cursors + 120Hz Vector Minimap,
-/// or seamlessly project Virtual Pretty-Print when enabled for JSON documents.
+/// or seamlessly project Editable Filter Lens / Virtual Pretty-Print when active.
 def paintEditorCanvas(
     p: Painter,
     bounds: Rect,
     buf: TextBuffer,
     vp: EditorViewport,
     vpPretty: VirtualPrettyState,
+    lens: FilterLensState,
     hlCache: LineHighlightCache,
     lang: String,
     searchMatches: Vec (Int, Int),
@@ -880,7 +1146,11 @@ def paintEditorCanvas(
     measureFn: (String, Float) -> Float
 ): Void = {
     vp.lastRect <- bounds;
-    if (peek(vpPretty.enabled) && lang == "json") {
+    if (lensIsActive(lens)) {
+        paintFilterLensCanvas(
+            p, bounds, buf, vp, lens, hlCache, lang, isFocused, blockCursor, measureFn
+        )
+    } else if (peek(vpPretty.enabled) && lang == "json") {
         match vpSyncTape(vpPretty, buf, hlCache, lang) {
             Some(tape) -> {
                 paintVirtualPrettyCanvas(p, bounds, buf, vp, vpPretty, tape, isFocused, blockCursor, measureFn);
@@ -1148,6 +1418,8 @@ pub def editorCanvasView(
     bufFn: () -> TextBuffer,
     vpFn: () -> EditorViewport,
     vpPrettyFn: () -> VirtualPrettyState,
+    lensFn: () -> FilterLensState,
+    tailFn: () -> TailFollowState,
     hlCacheFn: () -> LineHighlightCache,
     langFn: () -> String,
     matchesFn: () -> Vec (Int, Int),
@@ -1167,6 +1439,7 @@ pub def editorCanvasView(
             bufFn(),
             vp,
             vpPrettyFn(),
+            lensFn(),
             hlCacheFn(),
             langFn(),
             matchesFn(),
@@ -1183,8 +1456,11 @@ pub def editorCanvasView(
             effect(() -> {
                 let vp = vpFn();
                 let vpP = vpPrettyFn();
+                let ln = lensFn();
                 let _ = get(vp.paintTick);
                 let _ = get(vpP.enabled);
+                let _ = get(ln.enabled);
+                let _ = get(ln.matchedCount);
                 let _ = showMinimapFn();
                 let _ = blockCursorFn();
                 let _ = theme();
@@ -1201,10 +1477,24 @@ pub def editorCanvasView(
                 let buf = bufFn();
                 let vp = vpFn();
                 let vpP = vpPrettyFn();
+                let ln = lensFn();
                 vp.interacted <- true;
                 vp.highlightLine <- -1;
                 let r = @(vp.lastRect);
-                if (vpIsActive(vpP)) {
+                if (lensIsActive(ln)) {
+                    vp.minimapDragging <- false;
+                    let off = editorPointToOffsetFull(buf, vp, vpP, ln, lx, ly, measureFn);
+                    if (altHeldFn()) {
+                        vp.dragging <- false;
+                        bufToggleCursorAt(buf, off);
+                        editorBumpPaint(vp)
+                    } else {
+                        vp.dragAnchorOff <- off;
+                        vp.dragging <- true;
+                        bufSetSelection(buf, off, off);
+                        editorBumpPaint(vp)
+                    }
+                } else if (vpIsActive(vpP)) {
                     match vpCurrentTape(vpP) {
                         Some(tape) -> {
                             vp.minimapDragging <- false;
@@ -1258,10 +1548,11 @@ pub def editorCanvasView(
                 let buf = bufFn();
                 let vp = vpFn();
                 let vpP = vpPrettyFn();
+                let ln = lensFn();
                 if (@(vp.minimapDragging)) {
                     scrubMinimapAtY(buf, vp, ly)
                 } else if (@(vp.dragging)) {
-                    let off = editorPointToOffsetEx(buf, vp, vpP, lx, ly, measureFn);
+                    let off = editorPointToOffsetFull(buf, vp, vpP, ln, lx, ly, measureFn);
                     bufSetSelection(buf, @(vp.dragAnchorOff), off);
                     editorBumpPaint(vp)
                 }
@@ -1277,7 +1568,12 @@ pub def editorCanvasView(
             let buf = bufFn();
             let vp = vpFn();
             let vpP = vpPrettyFn();
-            if (vpIsActive(vpP)) {
+            let ln = lensFn();
+            if (lensIsActive(ln)) {
+                let off = editorPointToOffsetFull(buf, vp, vpP, ln, lx, ly, measureFn);
+                bufSelectWordAt(buf, off);
+                editorBumpPaint(vp)
+            } else if (vpIsActive(vpP)) {
                 match vpCurrentTape(vpP) {
                     Some(tape) -> {
                         let lc = vpDisplayLineCount(vpP);
@@ -1312,7 +1608,15 @@ pub def editorCanvasView(
             let buf = bufFn();
             let vp = vpFn();
             let vpP = vpPrettyFn();
-            if (vpIsActive(vpP)) {
+            let ln = lensFn();
+            let tl = tailFn();
+            if (dy < 0.0 && tailIsActive(tl)) {
+                // Scrolling up to inspect history immediately pauses Follow Tail so viewport stays rock-steady!
+                tailSetFollow(tl, false)
+            };
+            if (lensIsActive(ln)) {
+                editorSetScrollYForLines(lensDisplayLineCount(ln), vp, @(vp.scrollY) + dy)
+            } else if (vpIsActive(vpP)) {
                 editorSetScrollYForLines(vpDisplayLineCount(vpP), vp, @(vp.scrollY) + dy)
             } else {
                 editorSetScrollY(buf, vp, @(vp.scrollY) + dy)
