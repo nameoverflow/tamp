@@ -1675,7 +1675,16 @@ pub def tailPollTick(
                 Ok(newFd) -> { t.fd <- Some(newFd) },
                 Err(_) -> (),
             };
-            let reloaded = match mmapBytes(p) {
+            let reloaded = if (curSize < 65536) {
+                match readFileBytes(p) {
+                    Ok(bs) -> {
+                        let ib = bytesFreeze(bs);
+                        bufResetFromTailImm(buf, ib);
+                        immBytesLen(ib)
+                    },
+                    Err(_) -> 0,
+                }
+            } else match mmapBytes(p) {
                 Ok(ib) -> {
                     bufResetFromTailImm(buf, ib);
                     immBytesLen(ib)

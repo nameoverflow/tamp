@@ -51,7 +51,7 @@ use tamp.json_tape.{
     vpDisplayPointToSrcByte, vpSrcByteToDisplayLineCol, bufSaveFormattedJsonStreamingAtomic
 }
 use tamp.buffer.{
-    Selection, bufFromString, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
+    Selection, bufFromString, bufOpenFile, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
     bufText, bufLen, bufUtf16Len, bufLineCount, bufPieceCount, bufTreeHeight,
     bufGetLine, bufLineRange, bufSlice, sliceViewportWindow, bufByteAt, bufLineStartByte, bufByteToLine,
     bufCursor, bufAnchor, bufIsDirty, bufMarkSaved,
@@ -1142,11 +1142,11 @@ def testWave2cFilterLensAndTail(): Void = {
     check(bufUndo(buf), "single-step Undo reversed Filter Lens batch edit");
     check(bufText(buf) == logSrc, "exact original text restored by single Undo");
 
-    // 4. Live `tail -f` append (trickle + >64KB zero-copy mmap burst + Filter Lens live sync + viewport stability + truncation + POSIX inode rotation!)
+    // 4. Live `tail -f` append (trickle + truncation + >64KB zero-copy mmap burst + Filter Lens live sync + viewport stability + rotation!)
     let tailPath = "tamp_spec_wave2c_tail.log";
     let rotPath = "tamp_spec_wave2c_tail_old.log";
     match writeFile(tailPath, "INFO line0\nERROR line1\n") { Err(e) -> panic(e), Ok(_) -> () };
-    let tbuf = match bufOpenMmap(tailPath) { Err(e) -> panic(e), Ok(b) -> b };
+    let tbuf = match bufOpenFile(tailPath) { Err(e) -> panic(e), Ok(b) -> b };
     let tlens = filterLensStateNew();
     match lensApplyFilter(tlens, tbuf, "ERROR", false, true) {
         Err(e) -> panic(e),
@@ -1161,7 +1161,7 @@ def testWave2cFilterLensAndTail(): Void = {
     let r0 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
     check(r0.eventKind == 0 && r0.nextScrollY == 120, "no-change tick preserves scrollY");
 
-    // (b) Same-inode grow using `sys.fs.writeFile` (O_CREAT|O_WRONLY|O_TRUNC keeps the exact same inode and grows size past prevSize!)
+    // (b) Same-file grow (<64KB trickle read via ReadFd)
     let grown = "INFO line0\nERROR line1\nINFO line2\nERROR line3\n";
     match writeFile(tailPath, grown) { Err(e) -> panic(e), Ok(_) -> () };
     let r1 = tailPollTick(tail, tbuf, tlens, 120, 21, 600);
@@ -1170,10 +1170,15 @@ def testWave2cFilterLensAndTail(): Void = {
     check(lensDisplayLineCount(tlens) == 2, "active Filter Lens incrementally picked up ERROR line3!");
     check(bufText(tbuf) == grown, "tailed buffer matches disk content");
 
-    // (c) Re-enable followTail + >64KB burst append -> zero-copy `SrcTail` mmapBytes slice!
+    // (c) Truncation detection (`eventKind == 2`) before >64KB mmap burst
+    match writeFile(tailPath, "INFO truncated_fresh\n") { Err(e) -> panic(e), Ok(_) -> () };
+    let r2 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
+    check(r2.eventKind == 2 && bufText(tbuf) == "INFO truncated_fresh\n", "tail detected truncation and reloaded");
+
+    // (d) Re-enable followTail + >64KB burst append -> zero-copy `SrcTail` mmapBytes slice!
     tailSetFollow(tail, true);
     let bigB = bytesNew();
-    bytesPushStr(bigB, grown);
+    bytesPushStr(bigB, "INFO truncated_fresh\n");
     for (bi = 0) {
         if (bi < 1800) {
             bytesPushStr(bigB, "INFO burst_log_entry_0123456789abcdefghijklmnopqrstuvwxyz\n");
@@ -1183,21 +1188,17 @@ def testWave2cFilterLensAndTail(): Void = {
     bytesPushStr(bigB, "ERROR burst_final_marker\n");
     let bigStr = bytesToString(bigB);
     match writeFile(tailPath, bigStr) { Err(e) -> panic(e), Ok(_) -> () };
-    let r2 = tailPollTick(tail, tbuf, tlens, 120, 21, 400);
-    check(r2.eventKind == 1 && r2.bytesDelta > 65536, "tail burst >64KB appended via zero-copy SrcTail");
-    check(lensDisplayLineCount(tlens) == 3, "Filter Lens caught ERROR burst_final_marker");
+    let r3 = tailPollTick(tail, tbuf, tlens, 120, 21, 400);
+    check(r3.eventKind == 1 && r3.bytesDelta > 65536, "tail burst >64KB appended via zero-copy SrcTail");
+    check(lensDisplayLineCount(tlens) == 1, "Filter Lens caught ERROR burst_final_marker");
     check(bufLen(tbuf) == strLen(bigStr), "exact byte len after burst");
 
-    // (d) Truncation detection (`eventKind == 2`)
-    match writeFile(tailPath, "INFO truncated_fresh\n") { Err(e) -> panic(e), Ok(_) -> () };
-    let r3 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
-    check(r3.eventKind == 2 && bufText(tbuf) == "INFO truncated_fresh\n", "tail detected truncation and reloaded");
-
-    // (e) POSIX inode rotation detection (`eventKind == 3`: rename old file away and write larger new file!)
+    // (e) Log rotation detection (`eventKind == 3`: rename old file away and write larger new file!)
     let _ = renameFile(tailPath, rotPath);
-    match writeFile(tailPath, "INFO rotated_new_inode_file_longer_than_before\nERROR rotated_hit\n") { Err(e) -> panic(e), Ok(_) -> () };
+    let rotStr = bigStr + "INFO rotated_new_inode_file_longer_than_before\nERROR rotated_hit\n";
+    match writeFile(tailPath, rotStr) { Err(e) -> panic(e), Ok(_) -> () };
     let r4 = tailPollTick(tail, tbuf, tlens, 0, 21, 400);
-    check(r4.eventKind == 3 && lensDisplayLineCount(tlens) == 1, "tail detected POSIX inode rotation via ReadFd EOF + fileSize");
+    check(r4.eventKind == 3 && lensDisplayLineCount(tlens) == 2, "tail detected rotation via ReadFd EOF + fileSize");
     tailStop(tail);
     let _ = removeFile(tailPath);
     let _ = removeFile(rotPath);
