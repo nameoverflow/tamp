@@ -24,7 +24,7 @@ Measured on real multi-GB workloads (Apple Silicon, Release build):
 - **Editable Filter Lens + `tail -f`** — filter 10 GB logs by literal text or regex, edit or batch-replace matching lines directly inside the filtered view, and tail live logs without losing your scroll position.
 - **120 Hz Side-by-Side Diff** — compare gigabyte files side by side with inline word/character highlights, collapsible unchanged context, `F7`/`Shift+F7` hunk navigation, and live in-place editing.
 - **Structured JSON / YAML / TOML View** — switch between **Source**, **Structured**, and **Split** (`Cmd/Ctrl+1/2/3`), toggle zero-copy virtual pretty-print (`Cmd/Ctrl+Shift+P`), filter keys/values, copy paths or values, and jump straight to the exact source line.
-- **Keyboard-first editing** — built-in **Vim mode** (`--vim` or status bar toggle), **Sublime-style multi-select** (`Cmd/Ctrl+D`, `Cmd/Ctrl+Shift+L`, `Alt+Click`), **Command Palette** (`Cmd/Ctrl+P`), **GPU minimap** (`Cmd/Ctrl+M`), and full CJK IME support.
+- **Native desktop experience** — OS-native open/save/folder dialogs, lazy folder sidebar (`Cmd/Ctrl+B`), macOS native menu bar & file-association support, persistent settings (`Cmd/Ctrl+,`), dark/light themes, **Vim mode** (`--vim`), **Sublime-style multi-select** (`Cmd/Ctrl+D`, `Cmd/Ctrl+Shift+L`, `Alt+Click`), **Command Palette** (`Cmd/Ctrl+P`), **GPU minimap** (`Cmd/Ctrl+M`), and full CJK IME support.
 
 ## Download
 
