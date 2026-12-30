@@ -379,7 +379,7 @@ jobs:
           - **10 GB live filter & `tail -f`**: 15–22 GB/s literal and regex search, edit or batch-replace filtered matches in place with single-step undo, and follow growing logs with 0 px scroll jump while reading history.
           - **Dual 512 MB (1 GB total) side-by-side diff**: 28 ms diff with 120 Hz synchronized scrolling, inline word/character highlights, collapsible unchanged context, and < 0.5 ms live edit recompute.
           - **500 MB–2 GB minified JSON support**: instant zero-copy virtual pretty-print, code folding, and structured tree inspection for JSON, YAML, and TOML without modifying the file on disk.
-          - **Native desktop craft & keyboard-first editing**: OS-native file and folder dialogs, lazy folder sidebar, macOS native menu bar & app icon, persistent settings, 100,000+ cursor multi-select, built-in Vim mode, Command Palette, GPU minimap, and full CJK IME support.
+          - **Native desktop craft & keyboard-first editing**: OS-native file and folder dialogs, lazy folder sidebar, macOS native menu bar & app icon, Settings tab with live font switching and 10 curated color schemes, 100,000+ cursor multi-select, built-in Vim mode, Command Palette, GPU minimap, and full CJK IME support.
 
           ### Downloads
           | Platform | Archive | Notes |

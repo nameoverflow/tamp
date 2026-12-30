@@ -1555,7 +1555,7 @@ def testClickAlignmentAndCaretBlink(): Void = {
     let _ = testerStep(t);
 
     let cb = testerBounds(t, "tamp-editor-canvas");
-    check(cb.y >= 48.0, "editor canvas sits below 52px tab bar");
+    check(cb.y >= 40.0, "editor canvas sits below tab bar (52px macOS / 42px Linux+Windows)");
 
     match appActiveTab(app) {
         Some(tab) -> {
