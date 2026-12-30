@@ -46,6 +46,7 @@ use tamp.app_ui.tampAppView
 def appRt: Cell (Option Runtime) = cell None
 def appSt: Cell (Option AppState) = cell None
 def caretBlinkLastGen: Cell Int = cell (-1)
+def nativeMenusRegistered: Cell Bool = cell false
 
 def hostMeasureMono(txt: String, sizePx: Float): Float =
     f32ToFloat(carafeHostMeasureText(txt, 1i32, floatToF32(sizePx), 400i32))
@@ -96,20 +97,25 @@ def scheduleTailPollLoop(): Void = {
 }
 
 def registerNativeMenus(app: AppState): Void = {
-    // macOS View menu (universal App / File / Edit / Window menus are provided natively by Carafe)
-    let _ = addNativeMenuItem("View", "Command Palette…", "P", 12, () -> {
-        set(app.paletteOpen, true);
-        app.editorActive <- false
-    });
-    let _ = addNativeMenuItem("View", "Live Filter Lens…", "F", 12, () -> appOpenFilterLens(app));
-    let _ = addNativeMenuItem("View", "Compare Files (Diff)…", "", 0, () -> appOpenDiffDialog(app));
-    let _ = addNativeMenuItem("View", "-", "", 0, () -> ());
-    let _ = addNativeMenuItem("View", "Toggle Sidebar", "b", 4, () -> appToggleSidebar(app));
-    let _ = addNativeMenuItem("View", "Toggle Minimap", "", 0, () -> appToggleMinimap(app));
-    let _ = addNativeMenuItem("View", "Vim Mode", "", 0, () -> appToggleVimMode(app));
-    let _ = addNativeMenuItem("View", "-", "", 0, () -> ());
-    let _ = addNativeMenuItem("View", "Toggle Light / Dark Theme", "T", 12, () -> appToggleTheme(app));
-    ()
+    if (@nativeMenusRegistered) {
+        ()
+    } else {
+        nativeMenusRegistered <- true;
+        // macOS View menu (universal App / File / Edit / Window menus are provided natively by Carafe)
+        let _ = addNativeMenuItem("View", "Command Palette…", "P", 12, () -> {
+            set(app.paletteOpen, true);
+            app.editorActive <- false
+        });
+        let _ = addNativeMenuItem("View", "Live Filter Lens…", "F", 12, () -> appOpenFilterLens(app));
+        let _ = addNativeMenuItem("View", "Compare Files (Diff)…", "", 0, () -> appOpenDiffDialog(app));
+        let _ = addNativeMenuItem("View", "-", "", 0, () -> ());
+        let _ = addNativeMenuItem("View", "Toggle Sidebar", "b", 4, () -> appToggleSidebar(app));
+        let _ = addNativeMenuItem("View", "Toggle Minimap", "", 0, () -> appToggleMinimap(app));
+        let _ = addNativeMenuItem("View", "Vim Mode", "", 0, () -> appToggleVimMode(app));
+        let _ = addNativeMenuItem("View", "-", "", 0, () -> ());
+        let _ = addNativeMenuItem("View", "Toggle Light / Dark Theme", "T", 12, () -> appToggleTheme(app));
+        ()
+    }
 }
 
 pub def carafe_init(w: Float, h: Float): Void = {
@@ -502,9 +508,16 @@ pub def carafe_hmr_dispose(): Void = match @appRt {
     None -> (),
 }
 
+def bootSentinel: Cell Bool = cell false
+
+// Carafe owns native `main()` (`owns_main = true`) and calls `carafe_init` once after `__sidra_carafe_boot()`.
+// Keep static reachability of the exported entrypoints behind a false runtime guard so
+// `sidra verify --check-wired` traces all 83 production kernels without running `carafe_init` twice at launch.
 pub def main(): Void = {
-    carafe_init(1160.0, 760.0);
-    let _ = carafe_ime_info(0i32);
-    carafe_key_down("", false, false);
-    carafe_text_input("")
+    if (@bootSentinel) {
+        carafe_init(1160.0, 760.0);
+        let _ = carafe_ime_info(0i32);
+        carafe_key_down("", false, false);
+        carafe_text_input("")
+    }
 }

@@ -26,6 +26,8 @@ release:
 	$(MACOS_ENV) $(SIDRA) build --target native --release -o build/tamp
 
 app: release
+	test -f assets/AppIcon.icns
+	rm -rf build/Tamp.app
 	mkdir -p build/Tamp.app/Contents/MacOS build/Tamp.app/Contents/Resources
 	cp build/tamp build/Tamp.app/Contents/MacOS/tamp
 	cp assets/AppIcon.icns build/Tamp.app/Contents/Resources/AppIcon.icns
@@ -62,6 +64,7 @@ app: release
 	  '  </dict>' \
 	  '</array>' \
 	  '</dict></plist>' > build/Tamp.app/Contents/Info.plist
+	touch build/Tamp.app
 	codesign --force --deep --sign - build/Tamp.app
 	codesign --verify --deep --strict build/Tamp.app
 
