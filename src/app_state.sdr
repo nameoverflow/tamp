@@ -6,7 +6,7 @@
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
 use std.list.{listRev, listAppend}
-use std.vec.{Vec, vecNew, vecLen, vecGet}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGet}
 use std.path.pathBasename
 use std.str.{intToStr, parseInt, strTrim}
 use sys.fs.{fileExists, isDir}
@@ -14,6 +14,8 @@ use carafe.async.{copyText, pasteText, openFilePathDialog, openFolderPathDialog,
 use carafe.text.{FontMono, defaultFontSlotConfig, fontSlotConfig}
 use carafe.app.blurActiveInput
 use carafe.signal.{Signal, signal, get, set, peek, setEq}
+use carafe.anim.{Anim, animValue, animTo, animSnap, isAnimating, linear, reducedMotion}
+use carafe.geom.{absFloat, maxFloat, minFloat, roundInt}
 use carafe.view.{FocusController, focusController, focusInput}
 use carafe.overlay.{ToastController, toastController, showToastIn, ToastOptions, toastOptions, ToastNeutral, ToastSuccess, ToastDanger}
 use carafe_ui.theme.theme
@@ -51,7 +53,14 @@ use tamp.editor_view.{
     editorRevealLineCentered, editorRevealByteCentered,
     editorViewportLineCount
 }
-use tamp.structured_view.{StructuredViewState, structuredStateNew}
+use tamp.structured_view.{
+    StructuredViewState, structuredStateNew, structuredHasActiveAnims, structuredStepAnims
+}
+use tamp.anim_kernel.{
+    animClampPermille, animLerpPermille, animStepProgressPermille,
+    tabDragExceededThreshold, tabDragClampIndex, tabDragSlideShiftPx,
+    animShouldStopPump, tabOffsetShouldSnapZero
+}
 use tamp.filter_lens.{
     FilterLensState, TailFollowState, filterLensStateNew, tailFollowStateNew,
     lensIsActive, lensDisplayLineCount, lensApplyFilter, lensExit,
@@ -70,9 +79,9 @@ use tamp.settings.{
     settingsSaveToDisk, settingsIndentUnit
 }
 use tamp.folder_tree.{
-    FolderTreeState, folderTreeNew, folderOpenRoot, folderToggleDir, folderRefresh, folderToggleSidebar
+    FolderTreeState, folderTreeNew, folderOpenRoot, folderToggleDir, folderRefresh,
+    folderToggleSidebar, folderHasActiveAnims, folderStepAnims, folderSnapAllAnims
 }
-use carafe.geom.roundInt
 
 pub data ViewMode {
     ModeSource,
@@ -107,6 +116,21 @@ pub data TabDoc {
     cursorCol: Signal Int,
     byteSize: Signal Int,
     lineCount: Signal Int,
+    animOpenP: Signal Int,
+    animOpenStartP: Cell Int,
+    animOpenTargetP: Cell Int,
+    animOpenElapsed: Cell Int,
+    animOpenDuration: Cell Int,
+    animOpenActive: Cell Bool,
+    animClosing: Cell Bool,
+    animDragOffsetX: Signal Float,
+    animDragStartX: Cell Float,
+    animDragTargetX: Cell Float,
+    animDragElapsed: Cell Int,
+    animDragDuration: Cell Int,
+    animDragActive: Cell Bool,
+    animDragLift: Signal Int,
+    measuredW: Cell Float,
 }
 
 pub data AppState {
@@ -152,6 +176,19 @@ pub data AppState {
     lensFocus: FocusController,
     diffLeftFocus: FocusController,
     gotoFocus: FocusController,
+    animPump: Anim Float,
+    animPumpLastP: Cell Float,
+    animPumpArmed: Cell Bool,
+    dragTabId: Signal Int,
+    dragTabFromIdx: Cell Int,
+    dragTabTargetIdx: Cell Int,
+    dragTabStartWx: Cell Float,
+    dragTabStartWy: Cell Float,
+    dragTabMoved: Cell Bool,
+    dragTabWidth: Cell Float,
+    dragTabWidths: Cell (Vec Float),
+    dragTabCenters: Cell (Vec Float),
+    dragTabSnapIds: Cell (Vec Int),
 }
 
 pub def formatByteSize(bytes: Int): String = {
@@ -174,6 +211,7 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
     let lang = detectLanguage(path);
     let fmt = detectStructuredFormat(path);
     let lc = bufLineCount(buf);
+    let estW = maxFloat(86.0, minFloat(220.0, intToFloat(strLen(title)) * 7.2 + 52.0));
     TabDoc {
         id: id,
         isSettingsTab: false,
@@ -195,6 +233,21 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
         cursorCol: signal(1),
         byteSize: signal(bufLen(buf)),
         lineCount: signal(lc),
+        animOpenP: signal(1000),
+        animOpenStartP: cell 1000,
+        animOpenTargetP: cell 1000,
+        animOpenElapsed: cell 0,
+        animOpenDuration: cell 150,
+        animOpenActive: cell false,
+        animClosing: cell false,
+        animDragOffsetX: signal(0.0),
+        animDragStartX: cell 0.0,
+        animDragTargetX: cell 0.0,
+        animDragElapsed: cell 0,
+        animDragDuration: cell 140,
+        animDragActive: cell false,
+        animDragLift: signal(0),
+        measuredW: cell estW,
     }
 }
 
@@ -209,7 +262,7 @@ def makeTabDoc(id: Int, title: String, path: String, content: String): TabDoc =
 pub def appStateNew(): AppState = {
     let firstTab = makeTabDoc(1, "Untitled", "", "");
     let s = settingsNew();
-    AppState {
+    let app = AppState {
         tabs: signal(Cons(firstTab, Nil)),
         activeTabId: signal(1),
         nextTabId: cell 2,
@@ -252,7 +305,537 @@ pub def appStateNew(): AppState = {
         lensFocus: focusController(),
         diffLeftFocus: focusController(),
         gotoFocus: focusController(),
+        animPump: animValue(0.0),
+        animPumpLastP: cell 0.0,
+        animPumpArmed: cell false,
+        dragTabId: signal(-1),
+        dragTabFromIdx: cell (-1),
+        dragTabTargetIdx: cell (-1),
+        dragTabStartWx: cell 0.0,
+        dragTabStartWy: cell 0.0,
+        dragTabMoved: cell false,
+        dragTabWidth: cell 116.0,
+        dragTabWidths: cell vecNew(),
+        dragTabCenters: cell vecNew(),
+        dragTabSnapIds: cell vecNew(),
+    };
+    app.folderTree.animWakeFn <- () -> appWakeAnims(app);
+    firstTab.structured.animWakeFn <- () -> appWakeAnims(app);
+    app
+}
+
+// ============================================================================
+// Unified 120Hz Micro-Animation Pump (Zero Idle Burn) & Tab Drag Reorder
+// ============================================================================
+
+def countActiveTabAnims(app: AppState): Int = {
+    let cnt = cell 0;
+    for t in peek(app.tabs) {
+        if (@(t.animOpenActive)) { cnt <- @cnt + 1 };
+        if (@(t.animDragActive)) { cnt <- @cnt + 1 };
+        if (structuredHasActiveAnims(t.structured)) { cnt <- @cnt + 1 }
+    };
+    @cnt
+}
+
+pub def appHasActiveAnims(app: AppState): Bool =
+    folderHasActiveAnims(app.folderTree) || countActiveTabAnims(app) > 0
+
+def stopAnimPump(app: AppState): Void = {
+    app.animPumpArmed <- false;
+    app.animPumpLastP <- 0.0;
+    if (isAnimating(app.animPump)) {
+        animSnap(app.animPump, 0.0)
     }
+}
+
+def snapAllTabsAnims(app: AppState): Void = {
+    let keepRev = cell Nil;
+    let removedAny = cell false;
+    for t in peek(app.tabs) {
+        t.animOpenActive <- false;
+        t.animDragActive <- false;
+        t.animDragStartX <- 0.0;
+        t.animDragTargetX <- 0.0;
+        let _ = setEq(t.animDragOffsetX, 0.0);
+        let _ = setEq(t.animDragLift, 0);
+        if (@(t.animClosing)) {
+            removedAny <- true
+        } else {
+            t.animOpenStartP <- 1000;
+            t.animOpenTargetP <- 1000;
+            t.animOpenElapsed <- 0;
+            let _ = setEq(t.animOpenP, 1000);
+            keepRev <- Cons(t, @keepRev)
+        }
+    };
+    if (@removedAny) {
+        let rem = listRev(@keepRev);
+        match rem {
+            Nil -> {
+                let id = @(app.nextTabId);
+                app.nextTabId <- id + 1;
+                let fresh = makeTabDoc(id, "Untitled", "", "");
+                fresh.structured.animWakeFn <- () -> appWakeAnims(app);
+                applySettingsToViewport(app.settings, fresh.vp);
+                set(app.tabs, Cons(fresh, Nil));
+                set(app.activeTabId, id)
+            },
+            Cons(h, _) -> {
+                set(app.tabs, rem);
+                let aid = peek(app.activeTabId);
+                let alive = cell false;
+                for rt in rem { if (rt.id == aid) { alive <- true } };
+                if (!(@alive)) { set(app.activeTabId, h.id) }
+            },
+        }
+    }
+}
+
+pub def appWakeAnims(app: AppState): Void = {
+    if (reducedMotion()) {
+        folderSnapAllAnims(app.folderTree);
+        snapAllTabsAnims(app);
+        stopAnimPump(app)
+    } else if (!(@(app.animPumpArmed)) || !isAnimating(app.animPump)) {
+        app.animPumpArmed <- true;
+        app.animPumpLastP <- 0.0;
+        animSnap(app.animPump, 0.0);
+        animTo(app.animPump, 10000.0, linear(10000.0))
+    }
+}
+
+def startTabOpenAnim(app: AppState, tab: TabDoc, openTarget: Bool, durationMs: Int): Void = {
+    let targetP = if (openTarget) 1000 else 0;
+    let curP = animClampPermille(peek(tab.animOpenP));
+    if (openTarget) {
+        tab.animClosing <- false
+    };
+    if (reducedMotion()) {
+        tab.animOpenActive <- false;
+        tab.animOpenStartP <- targetP;
+        tab.animOpenTargetP <- targetP;
+        tab.animOpenElapsed <- 0;
+        let _ = setEq(tab.animOpenP, targetP);
+        ()
+    } else if (curP == targetP) {
+        tab.animOpenActive <- false;
+        tab.animOpenStartP <- targetP;
+        tab.animOpenTargetP <- targetP;
+        tab.animOpenElapsed <- 0
+    } else {
+        tab.animOpenStartP <- curP;
+        tab.animOpenTargetP <- targetP;
+        tab.animOpenElapsed <- 0;
+        tab.animOpenDuration <- durationMs;
+        tab.animOpenActive <- true;
+        appWakeAnims(app)
+    }
+}
+
+def startTabEnterAnim(app: AppState, tab: TabDoc): Void = {
+    tab.structured.animWakeFn <- () -> appWakeAnims(app);
+    set(tab.animOpenP, 0);
+    tab.animOpenStartP <- 0;
+    tab.animOpenTargetP <- 1000;
+    tab.animOpenElapsed <- 0;
+    tab.animOpenDuration <- 155;
+    tab.animOpenActive <- true;
+    if (reducedMotion()) {
+        tab.animOpenActive <- false;
+        let _ = setEq(tab.animOpenP, 1000);
+        ()
+    } else {
+        appWakeAnims(app)
+    }
+}
+
+def startTabDragSlideAnim(app: AppState, tab: TabDoc, targetX: Float, durationMs: Int): Void = {
+    let curX = peek(tab.animDragOffsetX);
+    let dist = roundInt(absFloat(targetX - curX));
+    if (reducedMotion() || tabOffsetShouldSnapZero(dist, 0)) {
+        tab.animDragActive <- false;
+        tab.animDragStartX <- targetX;
+        tab.animDragTargetX <- targetX;
+        tab.animDragElapsed <- 0;
+        let _ = setEq(tab.animDragOffsetX, targetX);
+        ()
+    } else {
+        tab.animDragStartX <- curX;
+        tab.animDragTargetX <- targetX;
+        tab.animDragElapsed <- 0;
+        tab.animDragDuration <- durationMs;
+        tab.animDragActive <- true;
+        appWakeAnims(app)
+    }
+}
+
+pub def appEstimateTabWidth(tab: TabDoc): Float = {
+    let mw = @(tab.measuredW);
+    if (mw >= 40.0) mw
+    else maxFloat(86.0, minFloat(220.0, intToFloat(strLen(peek(tab.title))) * 7.2 + 52.0))
+}
+
+/// Step all active UI micro-animations (sidebar, folder tree, structured/JSON tree, tabs) by `dtMs`.
+/// Automatically snaps finished states & stops the 120Hz pump when zero animations remain active.
+pub def appStepAnims(app: AppState, dtMs: Int): Bool = {
+    let safeDt = if (dtMs < 0) 0 else if (dtMs > 100) 100 else dtMs;
+    let activeCount = cell 0;
+
+    if (folderStepAnims(app.folderTree, safeDt)) {
+        activeCount <- @activeCount + 1
+    };
+
+    let removeAny = cell false;
+    for tab in peek(app.tabs) {
+        if (structuredStepAnims(tab.structured, tab.buf, safeDt)) {
+            activeCount <- @activeCount + 1
+        };
+        if (@(tab.animOpenActive)) {
+            let dur = @(tab.animOpenDuration);
+            let safeDur = if (dur < 1) 1 else if (dur > 60000) 60000 else dur;
+            let (ne, ep, still) = animStepProgressPermille(@(tab.animOpenElapsed), safeDt, safeDur);
+            tab.animOpenElapsed <- ne;
+            let curP = animLerpPermille(@(tab.animOpenStartP), @(tab.animOpenTargetP), ep);
+            let _ = setEq(tab.animOpenP, curP);
+            if (!still) {
+                tab.animOpenActive <- false;
+                tab.animOpenStartP <- @(tab.animOpenTargetP);
+                if (@(tab.animClosing) && curP == 0) {
+                    removeAny <- true
+                }
+            } else {
+                activeCount <- @activeCount + 1
+            }
+        };
+        if (@(tab.animDragActive)) {
+            let dur = @(tab.animDragDuration);
+            let safeDur = if (dur < 1) 1 else if (dur > 60000) 60000 else dur;
+            let (ne, ep, still) = animStepProgressPermille(@(tab.animDragElapsed), safeDt, safeDur);
+            tab.animDragElapsed <- ne;
+            let targetX = @(tab.animDragTargetX);
+            let startX = @(tab.animDragStartX);
+            if (!still) {
+                tab.animDragActive <- false;
+                tab.animDragStartX <- targetX;
+                let snapFinal = if (tabOffsetShouldSnapZero(roundInt(absFloat(targetX)), 0)) 0.0 else targetX;
+                let _ = setEq(tab.animDragOffsetX, snapFinal);
+                ()
+            } else {
+                let frac = intToFloat(ep) / 1000.0;
+                let _ = setEq(tab.animDragOffsetX, startX + (targetX - startX) * frac);
+                activeCount <- @activeCount + 1
+            }
+        }
+    };
+
+    if (@removeAny) {
+        let keepRev = cell Nil;
+        for tab in peek(app.tabs) {
+            if (!(@(tab.animClosing) && peek(tab.animOpenP) == 0)) {
+                keepRev <- Cons(tab, @keepRev)
+            }
+        };
+        let rem = listRev(@keepRev);
+        match rem {
+            Nil -> {
+                let id = @(app.nextTabId);
+                app.nextTabId <- id + 1;
+                let fresh = makeTabDoc(id, "Untitled", "", "");
+                fresh.structured.animWakeFn <- () -> appWakeAnims(app);
+                applySettingsToViewport(app.settings, fresh.vp);
+                set(app.tabs, Cons(fresh, Nil));
+                set(app.activeTabId, id);
+                app.editorActive <- true
+            },
+            Cons(first, _) -> {
+                set(app.tabs, rem);
+                let aid = peek(app.activeTabId);
+                let found = cell false;
+                for t in rem { if (t.id == aid) { found <- true } };
+                if (!(@found)) {
+                    set(app.activeTabId, first.id);
+                    app.editorActive <- !first.isSettingsTab
+                }
+            },
+        }
+    };
+
+    if (animShouldStopPump(@activeCount)) {
+        stopAnimPump(app);
+        false
+    } else {
+        true
+    }
+}
+
+/// Bridge callback invoked by Carafe's 120Hz `animPump` effect.
+pub def appSyncPumpProgress(app: AppState, p: Float): Void = {
+    if (@(app.animPumpArmed)) {
+        let prev = @(app.animPumpLastP);
+        if (p < prev) {
+            app.animPumpLastP <- p
+        } else {
+            let dt = roundInt(p - prev);
+            if (dt > 0) {
+                app.animPumpLastP <- p;
+                let still = appStepAnims(app, dt);
+                if (still && p >= 8000.0) {
+                    app.animPumpLastP <- 0.0;
+                    animSnap(app.animPump, 0.0);
+                    animTo(app.animPump, 10000.0, linear(10000.0))
+                }
+            }
+        }
+    }
+}
+
+/// Pure list reorder helper (uses SMT-verified `tabDragClampIndex`).
+pub def appReorderTabs(app: AppState, fromIdxRaw: Int, toIdxRaw: Int): Bool = {
+    let curTabs = peek(app.tabs);
+    let arr: Vec TabDoc = vecNew();
+    for t in curTabs { vecPush(arr, t) };
+    let n = vecLen(arr);
+    if (n <= 1) false
+    else {
+        let fromIdx = tabDragClampIndex(fromIdxRaw, n);
+        let toIdx = tabDragClampIndex(toIdxRaw, n);
+        if (fromIdx == toIdx) false
+        else {
+            match vecGet(arr, fromIdx) {
+                None -> false,
+                Some(moved) -> {
+                    let rev = cell Nil;
+                    for (i = 0) {
+                        if (i < n) {
+                            if (i != fromIdx) {
+                                if (toIdx < fromIdx && i == toIdx) {
+                                    rev <- Cons(moved, @rev)
+                                };
+                                match vecGet(arr, i) {
+                                    Some(it) -> { rev <- Cons(it, @rev) },
+                                    None -> (),
+                                };
+                                if (toIdx > fromIdx && i == toIdx) {
+                                    rev <- Cons(moved, @rev)
+                                }
+                            };
+                            continue(i + 1)
+                        } else ()
+                    };
+                    set(app.tabs, listRev(@rev));
+                    true
+                },
+            }
+        }
+    }
+}
+
+def findTabById(app: AppState, tabId: Int): Option TabDoc = {
+    let found: Cell (Option TabDoc) = cell None;
+    for t in peek(app.tabs) {
+        if (t.id == tabId) { found <- Some(t) }
+    };
+    @found
+}
+
+def findTabIndexById(app: AppState, tabId: Int): Int = {
+    let idx = cell 0;
+    let found = cell (-1);
+    for t in peek(app.tabs) {
+        if (t.id == tabId && @found < 0) { found <- @idx };
+        idx <- @idx + 1
+    };
+    @found
+}
+
+/// Begin potential tab drag (or click) on `tabId` at window coordinates `(wx, wy)`.
+pub def appTabDragStart(app: AppState, tabId: Int, wx: Float, wy: Float): Void = {
+    let idx = findTabIndexById(app, tabId);
+    if (idx >= 0) {
+        let widths: Vec Float = vecNew();
+        let centers: Vec Float = vecNew();
+        let ids: Vec Int = vecNew();
+        let penX = cell 0.0;
+        let tabGap = 4.0;
+        let targetW = cell 116.0;
+        for t in peek(app.tabs) {
+            let w = appEstimateTabWidth(t);
+            vecPush(widths, w);
+            vecPush(centers, @penX + w * 0.5);
+            vecPush(ids, t.id);
+            if (t.id == tabId) { targetW <- w };
+            penX <- @penX + w + tabGap
+        };
+        app.dragTabFromIdx <- idx;
+        app.dragTabTargetIdx <- idx;
+        app.dragTabStartWx <- wx;
+        app.dragTabStartWy <- wy;
+        app.dragTabMoved <- false;
+        app.dragTabWidth <- @targetW;
+        app.dragTabWidths <- widths;
+        app.dragTabCenters <- centers;
+        app.dragTabSnapIds <- ids;
+        set(app.dragTabId, -1)
+    }
+}
+
+/// Update active tab drag at current window coordinates `(cx, cy)` relative to `(sx, sy)`.
+pub def appTabDragMove(app: AppState, tabId: Int, sx: Float, sy: Float, cx: Float, cy: Float): Void = {
+    let dx = cx - sx;
+    let dy = cy - sy;
+    let fromIdx = @(app.dragTabFromIdx);
+    if (fromIdx < 0) ()
+    else {
+        let exceeded = tabDragExceededThreshold(roundInt(absFloat(dx)), roundInt(absFloat(dy)), 5);
+        if (!(@(app.dragTabMoved)) && !exceeded) ()
+        else {
+            if (!(@(app.dragTabMoved))) {
+                app.dragTabMoved <- true;
+                set(app.dragTabId, tabId);
+                match findTabById(app, tabId) {
+                    Some(t) -> {
+                        t.animDragActive <- false;
+                        let _ = setEq(t.animDragLift, 1000);
+                        set(app.activeTabId, t.id);
+                        app.editorActive <- !t.isSettingsTab;
+                        if (!t.isSettingsTab) { appSyncTabMetrics(app, t) }
+                    },
+                    None -> (),
+                }
+            };
+            let centers = @(app.dragTabCenters);
+            let snapIds = @(app.dragTabSnapIds);
+            let n = vecLen(centers);
+            if (n > 0) {
+                let fromC = match vecGet(centers, fromIdx) { Some(v) -> v, None -> 0.0 };
+                let dragC = fromC + dx;
+                let cand = cell fromIdx;
+                if (dx > 0.0) {
+                    for (j = fromIdx + 1) {
+                        if (j < n) {
+                            let jc = match vecGet(centers, j) { Some(v) -> v, None -> 0.0 };
+                            if (dragC > jc) { cand <- j };
+                            continue(j + 1)
+                        } else ()
+                    }
+                } else if (dx < 0.0) {
+                    for (j = fromIdx - 1) {
+                        if (j >= 0) {
+                            let jc = match vecGet(centers, j) { Some(v) -> v, None -> 0.0 };
+                            if (dragC < jc) { cand <- j };
+                            continue(j - 1)
+                        } else ()
+                    }
+                };
+                let toIdx = tabDragClampIndex(@cand, n);
+                let prevTo = @(app.dragTabTargetIdx);
+                app.dragTabTargetIdx <- toIdx;
+
+                match findTabById(app, tabId) {
+                    Some(dragT) -> {
+                        let _ = setEq(dragT.animDragOffsetX, dx);
+                        ()
+                    },
+                    None -> (),
+                };
+
+                if (toIdx != prevTo) {
+                    let spanPx = roundInt(@(app.dragTabWidth) + 4.0);
+                    for (i = 0) {
+                        if (i < n) {
+                            if (i != fromIdx) {
+                                let shiftPx = tabDragSlideShiftPx(i, fromIdx, toIdx, spanPx);
+                                match vecGet(snapIds, i) {
+                                    Some(sid) -> match findTabById(app, sid) {
+                                        Some(st) -> startTabDragSlideAnim(app, st, intToFloat(shiftPx), 140),
+                                        None -> (),
+                                    },
+                                    None -> (),
+                                }
+                            };
+                            continue(i + 1)
+                        } else ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Complete tab click or drag reorder at release window coordinates `(ex, ey)`.
+pub def appTabDragEnd(app: AppState, tabId: Int, ex: Float, _ey: Float): Void = {
+    let fromIdx = @(app.dragTabFromIdx);
+    let toIdx = @(app.dragTabTargetIdx);
+    let moved = @(app.dragTabMoved);
+    let dx = ex - @(app.dragTabStartWx);
+
+    if (!moved) {
+        match findTabById(app, tabId) {
+            Some(tab) if (!(@(tab.animClosing))) -> {
+                set(app.activeTabId, tab.id);
+                app.editorActive <- !tab.isSettingsTab;
+                if (!tab.isSettingsTab) { appSyncTabMetrics(app, tab) }
+            },
+            _ -> (),
+        }
+    } else if (fromIdx >= 0) {
+        let widths = @(app.dragTabWidths);
+        let n = vecLen(widths);
+        let clampedTo = tabDragClampIndex(toIdx, n);
+        let slotDelta = if (clampedTo > fromIdx) {
+            for (k = fromIdx + 1, sum = 0.0) {
+                if (k <= clampedTo) {
+                    let wk = match vecGet(widths, k) { Some(v) -> v, None -> 116.0 };
+                    continue(k + 1, sum + wk + 4.0)
+                } else sum
+            }
+        } else if (clampedTo < fromIdx) {
+            let neg = for (k = clampedTo, sum = 0.0) {
+                if (k < fromIdx) {
+                    let wk = match vecGet(widths, k) { Some(v) -> v, None -> 116.0 };
+                    continue(k + 1, sum + wk + 4.0)
+                } else sum
+            };
+            0.0 - neg
+        } else 0.0;
+        let residual = dx - slotDelta;
+
+        let _ = appReorderTabs(app, fromIdx, clampedTo);
+        for t in peek(app.tabs) {
+            if (t.id == tabId) {
+                let _ = setEq(t.animDragLift, 0);
+                let _ = setEq(t.animDragOffsetX, residual);
+                startTabDragSlideAnim(app, t, 0.0, 145)
+            } else {
+                t.animDragActive <- false;
+                t.animDragStartX <- 0.0;
+                t.animDragTargetX <- 0.0;
+                let _ = setEq(t.animDragLift, 0);
+                let _ = setEq(t.animDragOffsetX, 0.0);
+                ()
+            }
+        }
+    };
+
+    app.dragTabFromIdx <- -1;
+    app.dragTabTargetIdx <- -1;
+    app.dragTabMoved <- false;
+    set(app.dragTabId, -1)
+}
+
+/// Cancel an interrupted tab drag and smoothly return all tabs to their home slots.
+pub def appTabDragCancel(app: AppState): Void = {
+    for t in peek(app.tabs) {
+        let _ = setEq(t.animDragLift, 0);
+        if (peek(t.animDragOffsetX) != 0.0) {
+            startTabDragSlideAnim(app, t, 0.0, 145)
+        }
+    };
+    app.dragTabFromIdx <- -1;
+    app.dragTabTargetIdx <- -1;
+    app.dragTabMoved <- false;
+    set(app.dragTabId, -1)
 }
 
 def applySettingsToViewport(s: TampSettings, vp: EditorViewport): Void = {
@@ -378,18 +961,23 @@ pub def appSetShowLineNumbers(app: AppState, on: Bool): Void = {
 pub def appOpenSettings(app: AppState): Void = {
     set(app.paletteOpen, false);
     set(app.diffSession, None);
-    let existingId = cell (-1);
+    let existing: Cell (Option TabDoc) = cell None;
     for t in peek(app.tabs) {
-        if (t.isSettingsTab) { existingId <- t.id }
+        if (t.isSettingsTab) { existing <- Some(t) }
     };
-    if (@existingId >= 0) {
-        set(app.activeTabId, @existingId)
-    } else {
-        let id = @(app.nextTabId);
-        app.nextTabId <- id + 1;
-        let stTab = makeSettingsTabDoc(id);
-        set(app.tabs, listAppend(peek(app.tabs), Cons(stTab, Nil)));
-        set(app.activeTabId, id)
+    match @existing {
+        Some(stTab) -> {
+            if (@(stTab.animClosing)) { startTabOpenAnim(app, stTab, true, 150) };
+            set(app.activeTabId, stTab.id)
+        },
+        None -> {
+            let id = @(app.nextTabId);
+            app.nextTabId <- id + 1;
+            let stTab = makeSettingsTabDoc(id);
+            startTabEnterAnim(app, stTab);
+            set(app.tabs, listAppend(peek(app.tabs), Cons(stTab, Nil)));
+            set(app.activeTabId, id)
+        },
     };
     set(app.settingsOpen, true);
     app.editorActive <- false;
@@ -960,6 +1548,7 @@ pub def appNewScratchTab(app: AppState): TabDoc = {
     app.nextTabId <- id + 1;
     let tab = makeTabDoc(id, "Untitled-" + intToStr(id), "", "");
     applySettingsToViewport(app.settings, tab.vp);
+    startTabEnterAnim(app, tab);
     set(app.tabs, listAppend(peek(app.tabs), Cons(tab, Nil)));
     set(app.activeTabId, id);
     let _ = setEq(app.cursorCount, 1);
@@ -971,41 +1560,50 @@ pub def appOpenPath(app: AppState, rawPath: String): Bool = {
     let p = strTrim(rawPath);
     if (strLen(p) == 0) false
     else {
-        let existingId = cell (-1);
+        let existing: Cell (Option TabDoc) = cell None;
         for t in peek(app.tabs) {
-            if (peek(t.filePath) == p) { existingId <- t.id }
+            if (peek(t.filePath) == p) { existing <- Some(t) }
         };
-        if (@existingId >= 0) {
-            set(app.activeTabId, @existingId);
-            app.editorActive <- true;
-            true
-        } else {
-            let bufRes = if (fileExists(p)) bufOpenFile(p) else Ok(bufFromString(""));
-            match bufRes {
-                Err(errMsg) -> {
-                    appNotifyError(app, "Open failed: " + errMsg);
-                    false
-                },
-                Ok(buf) -> {
-                    let base = pathBasename(p);
-                    let title = if (strLen(base) > 0) base else p;
-                    let id = @(app.nextTabId);
-                    app.nextTabId <- id + 1;
-                    let newTab = makeTabDocWithBuf(id, title, p, buf);
-                    applySettingsToViewport(app.settings, newTab.vp);
-                    let curTabs = peek(app.tabs);
-                    let nextTabs = match curTabs {
-                        Cons(only, Nil) if (!only.isSettingsTab && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
-                            Cons(newTab, Nil),
-                        _ -> listAppend(curTabs, Cons(newTab, Nil)),
-                    };
-                    set(app.tabs, nextTabs);
-                    set(app.activeTabId, id);
-                    app.editorActive <- true;
-                    appSyncTabMetrics(app, newTab);
-                    true
-                },
-            }
+        match @existing {
+            Some(exTab) -> {
+                if (@(exTab.animClosing)) { startTabOpenAnim(app, exTab, true, 150) };
+                set(app.activeTabId, exTab.id);
+                app.editorActive <- true;
+                true
+            },
+            None -> {
+                let bufRes = if (fileExists(p)) bufOpenFile(p) else Ok(bufFromString(""));
+                match bufRes {
+                    Err(errMsg) -> {
+                        appNotifyError(app, "Open failed: " + errMsg);
+                        false
+                    },
+                    Ok(buf) -> {
+                        let base = pathBasename(p);
+                        let title = if (strLen(base) > 0) base else p;
+                        let id = @(app.nextTabId);
+                        app.nextTabId <- id + 1;
+                        let newTab = makeTabDocWithBuf(id, title, p, buf);
+                        applySettingsToViewport(app.settings, newTab.vp);
+                        let curTabs = peek(app.tabs);
+                        let nextTabs = match curTabs {
+                            Cons(only, Nil) if (!only.isSettingsTab && !(@(only.animClosing)) && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) -> {
+                                newTab.structured.animWakeFn <- () -> appWakeAnims(app);
+                                Cons(newTab, Nil)
+                            },
+                            _ -> {
+                                startTabEnterAnim(app, newTab);
+                                listAppend(curTabs, Cons(newTab, Nil))
+                            },
+                        };
+                        set(app.tabs, nextTabs);
+                        set(app.activeTabId, id);
+                        app.editorActive <- true;
+                        appSyncTabMetrics(app, newTab);
+                        true
+                    },
+                }
+            },
         }
     }
 }
@@ -1017,9 +1615,14 @@ pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
     applySettingsToViewport(app.settings, newTab.vp);
     let curTabs = peek(app.tabs);
     let nextTabs = match curTabs {
-        Cons(only, Nil) if (!only.isSettingsTab && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) ->
-            Cons(newTab, Nil),
-        _ -> listAppend(curTabs, Cons(newTab, Nil)),
+        Cons(only, Nil) if (!only.isSettingsTab && !(@(only.animClosing)) && strLen(peek(only.filePath)) == 0 && bufLen(only.buf) == 0 && !bufIsDirty(only.buf)) -> {
+            newTab.structured.animWakeFn <- () -> appWakeAnims(app);
+            Cons(newTab, Nil)
+        },
+        _ -> {
+            startTabEnterAnim(app, newTab);
+            listAppend(curTabs, Cons(newTab, Nil))
+        },
     };
     set(app.tabs, nextTabs);
     set(app.activeTabId, id);
@@ -1030,47 +1633,85 @@ pub def appOpenVirtual(app: AppState, name: String, content: String): TabDoc = {
 
 pub def appCloseTab(app: AppState, tabId: Int): Void = {
     let cur = peek(app.tabs);
-    let rev = cell Nil;
-    let closedSettings = cell false;
+    let targetOpt: Cell (Option TabDoc) = cell None;
+    let targetIdx = cell (-1);
+    let idx = cell 0;
     for t in cur {
         if (t.id == tabId) {
-            if (t.isSettingsTab) { closedSettings <- true }
-        } else {
-            rev <- Cons(t, @rev)
-        }
+            targetOpt <- Some(t);
+            targetIdx <- @idx
+        };
+        idx <- @idx + 1
     };
-    if (@closedSettings) {
-        set(app.settingsOpen, false)
-    };
-    let rem = listRev(@rev);
-    match rem {
-        Nil -> {
-            let id = @(app.nextTabId);
-            app.nextTabId <- id + 1;
-            let fresh = makeTabDoc(id, "Untitled", "", "");
-            applySettingsToViewport(app.settings, fresh.vp);
-            set(app.tabs, Cons(fresh, Nil));
-            set(app.activeTabId, id)
-        },
-        Cons(first, _) -> {
-            set(app.tabs, rem);
-            if (peek(app.activeTabId) == tabId) {
-                set(app.activeTabId, first.id)
+    match @targetOpt {
+        None -> (),
+        Some(target) if (@(target.animClosing)) -> (),
+        Some(target) -> {
+            if (target.isSettingsTab) {
+                set(app.settingsOpen, false)
+            };
+            target.animClosing <- true;
+            // Pick nearest surviving non-closing tab immediately (prefer right neighbor, else left)
+            let rightPick: Cell (Option TabDoc) = cell None;
+            let leftPick: Cell (Option TabDoc) = cell None;
+            let scanIdx = cell 0;
+            for t in cur {
+                if (t.id != tabId && !(@(t.animClosing))) {
+                    if (@scanIdx < @targetIdx) { leftPick <- Some(t) }
+                    else if (@scanIdx > @targetIdx) {
+                        match @rightPick {
+                            None -> rightPick <- Some(t),
+                            Some(_) -> (),
+                        }
+                    }
+                };
+                scanIdx <- @scanIdx + 1
+            };
+            let nextActiveOpt: Option TabDoc = match @rightPick {
+                Some(rt) -> Some(rt),
+                None -> @leftPick,
+            };
+            match nextActiveOpt {
+                None -> {
+                    // Closing the last surviving tab: spawn a fresh scratch tab immediately so focus is never lost.
+                    let id = @(app.nextTabId);
+                    app.nextTabId <- id + 1;
+                    let fresh = makeTabDoc(id, "Untitled", "", "");
+                    applySettingsToViewport(app.settings, fresh.vp);
+                    startTabEnterAnim(app, fresh);
+                    set(app.tabs, listAppend(cur, Cons(fresh, Nil)));
+                    set(app.activeTabId, id)
+                },
+                Some(nextT) -> {
+                    if (peek(app.activeTabId) == tabId) {
+                        set(app.activeTabId, nextT.id)
+                    }
+                },
+            };
+            if (reducedMotion()) {
+                // Instant removal when reduced-motion is enabled.
+                let keepRev = cell Nil;
+                for t in peek(app.tabs) {
+                    if (t.id != tabId) { keepRev <- Cons(t, @keepRev) }
+                };
+                set(app.tabs, listRev(@keepRev))
+            } else {
+                startTabOpenAnim(app, target, false, 140)
+            };
+            match appActiveTab(app) {
+                Some(t) -> {
+                    let _ = setEq(app.cursorCount, bufSelectionCount(t.buf));
+                    app.editorActive <- !t.isSettingsTab;
+                    if (!t.isSettingsTab) {
+                        editorResetCaretBlink(t.vp);
+                        editorBumpPaint(t.vp)
+                    }
+                },
+                None -> {
+                    let _ = setEq(app.cursorCount, 1);
+                    app.editorActive <- true
+                },
             }
-        },
-    };
-    match appActiveTab(app) {
-        Some(t) -> {
-            let _ = setEq(app.cursorCount, bufSelectionCount(t.buf));
-            app.editorActive <- !t.isSettingsTab;
-            if (!t.isSettingsTab) {
-                editorResetCaretBlink(t.vp);
-                editorBumpPaint(t.vp)
-            }
-        },
-        None -> {
-            let _ = setEq(app.cursorCount, 1);
-            app.editorActive <- true
         },
     }
 }

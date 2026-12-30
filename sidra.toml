@@ -10,8 +10,8 @@ effect-l3 = "deny"
 effect-accidental-l3 = "deny"
 
 [deps]
-carafe = { git = "github.com/sidra-lang/carafe", rev = "a6dbf85640576e5ae73dc35c7467684ce4fc8a7c" }
-carafe_ui = { git = "github.com/sidra-lang/carafe-ui", rev = "ea4e391415ea844f534b949e4ec00a320ff4fbc2" }
+carafe = { git = "github.com/sidra-lang/carafe", rev = "6a6dcd1abf3273dfd27c85ae477374c259c4fc4d" }
+carafe_ui = { git = "github.com/sidra-lang/carafe-ui", rev = "f24ff621dfb04621122979d0ffa168aef1e53885" }
 json = { git = "github.com/sidra-lang/json.sdr", version = "0.2.2" }
 toml = { git = "github.com/sidra-lang/toml.sdr", version = "0.2.2" }
 tamp_io = { path = "host/tamp_io" }

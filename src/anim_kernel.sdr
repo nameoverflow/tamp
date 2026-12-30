@@ -1,0 +1,153 @@
+// `tamp` Verified UI Micro-Animation Kernel (`src/anim_kernel.sdr`)
+// Spec-First SMT-verified pure bounds, easing, collapse/sidebar geometry,
+// tab drag reorder slot & slide-over displacement, and idle-convergence invariants.
+// All fractions use exact integer permille `[0, 1000]` for deterministic, zero-NaN proofs.
+// Every `verified def` here is called directly by production code (`sidra verify --check-wired`).
+
+/// Clamp an animation progress value strictly into permille `[0, 1000]`.
+pub verified def animClampPermille(p: Int): Int
+    ensures r -> r >= 0 && r <= 1000
+        && (p < 0 ==> r == 0)
+        && (p > 1000 ==> r == 1000)
+        && (p >= 0 && p <= 1000 ==> r == p)
+= if (p < 0) 0 else if (p > 1000) 1000 else p
+
+/// Exact integer cubic ease-out curve `1 - (1 - t)^3` in permille `[0, 1000]`.
+/// Guarantees exact endpoints (`0 -> 0`, `1000 -> 1000`) and zero overshoot.
+pub verified def animEaseOutCubicPermille(tPermille: Int): Int
+    ensures r -> r >= 0 && r <= 1000
+        && (tPermille <= 0 ==> r == 0)
+        && (tPermille >= 1000 ==> r == 1000)
+= {
+    let t = animClampPermille(tPermille);
+    let inv = 1000 - t;
+    let inv2 = (inv * inv) / 1000;
+    let inv3 = (inv2 * inv) / 1000;
+    animClampPermille(1000 - inv3)
+}
+
+/// Linearly interpolate between `startP` and `targetP` (in `[0, 1000]`) using eased progress `easedP`.
+/// Guarantees exact endpoint snapping (`easedP == 0 -> startP`, `easedP == 1000 -> targetP`).
+pub verified def animLerpPermille(startP: Int, targetP: Int, easedP: Int): Int
+    requires startP >= 0 && startP <= 1000 && targetP >= 0 && targetP <= 1000
+    ensures r -> r >= 0 && r <= 1000
+        && (easedP <= 0 ==> r == startP)
+        && (easedP >= 1000 ==> r == targetP)
+        && (startP == targetP ==> r == targetP)
+= {
+    let e = animClampPermille(easedP);
+    if (e <= 0) startP
+    else if (e >= 1000) targetP
+    else {
+        let delta = targetP - startP;
+        let scaled = (delta * e) / 1000;
+        animClampPermille(startP + scaled)
+    }
+}
+
+/// Advance a single timed micro-animation step `(elapsedMs, dtMs, durationMs)`.
+/// Returns `(nextElapsedMs, easedPermille, stillActive)` with guaranteed terminal snap
+/// (`!stillActive ==> easedPermille == 1000`).
+pub verified def animStepProgressPermille(
+    elapsedMs: Int,
+    dtMs: Int,
+    durationMs: Int
+): (Int, Int, Bool)
+    requires durationMs >= 1 && durationMs <= 60000
+    ensures res -> {
+        let (ne, ep, active) = res;
+        ne >= 0 && ne <= durationMs
+            && ep >= 0 && ep <= 1000
+            && (!active ==> (ne == durationMs && ep == 1000))
+    }
+= {
+    let cur = if (elapsedMs < 0) 0 else if (elapsedMs > durationMs) durationMs else elapsedMs;
+    let safeDt = if (dtMs < 0) 0 else if (dtMs > durationMs) durationMs else dtMs;
+    let sum = cur + safeDt;
+    if (sum >= durationMs) (durationMs, 1000, false)
+    else {
+        let rawP = (sum * 1000) / durationMs;
+        let ep = animEaseOutCubicPermille(rawP);
+        if (ep >= 1000) (durationMs, 1000, false)
+        else (sum, ep, true)
+    }
+}
+
+/// Compute clipped collapsible height (px) for a subtree of `fullH` pixels at `openPermille`.
+/// Strictly bounded in `[0, fullH]` with exact closed (`0`) and open (`fullH`) endpoints.
+pub verified def animCollapsibleHeightPx(fullH: Int, openPermille: Int): Int
+    requires fullH >= 0 && fullH <= 1000000
+    ensures h -> h >= 0 && h <= fullH
+        && (openPermille <= 0 ==> h == 0)
+        && (openPermille >= 1000 ==> h == fullH)
+= {
+    let p = animClampPermille(openPermille);
+    if (p <= 0 || fullH == 0) 0
+    else if (p >= 1000) fullH
+    else {
+        let raw = (fullH * p + 500) / 1000;
+        if (raw < 0) 0 else if (raw > fullH) fullH else raw
+    }
+}
+
+/// Compute animated sidebar width (px) in `[0, targetW]` with exact closed/open snaps.
+pub verified def animSidebarWidthPx(targetW: Int, openPermille: Int): Int
+    requires targetW >= 0 && targetW <= 4096
+    ensures w -> w >= 0 && w <= targetW
+        && (openPermille <= 0 ==> w == 0)
+        && (openPermille >= 1000 ==> w == targetW)
+= {
+    let p = animClampPermille(openPermille);
+    if (p <= 0 || targetW == 0) 0
+    else if (p >= 1000) targetW
+    else {
+        let raw = (targetW * p + 500) / 1000;
+        if (raw < 0) 0 else if (raw > targetW) targetW else raw
+    }
+}
+
+/// Determine whether a pointer move exceeds the click-vs-drag threshold (`thresholdPx`).
+pub verified def tabDragExceededThreshold(dxAbs: Int, dyAbs: Int, thresholdPx: Int): Bool
+    requires dxAbs >= 0 && dyAbs >= 0 && thresholdPx >= 1
+    ensures moved -> (moved <==> (dxAbs >= thresholdPx || dyAbs >= thresholdPx))
+= dxAbs >= thresholdPx || dyAbs >= thresholdPx
+
+/// Clamp a tab slot index strictly into `[0, count - 1]` (or `0` when `count == 0`).
+pub verified def tabDragClampIndex(idx: Int, count: Int): Int
+    requires count >= 0 && count <= 1024
+    ensures r -> (count == 0 ==> r == 0) && (count > 0 ==> (r >= 0 && r < count))
+= if (count == 0) 0
+  else if (idx < 0) 0
+  else if (idx >= count) count - 1
+  else idx
+
+/// Compute exact horizontal slide-over displacement (px) for tab `idx` while tab `fromIdx`
+/// is dragged over target slot `toIdx`. Handles arbitrary variable-width tabs cleanly.
+pub verified def tabDragSlideShiftPx(
+    idx: Int,
+    fromIdx: Int,
+    toIdx: Int,
+    draggedSpanPx: Int
+): Int
+    requires draggedSpanPx >= 0 && draggedSpanPx <= 4096
+        && idx >= 0 && fromIdx >= 0 && toIdx >= 0
+    ensures shift -> (fromIdx == toIdx ==> shift == 0)
+        && (idx == fromIdx ==> shift == 0)
+        && (toIdx > fromIdx && idx > fromIdx && idx <= toIdx ==> shift == 0 - draggedSpanPx)
+        && (toIdx < fromIdx && idx >= toIdx && idx < fromIdx ==> shift == draggedSpanPx)
+= if (fromIdx == toIdx || idx == fromIdx) 0
+  else if (toIdx > fromIdx && idx > fromIdx && idx <= toIdx) 0 - draggedSpanPx
+  else if (toIdx < fromIdx && idx >= toIdx && idx < fromIdx) draggedSpanPx
+  else 0
+
+/// Pure idle-convergence guard: frame scheduling stops strictly when zero animations remain active.
+pub verified def animShouldStopPump(activeCount: Int): Bool
+    requires activeCount >= 0
+    ensures stop -> (stop <==> (activeCount == 0))
+= activeCount == 0
+
+/// Snap a converging floating-point offset strictly to `0.0` when within `eps` pixels.
+pub verified def tabOffsetShouldSnapZero(distPx: Int, epsPx: Int): Bool
+    requires distPx >= 0 && epsPx >= 0
+    ensures snap -> (snap <==> (distPx <= epsPx))
+= distPx <= epsPx

@@ -24,7 +24,8 @@ use carafe.signal.{peek, set}
 use carafe.tester.{
     testerNewDsl, testerStep, testerFrame, testerBounds, testerClickAt, testerDrag,
     testerDoubleClickAt, testerTripleClickAt, testerClipboard,
-    testerClickTag, testerScrollAt,
+    testerClickTag, testerScrollAt, testerAdvanceMs, testerSettleAnims,
+    testerIsAnimating, testerActiveAnimCount,
     testerOpenPathRequests, testerSavePathRequests, testerDeliverPathDialog,
     testerDeliverOpenFilePath, testerKey, testerHasDrawnText, testerImeText, testerType
 }
@@ -95,7 +96,8 @@ use tamp.highlight.{
 }
 use tamp.app_state.{
     ModeSource, ModeStructured, ModeSplit,
-    appStateNew, appActiveTab, appOpenVirtual, appOpenPath, appOpenPathOrFolder, appOpenFolder,
+    appStateNew, appActiveTab, appNewScratchTab, appCloseTab,
+    appOpenVirtual, appOpenPath, appOpenPathOrFolder, appOpenFolder,
     appSetViewMode, appHandleEditorText,
     appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
     appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
@@ -104,13 +106,25 @@ use tamp.app_state.{
     appApplyFilterLens, appExitFilterLens, appLensReplaceAll,
     appOpenDiffBuffers, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
     appTabIsJson, appTabIsStructured, appOpenSettings, appCloseSettings, appToggleSidebar,
-    appSetColorScheme, appSetFontFamily
+    appSetColorScheme, appSetFontFamily,
+    appHasActiveAnims, appStepAnims,
+    appTabDragStart, appTabDragMove, appTabDragEnd, appTabDragCancel, appReorderTabs
+}
+use tamp.anim_kernel.{
+    animClampPermille, animEaseOutCubicPermille, animLerpPermille,
+    animStepProgressPermille, animCollapsibleHeightPx, animSidebarWidthPx,
+    tabDragExceededThreshold, tabDragClampIndex, tabDragSlideShiftPx,
+    animShouldStopPump, tabOffsetShouldSnapZero
 }
 use tamp.color_scheme.{peekColorScheme, colorSchemeIds}
 use tamp.settings.{
     ThemeDark, settingsNew, settingsSaveToPath, settingsLoadFromPath
 }
-use tamp.folder_tree.{folderTreeNew, folderOpenRoot, folderToggleDir}
+use tamp.folder_tree.{
+    folderTreeNew, folderOpenRoot, folderToggleDir, folderToggleSidebar,
+    folderDirProgressPermille, folderHasActiveAnims, folderStepAnims,
+    folderSetSidebarDragging
+}
 use tamp.filter_lens_kernel.{
     lensClampDispRow, lensValidateMonotonicStep, lensMapDispColToSrcByte,
     lensMapSrcByteToDispCol, lensAdjustLineAfterEdit, tailClassifyGrowth, tailComputeScrollY
@@ -1646,7 +1660,7 @@ def testClickAlignmentAndCaretBlink(): Void = {
             // 7. Open Sidebar (shifts canvas X by ~240px) AND Find bar (shifts canvas Y down ~40px)
             appToggleSidebar(app);
             appOpenFind(app);
-            let _ = testerStep(t);
+            let _ = testerSettleAnims(t);
             let cb2 = testerBounds(t, "tamp-editor-canvas");
             check(cb2.x >= 200.0 && cb2.y > cb.y + 20.0, "sidebar & find bar shifted canvas origin");
 
@@ -1679,6 +1693,140 @@ def testClickAlignmentAndCaretBlink(): Void = {
     }
 }
 
+def testMicroAnimationsAndCursors(): Void = {
+    // 1. Verified animation kernel invariants
+    check(animClampPermille(-50) == 0 && animClampPermille(500) == 500 && animClampPermille(1200) == 1000, "animClampPermille");
+    check(animEaseOutCubicPermille(0) == 0 && animEaseOutCubicPermille(1000) == 1000, "easeOut endpoints");
+    let eMid = animEaseOutCubicPermille(500);
+    check(eMid > 800 && eMid < 950, "easeOut cubic accelerates smoothly (~875 at t=0.5)");
+    check(animLerpPermille(1000, 0, 0) == 1000 && animLerpPermille(1000, 0, 1000) == 0, "lerp endpoints");
+    let (ne1, ep1, act1) = animStepProgressPermille(0, 50, 150);
+    check(act1 && ne1 == 50 && ep1 > 0 && ep1 < 1000, "step in flight");
+    let (ne2, ep2, act2) = animStepProgressPermille(ne1, 200, 150);
+    check(!act2 && ne2 == 150 && ep2 == 1000, "step snaps cleanly to terminal state");
+    check(animCollapsibleHeightPx(120, 0) == 0 && animCollapsibleHeightPx(120, 500) == 60 && animCollapsibleHeightPx(120, 1000) == 120, "collapsible height bounds");
+    check(animSidebarWidthPx(240, 0) == 0 && animSidebarWidthPx(240, 500) == 120 && animSidebarWidthPx(240, 1000) == 240, "sidebar width bounds");
+    check(!tabDragExceededThreshold(4, 3, 5) && tabDragExceededThreshold(5, 0, 5) && tabDragExceededThreshold(0, 6, 5), "drag threshold");
+    check(tabDragClampIndex(-3, 4) == 0 && tabDragClampIndex(9, 4) == 3 && tabDragClampIndex(0, 0) == 0, "drag clamp index");
+    check(tabDragSlideShiftPx(1, 0, 2, 100) == -100 && tabDragSlideShiftPx(2, 0, 2, 100) == -100 && tabDragSlideShiftPx(0, 0, 2, 100) == 0, "slide left on drag right");
+    check(tabDragSlideShiftPx(0, 2, 0, 100) == 100 && tabDragSlideShiftPx(1, 2, 0, 100) == 100 && tabDragSlideShiftPx(2, 2, 0, 100) == 0, "slide right on drag left");
+    check(animShouldStopPump(0) && !animShouldStopPump(2), "idle pump stop guard");
+    check(tabOffsetShouldSnapZero(0, 0) && !tabOffsetShouldSnapZero(2, 0), "offset snap guard");
+
+    // 2. Folder tree expand/collapse animation, mid-flight reversal & zero-idle settle
+    let dirRoot = "/tmp/tamp_anim_tree_test";
+    let _ = removeDirAll(dirRoot);
+    let _ = mkdirAll(dirRoot + "/sub");
+    let _ = writeFile(dirRoot + "/sub/a.txt", "alpha\n");
+    let _ = writeFile(dirRoot + "/root.txt", "root\n");
+
+    let ft = folderTreeNew();
+    check(folderOpenRoot(ft, dirRoot), "open anim root");
+    check(folderHasActiveAnims(ft), "sidebar open animation started");
+    for (s = 0) {
+        if (s < 20) {
+            let _ = folderStepAnims(ft, 16);
+            continue(s + 1)
+        } else ()
+    };
+    check(!folderHasActiveAnims(ft) && peek(ft.sidebarAnimP) == 1000, "sidebar open animation settled cleanly");
+
+    // Manual drag cancels any in-flight sidebar toggle animation cleanly
+    let _ = folderToggleSidebar(ft);
+    check(folderHasActiveAnims(ft), "sidebar close anim started");
+    folderSetSidebarDragging(ft, true);
+    check(!(@(ft.sidebarAnimActive)), "manual drag preempted sidebar anim");
+    folderSetSidebarDragging(ft, false);
+
+    // Expand directory -> animate -> reverse mid-flight -> collapse -> unmount children
+    let subPath = dirRoot + "/sub";
+    folderToggleDir(ft, subPath);
+    check(vecLen(@(ft.rows)) == 3, "expanding dir immediately mounts children");
+    check(folderHasActiveAnims(ft) && folderDirProgressPermille(ft, subPath) == 0, "dir expand starts at 0");
+    let _ = folderStepAnims(ft, 48);
+    let pMid = folderDirProgressPermille(ft, subPath);
+    check(pMid > 0 && pMid < 1000, "dir expand interpolates smoothly mid-flight");
+    // Reverse mid-flight!
+    folderToggleDir(ft, subPath);
+    check(vecLen(@(ft.rows)) == 3, "collapsing dir keeps children mounted while animating shut");
+    let _ = folderStepAnims(ft, 48);
+    let pRev = folderDirProgressPermille(ft, subPath);
+    check(pRev < pMid, "mid-flight reversal smoothly decreases progress");
+    for (s = 0) {
+        if (s < 20) {
+            let _ = folderStepAnims(ft, 16);
+            continue(s + 1)
+        } else ()
+    };
+    check(!folderHasActiveAnims(ft) && vecLen(@(ft.rows)) == 2, "settled collapse unmounts children with zero active anims");
+
+    // 3. Tab open, rapid consecutive Cmd+W closes, and tab drag reorder
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let t = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false, () -> false));
+    let _ = testerStep(t);
+    check(!appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "fresh app starts idle (0 active anims)");
+
+    // Open two more tabs (id 2, 3) with enter animation
+    let t1 = match appActiveTab(app) { Some(x) -> x, None -> panic("missing initial tab") };
+    let t2 = appNewScratchTab(app);
+    let t3 = appNewScratchTab(app);
+    check(peek(t2.animOpenP) == 0 && appHasActiveAnims(app), "new tab enters from 0 with active anim");
+    testerAdvanceMs(t, 48);
+    let openMid = peek(t2.animOpenP);
+    check(openMid > 0 && openMid < 1000, "new tab width/opacity interpolates smoothly");
+    let _ = testerSettleAnims(t);
+    check(peek(t2.animOpenP) == 1000 && peek(t3.animOpenP) == 1000 && !testerIsAnimating(t), "new tab animations settle to idle (0 active anims)");
+
+    // Drag tab 0 (t1) right past tab 2 (t3) -> sibling slide-over & reorder
+    appTabDragStart(app, t1.id, 100.0, 26.0);
+    appTabDragMove(app, t1.id, 100.0, 26.0, 380.0, 26.0);
+    check(peek(app.dragTabId) == t1.id && peek(t1.animDragLift) == 1000, "drag past threshold lifts active tab");
+    let _ = appStepAnims(app, 64);
+    check(peek(t2.animDragOffsetX) < 0.0, "sibling tab slides left to make room during drag");
+    appTabDragEnd(app, t1.id, 380.0, 26.0);
+    let _ = testerSettleAnims(t);
+    let idsAfter = for (cur = peek(app.tabs), acc: List Int = Nil) {
+        match cur {
+            Nil -> acc,
+            Cons(ht, rest) -> continue(rest, Cons(ht.id, acc)),
+        }
+    };
+    check(match idsAfter { Cons(lastId, _) -> lastId == t1.id, _ -> false }, "dragged tab reordered cleanly to final slot");
+    check(peek(t1.animDragOffsetX) == 0.0 && peek(t1.animDragLift) == 0 && !testerIsAnimating(t), "drop settles offset & lift to exact 0");
+
+    // Click tab close `×` button directly without drag interference
+    check(testerClickTag(t, "tamp-tab-close-" + intToStr(t1.id)), "clicked close X on tab 1");
+    let _ = testerSettleAnims(t);
+    check(len(peek(app.tabs)) == 2 && !testerIsAnimating(t), "close X removed tab cleanly after animation");
+
+    // Rapid consecutive Cmd+W across remaining tabs (even past last tab!) -> never loses focus, no ghost tabs
+    appCloseTab(app, t2.id);
+    appCloseTab(app, t3.id);
+    check(match appActiveTab(app) { Some(act) -> act.id != t2.id && act.id != t3.id, None -> false }, "rapid Cmd+W immediately switches focus to fresh scratch tab");
+    let _ = testerSettleAnims(t);
+    check(len(peek(app.tabs)) == 1 && !appHasActiveAnims(app) && !testerIsAnimating(t) && testerActiveAnimCount(t) == 0, "rapid close settles with exactly 1 tab and 0 idle anims");
+
+    // Sidebar open/close via Tester settles to zero idle burn
+    appToggleSidebar(app);
+    check(appHasActiveAnims(app), "sidebar toggle activates pump");
+    testerAdvanceMs(t, 48);
+    let sbMid = peek(app.folderTree.sidebarAnimP);
+    check(sbMid > 0 && sbMid < 1000, "sidebar animates smoothly mid-flight");
+    let _ = testerSettleAnims(t);
+    check(peek(app.folderTree.sidebarAnimP) == 1000 && !testerIsAnimating(t), "sidebar open settles cleanly to idle");
+    appToggleSidebar(app);
+    let _ = testerSettleAnims(t);
+    check(peek(app.folderTree.sidebarAnimP) == 0 && !testerIsAnimating(t), "sidebar close settles cleanly to idle");
+
+    // 4. Cursor smoke: editor text area hit-test works without errors
+    let cb = testerBounds(t, "tamp-editor-canvas");
+    check(cb.w > 100.0 && cb.h > 100.0, "editor canvas mounted with valid bounds");
+
+    let _ = removeDirAll(dirRoot);
+    ()
+}
+
 pub def main(): Void = {
     testPieceTableCore();
     testUndoRedo();
@@ -1696,5 +1844,6 @@ pub def main(): Void = {
     testHeadlessUiSmoke();
     testNativeDesktopFeatures();
     testClickAlignmentAndCaretBlink();
+    testMicroAnimationsAndCursors();
     printLn("tamp tests: ALL PASS")
 }

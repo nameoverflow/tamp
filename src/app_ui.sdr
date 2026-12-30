@@ -8,20 +8,28 @@ use std.list.{listRev, listAppend}
 use std.vec.{vecLen, vecGet}
 use std.str.intToStr
 use sys.env.hostOs
-use carafe.geom.{CursorPointer, CursorColResize, clampFloat, maxFloat}
+use std.math.{cos, sin, pi}
+use carafe.geom.{CursorPointer, CursorColResize, SizeFit, SizeFixed, rect, clampFloat, maxFloat, roundInt}
 use carafe.color.transparent
+use carafe.paint.{drawLine}
 use carafe.async.openFilePathDialog
 use carafe.app.{windowChromeSignal, blurActiveInput}
 use carafe.viewport.{viewportSignal, ChromeMacOS}
 use carafe.reactive.Env
-use carafe.dsl.{Build, col, row, stack, scrollBox, text, spacer, emptyBox, when, switchView}
+use carafe.dsl.{Build, col, row, stack, scrollBox, text, spacer, emptyBox, when, switchView, canvas}
+use carafe.tree.{
+    nodeEnsureOwner, nodeLayoutRect, setNodeWidth, setNodeHeight, setNodeClip,
+    setNodeOpacity, setNodeOffsetX, setNodeOffsetY, markNodeLayoutDirty, markNodePaintDirty,
+    markLayerTransformDirty
+}
 use carafe.view.{
-    View, fill, fillW, fillH, growW, growH, width, height, minWidth, maxWidth,
+    View, withNode, fill, fillW, fillH, growW, growH, width, height, minWidth, maxWidth,
     pad, padXY, padTRBL, gap, alignMid, alignStretch, justifyMid, justifyBetween, clip,
     bg, hoverBg, border, borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
-    cursor, onClick, onDrag, onKey, windowDrag, testId
+    cursor, onClick, onDrag, onDragEnd, onDragCancel, onKey, windowDrag, testId
 }
-use carafe.signal.{get, set, peek}
+use carafe.signal.{get, set, peek, effect, withOwner}
+use carafe.anim.getAnim
 use carafe_ui.theme.{T, theme, FieldSubtle}
 use carafe_ui.icon.{
     icon, iconSize, iconPlus, iconMinus, iconClose, iconSun, iconMoon, iconSearch, iconFilter,
@@ -52,7 +60,14 @@ use tamp.settings.{ThemePref, ThemeSystem, ThemeLight, ThemeDark, fontFamilyPres
 use tamp.color_scheme.{
     EditorScheme, colorSchemeIds, colorSchemeLabel, resolveColorScheme, activeColorScheme
 }
-use tamp.folder_tree.{folderToggleDir, folderRefresh}
+use tamp.folder_tree.{
+    FolderTreeState, FolderEntry, folderToggleDir, folderRefresh, folderDirEntries,
+    folderDirIsRenderedOpen, folderDirIsLogicallyExpanded, folderDirProgressPermille,
+    folderDirIsAnimating, folderCountRenderedDescendants, folderSetSidebarDragging
+}
+use tamp.anim_kernel.{
+    animClampPermille, animCollapsibleHeightPx, animSidebarWidthPx
+}
 use tamp.app_state.{
     ViewMode, ModeSource, ModeStructured, ModeSplit,
     TabDoc, AppState, formatByteSize,
@@ -73,7 +88,9 @@ use tamp.app_state.{
     appOpenFilterLens, appApplyFilterLens, appExitFilterLens,
     appLensSelectAllMatches, appLensReplaceAll,
     appToggleTailMode, appToggleTailFollow,
-    appOpenDiffDialog, appOpenDiffPaths, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse
+    appOpenDiffDialog, appOpenDiffPaths, appCloseDiff, appDiffStepHunk, appDiffToggleCollapse,
+    appHasActiveAnims, appWakeAnims, appSyncPumpProgress, appEstimateTabWidth,
+    appTabDragStart, appTabDragMove, appTabDragEnd, appTabDragCancel
 }
 
 /// Top tab bar (`52px` on macOS unified titlebar so traffic lights sit mathematically centered,
@@ -133,7 +150,9 @@ def tabBarView(app: AppState): View / {Build, Env} = {
             _ -> {
                 let views = cell Nil;
                 for tab in peek(app.tabs) {
-                    let isActive = () -> get(app.activeTabId) == tab.id;
+                    let tabId = tab.id;
+                    let isActive = () -> get(app.activeTabId) == tabId;
+                    let isDraggingMe = () -> get(app.dragTabId) == tabId;
                     let tabView = row([
                         if (tab.isSettingsTab) {
                             icon(iconSettings()) |> iconSize(12.0) |> ink(() -> if (isActive()) theme().accent else theme().inkMuted)
@@ -163,24 +182,54 @@ def tabBarView(app: AppState): View / {Build, Env} = {
                             |> radius(4.5)
                             |> hoverBg(T.surfaceActive)
                             |> cursor(CursorPointer)
-                            |> onClick(() -> appCloseTab(app, tab.id)),
+                            |> testId(if (tab.isSettingsTab) "tamp-tab-close-settings" else "tamp-tab-close-" + intToStr(tabId))
+                            |> onClick(() -> appCloseTab(app, tabId)),
                     ])
                         |> height(28.0)
                         |> padTRBL(0.0, 6.0, 0.0, 11.0)
                         |> gap(6.0)
                         |> alignMid
                         |> radius(7.0)
-                        |> bg(() -> if (isActive()) theme().canvas else transparent())
+                        |> bg(() -> if (isDraggingMe()) theme().surfaceActive else if (isActive()) theme().canvas else transparent())
                         |> hoverBg(() -> if (isActive()) theme().canvas else theme().surfaceHover)
-                        |> border(1.0, () -> if (isActive()) theme().border else transparent())
+                        |> border(1.0, () -> if (isDraggingMe()) theme().accent else if (isActive()) theme().border else transparent())
                         |> cursor(CursorPointer)
-                        |> testId(if (tab.isSettingsTab) "tamp-tab-settings" else "tamp-tab-" + intToStr(tab.id))
-                        |> onClick(() -> {
-                            set(app.activeTabId, tab.id);
-                            app.editorActive <- !tab.isSettingsTab;
-                            if (!tab.isSettingsTab) { appSyncTabMetrics(app, tab) }
-                        });
-                    views <- Cons(tabView, @views)
+                        |> testId(if (tab.isSettingsTab) "tamp-tab-settings" else "tamp-tab-" + intToStr(tabId))
+                        |> onDrag(
+                            (wx, wy) -> appTabDragStart(app, tabId, wx, wy),
+                            (sx, sy, cx, cy) -> appTabDragMove(app, tabId, sx, sy, cx, cy)
+                        )
+                        |> onDragEnd((ex, ey) -> appTabDragEnd(app, tabId, ex, ey))
+                        |> onDragCancel(() -> appTabDragCancel(app));
+
+                    let animTabView = withNode(tabView, n -> {
+                        let own = nodeEnsureOwner(n);
+                        withOwner(own, () -> {
+                            effect(() -> {
+                                let openP = animClampPermille(get(tab.animOpenP));
+                                let dragX = get(tab.animDragOffsetX);
+                                let liftP = animClampPermille(get(tab.animDragLift));
+                                if (openP >= 1000) {
+                                    let lr = nodeLayoutRect(n);
+                                    if (lr.w >= 40.0) { tab.measuredW <- lr.w };
+                                    setNodeWidth(n, SizeFit);
+                                    setNodeClip(n, false);
+                                    setNodeOpacity(n, 1.0)
+                                } else {
+                                    let natW = roundInt(appEstimateTabWidth(tab));
+                                    let effW = animCollapsibleHeightPx(if (natW < 0) 0 else if (natW > 1000000) 1000000 else natW, openP);
+                                    setNodeWidth(n, SizeFixed(intToFloat(effW)));
+                                    setNodeClip(n, true);
+                                    setNodeOpacity(n, intToFloat(openP) / 1000.0)
+                                };
+                                setNodeOffsetX(n, dragX);
+                                setNodeOffsetY(n, if (liftP > 0) -1.5 * (intToFloat(liftP) / 1000.0) else 0.0);
+                                markNodeLayoutDirty(tabView.tree, tabView.id);
+                                markNodePaintDirty(tabView.tree, tabView.id)
+                            })
+                        })
+                    });
+                    views <- Cons(animTabView, @views)
                 };
                 row(listRev(@views)) |> gap(4.0) |> alignMid
             }
@@ -323,137 +372,227 @@ def tabBarView(app: AppState): View / {Build, Env} = {
         |> windowDrag()
 }
 
-/// Minimalist collapsible lazy file-tree sidebar (`Cmd+B`).
+/// Crisp rotating vector disclosure chevron for folder tree rows (`0°` collapsed -> `90°` expanded).
+def rotatingFolderChevron(ft: FolderTreeState, dirPath: String): View / {Build, Env} = {
+    let cv = canvas((p, bounds) -> {
+        let openP = folderDirProgressPermille(ft, dirPath);
+        let frac = intToFloat(animClampPermille(openP)) / 1000.0;
+        let theta = frac * (pi() * 0.5);
+        let ct = cos(theta);
+        let st = sin(theta);
+        let cx = bounds.x + bounds.w * 0.5;
+        let cy = bounds.y + bounds.h * 0.5;
+        let rotX = (dx: Float, dy: Float) -> cx + dx * ct - dy * st;
+        let rotY = (dx: Float, dy: Float) -> cy + dx * st + dy * ct;
+        let col = theme().inkSubtle;
+        drawLine(p, rotX(-1.6, -3.2), rotY(-1.6, -3.2), rotX(1.9, 0.0), rotY(1.9, 0.0), 1.3, col);
+        drawLine(p, rotX(1.9, 0.0), rotY(1.9, 0.0), rotX(-1.6, 3.2), rotY(-1.6, 3.2), 1.3, col)
+    });
+    withNode(cv, n -> {
+        let own = nodeEnsureOwner(n);
+        withOwner(own, () -> {
+            effect(() -> {
+                let _ = get(ft.animTick);
+                let _ = theme();
+                markNodePaintDirty(cv.tree, cv.id)
+            })
+        })
+    }) |> width(12.0) |> height(12.0)
+}
+
+/// Recursively render folder tree entries with clipped height + opacity collapse animations.
+def renderFolderDirEntries(
+    app: AppState,
+    ft: FolderTreeState,
+    dirPath: String,
+    depth: Int
+): View / {Build, Env} = {
+    if (depth > 16) emptyBox()
+    else {
+        let entries = folderDirEntries(ft, dirPath);
+        let acc = cell Nil;
+        for e in entries {
+            let rPath = e.path;
+            let isDirRow = e.isDir;
+            let isActiveFile = () -> match appActiveTabReactive(app) {
+                Some(tab) -> !isDirRow && get(tab.filePath) == rPath,
+                None -> false,
+            };
+            let indent = 10.0 + intToFloat(depth) * 14.0;
+            let leadIcon = if (isDirRow) {
+                rotatingFolderChevron(ft, rPath)
+            } else {
+                emptyBox() |> width(12.0) |> height(1.0)
+            };
+            let kindIcon = if (isDirRow) {
+                icon(iconFolder()) |> iconSize(13.0) |> ink(T.inkMuted)
+            } else {
+                icon(iconFile()) |> iconSize(12.5) |> ink(T.inkSubtle)
+            };
+            let itemRow = row([
+                leadIcon,
+                kindIcon,
+                text(e.name)
+                    |> size(12.5)
+                    |> weight(if (isDirRow) 500 else 400)
+                    |> ink(() -> if (isActiveFile()) theme().ink else if (isDirRow) theme().ink else theme().inkMuted)
+                    |> noWrap
+                    |> maxLines(1)
+                    |> growW(1.0),
+            ])
+                |> fillW
+                |> height(26.0)
+                |> padTRBL(0.0, 10.0, 0.0, indent)
+                |> gap(5.0)
+                |> alignMid
+                |> radius(5.0)
+                |> bg(() -> if (isActiveFile()) theme().surfaceHover else transparent())
+                |> hoverBg(T.surfaceHover)
+                |> cursor(CursorPointer)
+                |> onClick(() -> {
+                    if (isDirRow) {
+                        folderToggleDir(ft, rPath)
+                    } else {
+                        let _ = appOpenPath(app, rPath);
+                        ()
+                    }
+                });
+            let nodeView = if (isDirRow && folderDirIsRenderedOpen(ft, rPath)) {
+                let childCol = renderFolderDirEntries(app, ft, rPath, depth + 1);
+                let descCnt = folderCountRenderedDescendants(ft, rPath, depth + 1, 200);
+                let fullSubH = if (descCnt > 0) descCnt * 27 - 1 else 0;
+                let animatedSub = withNode(childCol, n -> {
+                    let own = nodeEnsureOwner(n);
+                    withOwner(own, () -> {
+                        effect(() -> {
+                            let _ = get(ft.animTick);
+                            let openP = folderDirProgressPermille(ft, rPath);
+                            let isAnim = folderDirIsAnimating(ft, rPath);
+                            if (isAnim || openP < 1000) {
+                                let effH = animCollapsibleHeightPx(fullSubH, openP);
+                                setNodeHeight(n, SizeFixed(intToFloat(effH)));
+                                setNodeClip(n, true);
+                                setNodeOpacity(n, intToFloat(openP) / 1000.0);
+                                markNodeLayoutDirty(childCol.tree, childCol.id);
+                                markNodePaintDirty(childCol.tree, childCol.id)
+                            } else {
+                                setNodeHeight(n, SizeFit);
+                                setNodeClip(n, false);
+                                setNodeOpacity(n, 1.0);
+                                markNodeLayoutDirty(childCol.tree, childCol.id);
+                                markNodePaintDirty(childCol.tree, childCol.id)
+                            }
+                        })
+                    })
+                });
+                col([itemRow, animatedSub]) |> fillW |> gap(1.0) |> alignStretch
+            } else {
+                itemRow
+            };
+            acc <- Cons(nodeView, @acc)
+        };
+        col(listRev(@acc)) |> fillW |> gap(1.0) |> alignStretch
+    }
+}
+
+/// Minimalist collapsible lazy file-tree sidebar (`Cmd+B`) with smooth animated width + opacity.
 def sidebarView(app: AppState): View / {Build, Env} = {
     let ft = app.folderTree;
     let dragStartW = cell 236.0;
-    when(() -> get(ft.sidebarOpen), () ->
-        row([
-            col([
-                // Sidebar header
-                row([
-                    text(() -> {
-                        let rn = get(ft.rootName);
-                        if (strLen(rn) > 0) rn else "EXPLORER"
-                    })
-                        |> size(11.5)
-                        |> weight(600)
-                        |> ink(T.inkMuted)
-                        |> noWrap
-                        |> maxLines(1)
-                        |> growW(1.0),
-                    row([icon(iconFolderOpen()) |> iconSize(13.0) |> ink(T.inkMuted)])
+    when(() -> get(ft.sidebarOpen) || get(ft.sidebarAnimP) > 0, () -> {
+        let effSidebarW = () -> {
+            let tw = roundInt(get(ft.sidebarWidth));
+            let safeTw = if (tw < 0) 0 else if (tw > 4096) 4096 else tw;
+            intToFloat(animSidebarWidthPx(safeTw, get(ft.sidebarAnimP)))
+        };
+        let panelInner = col([
+            // Sidebar header
+            row([
+                text(() -> {
+                    let rn = get(ft.rootName);
+                    if (strLen(rn) > 0) rn else "EXPLORER"
+                })
+                    |> size(11.5)
+                    |> weight(600)
+                    |> ink(T.inkMuted)
+                    |> noWrap
+                    |> maxLines(1)
+                    |> growW(1.0),
+                row([icon(iconFolderOpen()) |> iconSize(13.0) |> ink(T.inkMuted)])
+                    |> width(24.0) |> height(24.0) |> alignMid |> justifyMid |> radius(5.0)
+                    |> hoverBg(T.surfaceHover) |> cursor(CursorPointer)
+                    |> testId("tamp-sidebar-open-folder")
+                    |> onClick(() -> appPromptOpenFolder(app)),
+                when(() -> strLen(get(ft.rootPath)) > 0, () ->
+                    row([icon(iconRefresh()) |> iconSize(12.5) |> ink(T.inkMuted)])
                         |> width(24.0) |> height(24.0) |> alignMid |> justifyMid |> radius(5.0)
                         |> hoverBg(T.surfaceHover) |> cursor(CursorPointer)
-                        |> testId("tamp-sidebar-open-folder")
-                        |> onClick(() -> appPromptOpenFolder(app)),
-                    when(() -> strLen(get(ft.rootPath)) > 0, () ->
-                        row([icon(iconRefresh()) |> iconSize(12.5) |> ink(T.inkMuted)])
-                            |> width(24.0) |> height(24.0) |> alignMid |> justifyMid |> radius(5.0)
-                            |> hoverBg(T.surfaceHover) |> cursor(CursorPointer)
-                            |> testId("tamp-sidebar-refresh")
-                            |> onClick(() -> folderRefresh(ft))
-                    ),
-                ])
-                    |> fillW
-                    |> height(34.0)
-                    |> padTRBL(0.0, 8.0, 0.0, 12.0)
-                    |> gap(4.0)
-                    |> alignMid
-                    |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
-
-                // Folder tree body OR minimalist Open Folder prompt
-                switchView(
-                    () -> get(ft.version),
-                    _ -> {
-                        let root = peek(ft.rootPath);
-                        if (strLen(root) == 0) {
-                            col([
-                                text("No folder open")
-                                    |> size(12.5)
-                                    |> ink(T.inkMuted),
-                                button("Open Folder…", () -> appPromptOpenFolder(app))
-                                    |> subtle |> sm |> btnMetrics(28.0, 12.0, 12.0) |> intoView,
-                            ])
-                                |> fillW
-                                |> padTRBL(24.0, 14.0, 16.0, 14.0)
-                                |> gap(10.0)
-                        } else {
-                            let rowsVec = @(ft.rows);
-                            let n = vecLen(rowsVec);
-                            let rowViews = for (i = 0, acc: List View = Nil) {
-                                if (i < n) {
-                                    let nextAcc = match vecGet(rowsVec, i) {
-                                        Some(r) -> {
-                                            let rPath = r.path;
-                                            let isDirRow = r.isDir;
-                                            let isActiveFile = () -> match appActiveTabReactive(app) {
-                                                Some(tab) -> !isDirRow && get(tab.filePath) == rPath,
-                                                None -> false,
-                                            };
-                                            let indent = 10.0 + intToFloat(r.depth) * 14.0;
-                                            let leadIcon = if (isDirRow) {
-                                                if (r.expanded) icon(iconChevronDown()) |> iconSize(11.5) |> ink(T.inkSubtle)
-                                                else icon(iconChevronRight()) |> iconSize(11.5) |> ink(T.inkSubtle)
-                                            } else {
-                                                emptyBox() |> width(11.5) |> height(1.0)
-                                            };
-                                            let kindIcon = if (isDirRow) {
-                                                icon(iconFolder()) |> iconSize(13.0) |> ink(T.inkMuted)
-                                            } else {
-                                                icon(iconFile()) |> iconSize(12.5) |> ink(T.inkSubtle)
-                                            };
-                                            let item = row([
-                                                leadIcon,
-                                                kindIcon,
-                                                text(r.name)
-                                                    |> size(12.5)
-                                                    |> weight(if (isDirRow) 500 else 400)
-                                                    |> ink(() -> if (isActiveFile()) theme().ink else if (isDirRow) theme().ink else theme().inkMuted)
-                                                    |> noWrap
-                                                    |> maxLines(1)
-                                                    |> growW(1.0),
-                                            ])
-                                                |> fillW
-                                                |> height(26.0)
-                                                |> padTRBL(0.0, 10.0, 0.0, indent)
-                                                |> gap(5.0)
-                                                |> alignMid
-                                                |> radius(5.0)
-                                                |> bg(() -> if (isActiveFile()) theme().surfaceHover else transparent())
-                                                |> hoverBg(T.surfaceHover)
-                                                |> cursor(CursorPointer)
-                                                |> onClick(() -> {
-                                                    if (isDirRow) {
-                                                        folderToggleDir(ft, rPath)
-                                                    } else {
-                                                        let _ = appOpenPath(app, rPath);
-                                                        ()
-                                                    }
-                                                });
-                                            Cons(item, acc)
-                                        },
-                                        None -> acc,
-                                    };
-                                    continue(i + 1, nextAcc)
-                                } else acc
-                            };
-                            scrollBox([
-                                col(listRev(rowViews))
-                                    |> fillW
-                                    |> padXY(6.0, 6.0)
-                                    |> gap(1.0)
-                                    |> alignStretch,
-                            ]) |> fillW |> growH(1.0)
-                        }
-                    }
-                ) |> fillW |> growH(1.0),
+                        |> testId("tamp-sidebar-refresh")
+                        |> onClick(() -> folderRefresh(ft))
+                ),
             ])
-                |> width(() -> get(ft.sidebarWidth))
-                |> fillH
-                |> bg(T.surface),
+                |> fillW
+                |> height(34.0)
+                |> padTRBL(0.0, 8.0, 0.0, 12.0)
+                |> gap(4.0)
+                |> alignMid
+                |> borderTRBL(0.0, 0.0, 1.0, 0.0, T.lineSubtle),
 
-            // Crisp 1px draggable hairline divider
+            // Folder tree body OR minimalist Open Folder prompt
+            switchView(
+                () -> get(ft.version),
+                _ -> {
+                    let root = peek(ft.rootPath);
+                    if (strLen(root) == 0) {
+                        col([
+                            text("No folder open")
+                                |> size(12.5)
+                                |> ink(T.inkMuted),
+                            button("Open Folder…", () -> appPromptOpenFolder(app))
+                                |> subtle |> sm |> btnMetrics(28.0, 12.0, 12.0) |> intoView,
+                        ])
+                            |> fillW
+                            |> padTRBL(24.0, 14.0, 16.0, 14.0)
+                            |> gap(10.0)
+                    } else {
+                        scrollBox([
+                            col([renderFolderDirEntries(app, ft, root, 0)])
+                                |> fillW
+                                |> padXY(6.0, 6.0)
+                                |> alignStretch,
+                        ]) |> fillW |> growH(1.0)
+                    }
+                }
+            ) |> fillW |> growH(1.0),
+        ])
+            |> width(() -> get(ft.sidebarWidth))
+            |> fillH
+            |> bg(T.surface);
+
+        let panelBase = row([panelInner])
+            |> width(effSidebarW)
+            |> fillH
+            |> clip
+            |> bg(T.surface);
+
+        let panelClip = withNode(
+            panelBase,
+            n -> {
+                let own = nodeEnsureOwner(n);
+                withOwner(own, () -> {
+                    effect(() -> {
+                        let p = animClampPermille(get(ft.sidebarAnimP));
+                        setNodeOpacity(n, intToFloat(p) / 1000.0);
+                        markNodePaintDirty(panelBase.tree, panelBase.id)
+                    })
+                })
+            }
+        );
+
+        row([
+            panelClip,
+
+            // Crisp 1px draggable hairline divider (manual drag bypasses animation directly)
             row([
                 emptyBox() |> width(1.0) |> fillH |> bg(T.lineSubtle),
             ])
@@ -462,13 +601,18 @@ def sidebarView(app: AppState): View / {Build, Env} = {
                 |> padTRBL(0.0, 2.0, 0.0, 1.0)
                 |> cursor(CursorColResize)
                 |> onDrag(
-                    (_, _) -> { dragStartW <- peek(ft.sidebarWidth) },
+                    (_, _) -> {
+                        folderSetSidebarDragging(ft, true);
+                        dragStartW <- peek(ft.sidebarWidth)
+                    },
                     (sx, _, cx, _) -> {
                         set(ft.sidebarWidth, clampFloat(@dragStartW + (cx - sx), 170.0, 420.0))
                     }
-                ),
+                )
+                |> onDragEnd((_, _) -> folderSetSidebarDragging(ft, false))
+                |> onDragCancel(() -> folderSetSidebarDragging(ft, false)),
         ]) |> fillH
-    ) |> fillH
+    }) |> fillH
 }
 
 /// Contextual Inline Find & Replace Bar (appears on `Cmd/Ctrl+F`).
@@ -1496,7 +1640,7 @@ pub def tampAppView(
             msg -> appNotify(app, msg)
         );
 
-    stack([
+    let rootView = stack([
         col([
             tabBarView(app),
             findBarView(app),
@@ -1618,5 +1762,17 @@ pub def tampAppView(
         ),
         diffDialogView(app),
         themedToastHost(app.toastCtrl, None),
-    ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm))
+    ]) |> fill |> onKey((k, sh, cm) -> appHandleEditorKey(app, k, sh, cm));
+    withNode(rootView, n -> {
+        let own = nodeEnsureOwner(n);
+        withOwner(own, () -> {
+            effect(() -> {
+                let p = getAnim(app.animPump);
+                appSyncPumpProgress(app, p)
+            });
+            if (appHasActiveAnims(app)) {
+                appWakeAnims(app)
+            }
+        })
+    })
 }

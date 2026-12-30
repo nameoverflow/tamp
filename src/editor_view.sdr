@@ -14,13 +14,13 @@ use std.str.intToStr
 use std.math.floor
 use sys.env.hostOs
 use sys.time.monotonicNanos
-use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorText, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorDefault, CursorPointer, CursorText, clampFloat, maxFloat, minFloat, roundInt}
 use carafe.color.{Color, hex, rgba, withAlpha}
 use carafe.text.{FontSpec, fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawLine, drawTextRunEx, drawQuad}
 use carafe.reactive.Env
 use carafe.dsl.{Build, canvas}
-use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
+use carafe.tree.{nodeEnsureOwner, markNodePaintDirty, setNodeCursor, TreeNode}
 use carafe.view.{
     View, withNode, fill, cursor, onDrag, onDragEnd, onDragCancel, onDoubleTap, onWheel, onPointerMove, onHover, testId
 }
@@ -1600,7 +1600,9 @@ pub def editorCanvasView(
             measureFn
         )
     });
+    let cvNodeRef: Cell (Option TreeNode) = cell None;
     withNode(cv, n -> {
+        cvNodeRef <- Some(n);
         let own = nodeEnsureOwner(n);
         withOwner(own, () -> {
             effect(() -> {
@@ -1624,12 +1626,27 @@ pub def editorCanvasView(
         |> testId("tamp-editor-canvas")
         |> onPointerMove((lx, _) -> {
             let vp = vpFn();
+            let vpP = vpPrettyFn();
+            let ln = lensFn();
+            let buf = bufFn();
             let r = @(vp.lastRect);
             let mmW = editorMinimapWidth(r.w, showMinimapFn());
             let nextHov = mmW > 0.0 && lx >= r.w - mmW;
             if (@(vp.minimapHover) != nextHov) {
                 vp.minimapHover <- nextHov;
                 editorBumpPaint(vp)
+            };
+            let lc = if (lensIsActive(ln)) lensDisplayLineCount(ln)
+                     else if (vpIsActive(vpP)) vpDisplayLineCount(vpP)
+                     else bufLineCount(buf);
+            let foldPad = if (vpIsActive(vpP)) 14.0 else 0.0;
+            let gutterW = effectiveGutterWidth(vp, lc, foldPad);
+            let wantCursor = if (nextHov) CursorPointer
+                             else if (lx < gutterW) CursorDefault
+                             else CursorText;
+            match @cvNodeRef {
+                Some(cn) -> setNodeCursor(cn, wantCursor),
+                None -> (),
             }
         })
         |> onHover(inside -> {

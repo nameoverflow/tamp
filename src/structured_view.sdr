@@ -11,14 +11,14 @@
 
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
-use std.vec.{Vec, vecNew, vecLen, vecGet}
-use std.map.{Map, mapNew, mapInsert, mapClear}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGet}
+use std.map.{Map, mapNew, mapGet, mapInsert, mapClear}
 use std.str.intToStr
-use std.math.floor
-use carafe.geom.{Rect, rect, edgesZero, CursorPointer, clampFloat, maxFloat, roundInt}
-use carafe.color.{Color, hex, rgba}
+use std.math.{floor, cos, sin, pi}
+use carafe.geom.{Rect, rect, edgesZero, CursorPointer, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.color.{Color, hex, rgba, colorR, colorG, colorB, colorA}
 use carafe.text.{fontMono, fontSansTabular}
-use carafe.paint.{Painter, drawFillRect, drawQuad, drawTextRunEx}
+use carafe.paint.{Painter, drawFillRect, drawQuad, drawLine, drawTextRunEx, pushClip, popClip}
 use carafe.async.copyText
 use carafe.reactive.Env
 use carafe.dsl.{Build, col, row, text, emptyBox, switchView, canvas}
@@ -34,6 +34,9 @@ use carafe_ui.icon.{icon, iconSize, iconCopy, iconChevronsUpDown, iconChevronsDo
 use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, clearable, iconButton, iconBtnDim, iconBtnIconSize}
 use carafe_ui.theme.FieldSubtle
 use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex, editorRowTopY, editorScreenYToRow}
+use tamp.anim_kernel.{
+    animClampPermille, animLerpPermille, animStepProgressPermille, animCollapsibleHeightPx
+}
 use tamp.buffer.{TextBuffer, bufLen, bufText, bufLineCount, bufOffsetToLineCol}
 use tamp.highlight.LineHighlightCache
 use tamp.color_scheme.{EditorScheme, activeColorScheme, peekColorScheme}
@@ -49,6 +52,15 @@ use tamp.structured.{
     flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
 }
 
+pub data TreeFoldAnim {
+    nodeId: Int,
+    startP: Int,
+    targetP: Int,
+    curP: Int,
+    elapsedMs: Int,
+    durationMs: Int,
+}
+
 pub data StructuredViewState {
     parsedVersion: Cell Int,
     parsedFormat: Cell StructuredFormat,
@@ -57,6 +69,8 @@ pub data StructuredViewState {
     treeResult: Cell (Result SNode SParseError),
     tapeErr: Cell (Option SParseError),
     expanded: Cell (Map Int Bool),
+    foldAnims: Cell (Vec TreeFoldAnim),
+    animWakeFn: Cell (() -> Void),
     childCountCache: Cell (Map Int Int),
     filterQuery: Signal String,
     flatRows: Cell (Vec FlatTreeRow),
@@ -81,6 +95,8 @@ pub def structuredStateNew(): StructuredViewState = StructuredViewState {
     treeResult: cell Err(SParseError { line: 1, col: 1, message: "not parsed" }),
     tapeErr: cell None,
     expanded: cell mapNew(),
+    foldAnims: cell vecNew(),
+    animWakeFn: cell () -> (),
     childCountCache: cell mapNew(),
     filterQuery: signal(""),
     flatRows: cell vecNew(),
@@ -95,6 +111,133 @@ pub def structuredStateNew(): StructuredViewState = StructuredViewState {
     scrollY: cell 0.0,
     lastRect: cell rect(0.0, 0.0, 480.0, 600.0),
     paintTick: signal(0),
+}
+
+def findTreeFoldAnim(st: StructuredViewState, nodeId: Int): Option TreeFoldAnim = {
+    let xs = @(st.foldAnims);
+    let n = vecLen(xs);
+    for (i = 0) {
+        if (i < n) {
+            match vecGet(xs, i) {
+                Some(a) if (a.nodeId == nodeId) -> Some(a),
+                _ -> continue(i + 1),
+            }
+        } else None
+    }
+}
+
+pub def structuredNodeProgressPermille(st: StructuredViewState, nodeId: Int, fallbackExpanded: Bool): Int =
+    match findTreeFoldAnim(st, nodeId) {
+        Some(a) -> animClampPermille(a.curP),
+        None -> if (fallbackExpanded) 1000 else 0,
+    }
+
+pub def structuredHasActiveAnims(st: StructuredViewState): Bool =
+    vecLen(@(st.foldAnims)) > 0
+
+def effectiveExpandedMap(st: StructuredViewState): Map Int Bool = {
+    let xs = @(st.foldAnims);
+    let n = vecLen(xs);
+    if (n == 0) @(st.expanded)
+    else {
+        let base = @(st.expanded);
+        for (i = 0) {
+            if (i < n) {
+                match vecGet(xs, i) {
+                    Some(a) -> mapInsert(base, a.nodeId, true),
+                    None -> (),
+                };
+                continue(i + 1)
+            } else ()
+        };
+        base
+    }
+}
+
+def cleanupClosingFlags(st: StructuredViewState, settledClosed: Vec Int): Void = {
+    let n = vecLen(settledClosed);
+    let exp = @(st.expanded);
+    for (i = 0) {
+        if (i < n) {
+            match vecGet(settledClosed, i) {
+                Some(id) -> mapInsert(exp, id, false),
+                None -> (),
+            };
+            continue(i + 1)
+        } else ()
+    }
+}
+
+def upsertTreeFoldAnim(st: StructuredViewState, nodeId: Int, curLogicalExpanded: Bool, targetOpen: Bool): Void = {
+    let curP = structuredNodeProgressPermille(st, nodeId, curLogicalExpanded);
+    let targetP = if (targetOpen) 1000 else 0;
+    let xs = @(st.foldAnims);
+    let n = vecLen(xs);
+    let next: Vec TreeFoldAnim = vecNew();
+    for (i = 0) {
+        if (i < n) {
+            match vecGet(xs, i) {
+                Some(a) if (a.nodeId != nodeId) -> vecPush(next, a),
+                _ -> (),
+            };
+            continue(i + 1)
+        } else ()
+    };
+    if (curP != targetP) {
+        vecPush(next, TreeFoldAnim {
+            nodeId: nodeId,
+            startP: curP,
+            targetP: targetP,
+            curP: curP,
+            elapsedMs: 0,
+            durationMs: if (targetOpen) 155 else 145,
+        })
+    };
+    st.foldAnims <- next;
+    if (vecLen(next) > 0) {
+        (@(st.animWakeFn))()
+    }
+}
+
+/// Step structured/JSON tree fold animations by `dtMs`. Returns `true` iff any animation remains active.
+pub def structuredStepAnims(st: StructuredViewState, buf: TextBuffer, dtMs: Int): Bool = {
+    let xs = @(st.foldAnims);
+    let n = vecLen(xs);
+    if (n == 0) false
+    else {
+        let next: Vec TreeFoldAnim = vecNew();
+        let closedIds: Vec Int = vecNew();
+        let anySettled = cell false;
+        for (i = 0) {
+            if (i < n) {
+                match vecGet(xs, i) {
+                    Some(a) -> {
+                        let safeDur = if (a.durationMs < 1) 1 else if (a.durationMs > 60000) 60000 else a.durationMs;
+                        let (ne, ep, active) = animStepProgressPermille(a.elapsedMs, dtMs, safeDur);
+                        let curP = animLerpPermille(a.startP, a.targetP, ep);
+                        if (active) {
+                            vecPush(next, TreeFoldAnim { ..a, curP: curP, elapsedMs: ne })
+                        } else {
+                            anySettled <- true;
+                            if (a.targetP == 0) { vecPush(closedIds, a.nodeId) }
+                        }
+                    },
+                    None -> (),
+                };
+                continue(i + 1)
+            } else ()
+        };
+        st.foldAnims <- next;
+        if (vecLen(closedIds) > 0) {
+            cleanupClosingFlags(st, closedIds)
+        };
+        if (@anySettled) {
+            rebuildFlatRows(st, buf)
+        } else {
+            bumpTreePaint(st)
+        };
+        vecLen(next) > 0
+    }
 }
 
 def bumpTreePaint(st: StructuredViewState): Void = {
@@ -112,10 +255,11 @@ def clampTreeScroll(st: StructuredViewState, rowCount: Int): Void = {
 def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
     let q = peek(st.filterQuery);
     st.flatFilterSnap <- q;
+    let expMap = effectiveExpandedMap(st);
     if (@(st.isTapeMode)) {
         match @(st.activeTape) {
             Some(t) -> {
-                let rows = flattenTapeTree(t, buf, @(st.expanded), q);
+                let rows = flattenTapeTree(t, buf, expMap, q);
                 st.tapeRows <- rows;
                 clampTreeScroll(st, vecLen(rows));
                 bumpTreePaint(st)
@@ -128,7 +272,7 @@ def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
     } else {
         match @(st.treeResult) {
             Ok(root) -> {
-                let rows = flattenStructuredTree(root, @(st.expanded), q);
+                let rows = flattenStructuredTree(root, expMap, q);
                 st.flatRows <- rows;
                 clampTreeScroll(st, vecLen(rows));
                 bumpTreePaint(st)
@@ -207,19 +351,33 @@ pub def syncStructuredStateBuf(
 
 def toggleFlatNodeExpand(st: StructuredViewState, buf: TextBuffer, rowItem: FlatTreeRow): Void = {
     if (rowItem.hasChildren) {
-        mapInsert(@(st.expanded), rowItem.nodeId, !rowItem.isExpanded);
+        let curTarget = match findTreeFoldAnim(st, rowItem.nodeId) {
+            Some(a) -> a.targetP == 1000,
+            None -> rowItem.isExpanded,
+        };
+        let nextOpen = !curTarget;
+        upsertTreeFoldAnim(st, rowItem.nodeId, rowItem.isExpanded, nextOpen);
+        // Keep closing nodes mounted in `expanded` until fold animation settles at 0.
+        mapInsert(@(st.expanded), rowItem.nodeId, true);
         rebuildFlatRows(st, buf)
     }
 }
 
 def toggleTapeNodeExpand(st: StructuredViewState, buf: TextBuffer, r: TapeTreeRow): Void = {
     if (r.hasChildren) {
-        mapInsert(@(st.expanded), r.rowId, !r.isExpanded);
+        let curTarget = match findTreeFoldAnim(st, r.rowId) {
+            Some(a) -> a.targetP == 1000,
+            None -> r.isExpanded,
+        };
+        let nextOpen = !curTarget;
+        upsertTreeFoldAnim(st, r.rowId, r.isExpanded, nextOpen);
+        mapInsert(@(st.expanded), r.rowId, true);
         rebuildFlatRows(st, buf)
     }
 }
 
 def setAllExpandedBuf(st: StructuredViewState, buf: TextBuffer, flag: Bool): Void = {
+    st.foldAnims <- vecNew();
     if (@(st.isTapeMode)) {
         let m: Map Int Bool = mapNew();
         mapInsert(m, 0, true);
@@ -273,6 +431,32 @@ def valKindColor(kind: SValKind, sc: EditorScheme): Color = match kind {
     SKNull -> sc.ui.danger,
 }
 
+def scaleColAlpha(c: Color, alphaPermille: Int): Color = {
+    let p = animClampPermille(alphaPermille);
+    if (p >= 1000) c
+    else if (p <= 0) rgba(colorR(c), colorG(c), colorB(c), 0)
+    else rgba(colorR(c), colorG(c), colorB(c), (colorA(c) * p + 500) / 1000)
+}
+
+/// Draw a razor-sharp vector disclosure chevron rotated smoothly from `0°` (collapsed `>`)
+/// to `90°` (expanded `v`) according to `openPermille ∈ [0, 1000]`.
+def drawRotatingChevron(p: Painter, cx: Float, cy: Float, openPermille: Int, col: Color): Void = {
+    let frac = intToFloat(animClampPermille(openPermille)) / 1000.0;
+    let theta = frac * (pi() * 0.5);
+    let ct = cos(theta);
+    let st = sin(theta);
+    let rotX = (dx: Float, dy: Float) -> cx + dx * ct - dy * st;
+    let rotY = (dx: Float, dy: Float) -> cy + dx * st + dy * ct;
+    let x0 = rotX(-1.8, -3.4);
+    let y0 = rotY(-1.8, -3.4);
+    let x1 = rotX(2.0, 0.0);
+    let y1 = rotY(2.0, 0.0);
+    let x2 = rotX(-1.8, 3.4);
+    let y2 = rotY(-1.8, 3.4);
+    drawLine(p, x0, y0, x1, y1, 1.35, col);
+    drawLine(p, x1, y1, x2, y2, 1.35, col)
+}
+
 def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: TextBuffer): Void = {
     st.lastRect <- bounds;
     let sc = peekColorScheme();
@@ -306,9 +490,11 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
     let tagFont = fontSansTabular(11.0);
     let keyOffY = (rowH - (12.5 * 1.44 + 2.0)) * 0.5;
     let tagOffY = (rowH - (11.0 * 1.44 + 2.0)) * 0.5;
+    let hasFoldAnims = vecLen(@(st.foldAnims)) > 0;
 
     let totalRows = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
-    let (firstRow, endRow) = visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, totalRows, 2);
+    let (firstRow, endRow) = if (hasFoldAnims) (0, totalRows)
+                             else visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, totalRows, 2);
 
     if (@(st.isTapeMode)) {
         match @(st.activeTape) {
@@ -316,110 +502,203 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: Text
                 let rows = @(st.tapeRows);
                 let cache = @(st.childCountCache);
                 let singleLine = bufLineCount(buf) <= 2;
+                let yCursor = cell (bounds.y + 6.0 - sy);
+                let clipDepth = cell (-1);
+                let clipAlpha = cell 1000;
+                let clipActive = cell false;
+                let clipEndY = cell 0.0;
                 for (i = firstRow) {
                     if (i < endRow) {
                         match vecGet(rows, i) {
                             Some(r) -> {
-                                let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
-                                let y = intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped));
-                                if (r.rowId == selId) {
-                                    drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                                if (@clipActive && r.depth <= @clipDepth) {
+                                    popClip(p);
+                                    yCursor <- @clipEndY;
+                                    clipActive <- false;
+                                    clipDepth <- -1;
+                                    clipAlpha <- 1000
                                 };
-                                let dMax = if (r.depth > 20) 20 else r.depth;
-                                for (d = 1) {
-                                    if (d <= dMax) {
-                                        let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
-                                        drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
-                                        continue(d + 1)
-                                    } else ()
+                                let y = if (hasFoldAnims) @yCursor
+                                        else {
+                                            let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
+                                            intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped))
+                                        };
+                                let rowAlpha = @clipAlpha;
+                                if (y + rowH >= bounds.y - 2.0 && y <= bounds.y + bounds.h + 2.0 && rowAlpha > 0) {
+                                    if (r.rowId == selId) {
+                                        drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), scaleColAlpha(selBg, rowAlpha))
+                                    };
+                                    let dMax = if (r.depth > 20) 20 else r.depth;
+                                    let gCol = scaleColAlpha(guideCol, rowAlpha);
+                                    for (d = 1) {
+                                        if (d <= dMax) {
+                                            let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                            drawFillRect(p, rect(gx, y, 1.0, rowH), gCol);
+                                            continue(d + 1)
+                                        } else ()
+                                    };
+                                    let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
+                                    if (r.hasChildren) {
+                                        let openP = structuredNodeProgressPermille(st, r.rowId, r.isExpanded);
+                                        drawRotatingChevron(p, xBase + 6.0, y + rowH * 0.5, openP, scaleColAlpha(chevCol, rowAlpha))
+                                    };
+                                    let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
+                                    let keyX = xBase + 16.0;
+                                    let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
+                                    let kc = scaleColAlpha(if (isArrIdx) idxCol else keyCol, rowAlpha);
+                                    let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
+                                    drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
+
+                                    let sepX = keyX + keyW + 2.0;
+                                    drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
+
+                                    let valX = sepX + 12.0;
+                                    let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
+                                    let vc = scaleColAlpha(valKindColor(kind, sc), rowAlpha);
+                                    let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
+                                    drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
+
+                                    let locTag = if (r.isBucket) ""
+                                                 else if (singleLine) formatCompactByteTag(r.srcByteOffset)
+                                                 else {
+                                                     let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
+                                                     "L" + intToStr(ln0 + 1)
+                                                 };
+                                    if (strLen(locTag) > 0) {
+                                        let tagW = intToFloat(strLen(locTag)) * 6.5;
+                                        drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, scaleColAlpha(lineTagCol, rowAlpha), locTag, false)
+                                    }
                                 };
-                                let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
-                                if (r.hasChildren) {
-                                    let glyph = if (r.isExpanded) "▾" else "▸";
-                                    drawTextRunEx(p, xBase, y + tagOffY, 16.0, tagFont, chevCol, glyph, false)
-                                };
-                                let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
-                                let keyX = xBase + 16.0;
-                                let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
-                                let kc = if (isArrIdx) idxCol else keyCol;
-                                let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
-                                drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
-
-                                let sepX = keyX + keyW + 2.0;
-                                drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, colonCol, ":", false);
-
-                                let valX = sepX + 12.0;
-                                let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
-                                let vc = valKindColor(kind, sc);
-                                let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
-                                drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
-
-                                let locTag = if (r.isBucket) ""
-                                             else if (singleLine) formatCompactByteTag(r.srcByteOffset)
-                                             else {
-                                                 let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
-                                                 "L" + intToStr(ln0 + 1)
-                                             };
-                                if (strLen(locTag) > 0) {
-                                    let tagW = intToFloat(strLen(locTag)) * 6.5;
-                                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, lineTagCol, locTag, false)
+                                if (hasFoldAnims) {
+                                    match findTreeFoldAnim(st, r.rowId) {
+                                        Some(a) -> {
+                                            let subCnt = for (k = i + 1, cnt = 0) {
+                                                if (k < endRow) {
+                                                    match vecGet(rows, k) {
+                                                        Some(cr) if (cr.depth > r.depth) -> continue(k + 1, cnt + 1),
+                                                        _ -> cnt,
+                                                    }
+                                                } else cnt
+                                            };
+                                            let fullSubH = subCnt * rowHInt;
+                                            let effSubH = animCollapsibleHeightPx(fullSubH, a.curP);
+                                            if (!(@clipActive) && subCnt > 0) {
+                                                pushClip(p, rect(bounds.x, y + rowH, bounds.w, intToFloat(effSubH)));
+                                                clipActive <- true;
+                                                clipDepth <- r.depth;
+                                                clipAlpha <- a.curP;
+                                                clipEndY <- y + rowH + intToFloat(effSubH)
+                                            };
+                                            yCursor <- y + rowH
+                                        },
+                                        None -> {
+                                            yCursor <- y + rowH
+                                        },
+                                    }
                                 }
                             },
                             None -> (),
                         };
                         continue(i + 1)
                     } else ()
-                }
+                };
+                if (@clipActive) { popClip(p) }
             },
             None -> (),
         }
     } else {
         let rows = @(st.flatRows);
+        let yCursor = cell (bounds.y + 6.0 - sy);
+        let clipDepth = cell (-1);
+        let clipAlpha = cell 1000;
+        let clipActive = cell false;
+        let clipEndY = cell 0.0;
         for (i = firstRow) {
             if (i < endRow) {
                 match vecGet(rows, i) {
                     Some(r) -> {
-                        let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
-                        let y = intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped));
-                        if (r.nodeId == selId) {
-                            drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                        if (@clipActive && r.depth <= @clipDepth) {
+                            popClip(p);
+                            yCursor <- @clipEndY;
+                            clipActive <- false;
+                            clipDepth <- -1;
+                            clipAlpha <- 1000
                         };
-                        for (d = 1) {
-                            if (d <= r.depth) {
-                                let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
-                                drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
-                                continue(d + 1)
-                            } else ()
+                        let y = if (hasFoldAnims) @yCursor
+                                else {
+                                    let iClamped = if (i < 0) 0 else if (i > 10000000) 10000000 else i;
+                                    intToFloat(editorRowTopY(originYInt, 6, scrollYInt, rowHInt, iClamped))
+                                };
+                        let rowAlpha = @clipAlpha;
+                        if (y + rowH >= bounds.y - 2.0 && y <= bounds.y + bounds.h + 2.0 && rowAlpha > 0) {
+                            if (r.nodeId == selId) {
+                                drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), scaleColAlpha(selBg, rowAlpha))
+                            };
+                            let gCol = scaleColAlpha(guideCol, rowAlpha);
+                            for (d = 1) {
+                                if (d <= r.depth) {
+                                    let gx = bounds.x + 12.0 + intToFloat(d - 1) * 16.0 + 5.0;
+                                    drawFillRect(p, rect(gx, y, 1.0, rowH), gCol);
+                                    continue(d + 1)
+                                } else ()
+                            };
+                            let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
+                            if (r.hasChildren) {
+                                let openP = structuredNodeProgressPermille(st, r.nodeId, r.isExpanded);
+                                drawRotatingChevron(p, xBase + 6.0, y + rowH * 0.5, openP, scaleColAlpha(chevCol, rowAlpha))
+                            };
+                            let keyX = xBase + 16.0;
+                            let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
+                            let kc = scaleColAlpha(if (isArrIdx) idxCol else keyCol, rowAlpha);
+                            let keyW = intToFloat(strLen(r.key)) * 7.6;
+                            drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
+
+                            let sepX = keyX + keyW + 2.0;
+                            drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, scaleColAlpha(colonCol, rowAlpha), ":", false);
+
+                            let valX = sepX + 12.0;
+                            let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
+                            let vc = scaleColAlpha(valKindColor(r.kind, sc), rowAlpha);
+                            let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
+                            drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
+
+                            let lineTag = "L" + intToStr(r.line);
+                            let tagW = intToFloat(strLen(lineTag)) * 6.5;
+                            drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, scaleColAlpha(lineTagCol, rowAlpha), lineTag, false)
                         };
-                        let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
-                    if (r.hasChildren) {
-                        let glyph = if (r.isExpanded) "▾" else "▸";
-                        drawTextRunEx(p, xBase, y + tagOffY, 16.0, tagFont, chevCol, glyph, false)
-                    };
-                    let keyX = xBase + 16.0;
-                    let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
-                    let kc = if (isArrIdx) idxCol else keyCol;
-                    let keyW = intToFloat(strLen(r.key)) * 7.6;
-                    drawTextRunEx(p, keyX, y + keyOffY, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
-
-                    let sepX = keyX + keyW + 2.0;
-                    drawTextRunEx(p, sepX, y + keyOffY, 16.0, keyFont, colonCol, ":", false);
-
-                    let valX = sepX + 12.0;
-                    let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
-                    let vc = valKindColor(r.kind, sc);
-                    let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
-                    drawTextRunEx(p, valX, y + keyOffY, maxValW, valFont, vc, sumDisplay, false);
-
-                    let lineTag = "L" + intToStr(r.line);
-                    let tagW = intToFloat(strLen(lineTag)) * 6.5;
-                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + tagOffY, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
-                },
-                None -> (),
-            };
-            continue(i + 1)
+                        if (hasFoldAnims) {
+                            match findTreeFoldAnim(st, r.nodeId) {
+                                Some(a) -> {
+                                    let subCnt = for (k = i + 1, cnt = 0) {
+                                        if (k < endRow) {
+                                            match vecGet(rows, k) {
+                                                Some(cr) if (cr.depth > r.depth) -> continue(k + 1, cnt + 1),
+                                                _ -> cnt,
+                                            }
+                                        } else cnt
+                                    };
+                                    let effSubH = animCollapsibleHeightPx(subCnt * rowHInt, a.curP);
+                                    if (!(@clipActive) && subCnt > 0) {
+                                        pushClip(p, rect(bounds.x, y + rowH, bounds.w, intToFloat(effSubH)));
+                                        clipActive <- true;
+                                        clipDepth <- r.depth;
+                                        clipAlpha <- a.curP;
+                                        clipEndY <- y + rowH + intToFloat(effSubH)
+                                    };
+                                    yCursor <- y + rowH
+                                },
+                                None -> {
+                                    yCursor <- y + rowH
+                                },
+                            }
+                        }
+                    },
+                    None -> (),
+                };
+                continue(i + 1)
             } else ()
-        }
+        };
+        if (@clipActive) { popClip(p) }
     };
 
     // Minimalist scrollbar thumb

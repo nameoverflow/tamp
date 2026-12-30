@@ -9,17 +9,17 @@ use std.option.{Option, Some, None}
 use std.vec.{Vec, vecNew, vecLen, vecGet, vecAt}
 use std.str.intToStr
 use std.math.floor
-use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorText, CursorPointer, clampFloat, maxFloat, minFloat, roundInt}
+use carafe.geom.{Rect, rect, edgesZero, edgesAll, CursorDefault, CursorText, CursorPointer, clampFloat, maxFloat, minFloat, roundInt}
 use carafe.color.{Color, hex, rgba, withAlpha}
 use carafe.text.{fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawLine, drawTextRunEx, drawQuad}
 use carafe.reactive.Env
 use carafe.dsl.{Build, col, row, text, spacer, canvas}
-use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
+use carafe.tree.{nodeEnsureOwner, markNodePaintDirty, setNodeCursor, TreeNode}
 use carafe.view.{
     View, withNode, fill, fillW, growH, height, padXY, gap, alignMid, bg, hoverBg,
     borderTRBL, radius, size, weight, mono, tabularNums, ink, noWrap, maxLines,
-    cursor, onClick, onDrag, onDragEnd, onWheel, testId
+    cursor, onClick, onDrag, onDragEnd, onPointerMove, onWheel, testId
 }
 use carafe.signal.{get, set, peek, effect, withOwner}
 use carafe_ui.theme.{T, theme, peekTheme}
@@ -503,7 +503,9 @@ pub def diffCanvasView(
         }
     });
 
+    let cvNodeRef: Cell (Option TreeNode) = cell None;
     withNode(cv, n -> {
+        cvNodeRef <- Some(n);
         let own = nodeEnsureOwner(n);
         withOwner(own, () -> {
             effect(() -> {
@@ -520,6 +522,22 @@ pub def diffCanvasView(
         |> fill
         |> cursor(CursorText)
         |> testId("tamp-diff-canvas")
+        |> onPointerMove((lx, ly) -> {
+            let b = @lastBounds;
+            let (_, off, cid) = hitPoint(lx, ly);
+            let halfW = (b.w - 1.0) * 0.5;
+            let lGutterW = diffGutterW(bufLineCount(s.leftBuf));
+            let rGutterW = diffGutterW(bufLineCount(s.rightBuf));
+            let inLeftGutter = lx < lGutterW;
+            let inRightGutter = lx >= halfW + 1.0 && lx < halfW + 1.0 + rGutterW;
+            let wantCursor = if (cid > 0) CursorPointer
+                             else if (inLeftGutter || inRightGutter || off < 0) CursorDefault
+                             else CursorText;
+            match @cvNodeRef {
+                Some(cn) -> setNodeCursor(cn, wantCursor),
+                None -> (),
+            }
+        })
         |> onDrag(
             (wx, wy) -> {
                 onInteract();
