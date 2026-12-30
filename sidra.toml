@@ -1,5 +1,6 @@
 name = "tamp"
 version = "0.1.0"
+license = "AGPL-3.0"
 entry = "src/main.sdr"
 src_dir = "src"
 tests = ["tests/spec.sdr"]

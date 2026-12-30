@@ -27,6 +27,16 @@ A lightweight, native cross-platform (macOS / Linux / Windows) desktop text edit
   - `Cmd/Ctrl+A` / `C` / `X` / `V` — Select All / Copy / Cut / Paste
   - `Tab` / `Shift+Tab` — Indent / Outdent, `Enter` — Auto-indent
 
+## Download
+
+Prebuilt native binaries for **macOS (Apple Silicon)**, **Linux (`x86_64`)**, and **Windows (`x86_64`)** are published on [GitHub Releases](https://github.com/nameoverflow/tamp/releases):
+
+- **macOS (`arm64`)**: `tamp-macos-arm64.zip` (`Tamp.app`, ad-hoc signed; macOS 14+)
+- **Linux (`x86_64`)**: `tamp-linux-x86_64.tar.gz` (requires X11, Cairo & Pango runtime libraries)
+- **Windows (`x86_64`)**: `tamp-windows-x86_64.zip` (`tamp.exe`, Direct3D 11 native)
+
+Verify downloads against `checksums.txt` (`sha256sum -c checksums.txt` / `shasum -a 256 -c checksums.txt`).
+
 ## Usage
 
 ```sh
@@ -58,3 +68,7 @@ MACOSX_DEPLOYMENT_TARGET=14.0 make app
 # Run headless native smoke test
 ./build/tamp --smoke
 ```
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).

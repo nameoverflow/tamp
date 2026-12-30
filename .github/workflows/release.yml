@@ -1,0 +1,397 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty for dry-run artifact build."
+        required: false
+        default: ""
+      publish:
+        description: "Publish GitHub Release on workflow_dispatch (requires tag)"
+        required: false
+        default: false
+        type: boolean
+      sidra_version:
+        description: "Sidra compiler release tag"
+        required: false
+        default: "v0.10.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SIDRA_VERSION: ${{ inputs.sidra_version || 'v0.10.0' }}
+
+jobs:
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Z3
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew list z3 >/dev/null 2>&1 || brew install z3
+
+      - name: Cache Sidra toolchain
+        id: cache-sidra
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-bin-${{ env.SIDRA_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.sidra"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL --retry 3 \
+            "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_VERSION}/sidra-${SIDRA_VERSION}-darwin-arm64.tar.gz" \
+            -o "$TMP/sidra.tar.gz"
+          tar -xzf "$TMP/sidra.tar.gz" --strip-components=1 -C "$HOME/.sidra"
+
+      - name: Add Sidra to PATH
+        run: |
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          "$HOME/.sidra/bin/sidra" --version
+
+      - name: Check, verify, test, package Tamp.app & smoke check
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          sidra check
+          sidra verify --check-wired --timeout 15000
+          sidra test
+
+          mkdir -p build/Tamp.app/Contents/MacOS dist
+          sidra build --target native --release -o build/Tamp.app/Contents/MacOS/tamp
+          chmod 755 build/Tamp.app/Contents/MacOS/tamp
+
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0"><dict>' \
+            '<key>CFBundleName</key><string>Tamp</string>' \
+            '<key>CFBundleDisplayName</key><string>Tamp</string>' \
+            '<key>CFBundleIdentifier</key><string>org.sidralang.tamp</string>' \
+            "<key>CFBundleVersion</key><string>${APP_VERSION}</string>" \
+            "<key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>" \
+            '<key>CFBundleExecutable</key><string>tamp</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' \
+            '<key>NSHighResolutionCapable</key><true/>' \
+            '<key>LSMinimumSystemVersion</key><string>14.0</string>' \
+            '</dict></plist>' > build/Tamp.app/Contents/Info.plist
+
+          codesign --force --deep --sign - build/Tamp.app
+          codesign --verify --deep --strict build/Tamp.app
+
+          otool -L build/Tamp.app/Contents/MacOS/tamp
+          if otool -L build/Tamp.app/Contents/MacOS/tamp | grep -iE 'homebrew|/opt/homebrew|/usr/local'; then
+            echo "ERROR: Tamp binary unexpectedly links non-system dylibs" >&2
+            exit 1
+          fi
+
+          ./build/Tamp.app/Contents/MacOS/tamp --smoke
+
+          ditto -c -k --sequesterRsrc --keepParent build/Tamp.app dist/tamp-macos-arm64.zip
+          ls -lh dist/tamp-macos-arm64.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamp-macos-arm64
+          path: dist/tamp-macos-arm64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang, X11, Cairo & Pango
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/azure*.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libx11-dev libcairo2-dev libpango1.0-dev unzip ca-certificates curl
+
+      - name: Cache Z3 5.3.3
+        id: cache-z3
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/z3-5.3.3
+          key: z3-5.3.3-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download Z3 5.3.3 (on cache miss)
+        if: steps.cache-z3.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          Z3_VER="5.3.3"
+          Z3_DIR="z3-${Z3_VER}-x64-glibc-2.39"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL --retry 3 \
+            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" \
+            -o "$TMP/z3.zip"
+          unzip -q "$TMP/z3.zip" -d "$TMP"
+          mkdir -p "$HOME/.local/z3-${Z3_VER}/bin"
+          install -m 0755 "$TMP/${Z3_DIR}/bin/z3" "$HOME/.local/z3-${Z3_VER}/bin/z3"
+
+      - name: Cache Sidra toolchain
+        id: cache-sidra
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-bin-${{ env.SIDRA_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.sidra"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL --retry 3 \
+            "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_VERSION}/sidra-${SIDRA_VERSION}-linux-x86_64.tar.gz" \
+            -o "$TMP/sidra.tar.gz"
+          tar -xzf "$TMP/sidra.tar.gz" --strip-components=1 -C "$HOME/.sidra"
+
+      - name: Add Sidra & Z3 to PATH
+        run: |
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/z3-5.3.3/bin" >> "$GITHUB_PATH"
+          "$HOME/.sidra/bin/sidra" --version
+          "$HOME/.local/z3-5.3.3/bin/z3" --version
+
+      - name: Check, verify, test, package Linux tarball & smoke check
+        run: |
+          set -euo pipefail
+          sidra check
+          sidra verify --check-wired --timeout 15000
+          sidra test
+
+          mkdir -p build stage dist
+          sidra build --target native --release -o build/tamp
+          chmod 755 build/tamp
+          ldd build/tamp
+          ./build/tamp --smoke
+
+          cp build/tamp stage/tamp
+          cp LICENSE README.md stage/
+          tar -C stage -czf dist/tamp-linux-x86_64.tar.gz tamp LICENSE README.md
+          ls -lh dist/tamp-linux-x86_64.tar.gz
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamp-linux-x86_64
+          path: dist/tamp-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up LLVM/Clang
+        run: |
+          set -euo pipefail
+          if [ -d "/c/Program Files/LLVM/bin" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          clang --version | head -n 1
+
+      - name: Cache Sidra toolchain (Windows)
+        id: cache-sidra
+        uses: actions/cache@v4
+        with:
+          path: ~/.sidra
+          key: sidra-bin-${{ env.SIDRA_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.sidra"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL --retry 3 \
+            "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_VERSION}/sidra-${SIDRA_VERSION}-windows-x86_64.zip" \
+            -o "$TMP/sidra.zip"
+          python - "$TMP/sidra.zip" "$HOME/.sidra" << 'PY'
+          import os, sys, zipfile
+          zip_path, dst_dir = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for member in zf.infolist():
+                  parts = member.filename.split("/", 1)
+                  if len(parts) < 2 or not parts[1]:
+                      continue
+                  target = os.path.join(dst_dir, parts[1])
+                  if member.is_dir():
+                      os.makedirs(target, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with zf.open(member, "r") as src, open(target, "wb") as dst:
+                          dst.write(src.read())
+          PY
+
+      - name: Add Sidra to PATH
+        run: |
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          "$HOME/.sidra/bin/sidra.exe" --version
+
+      - name: Check, test, package Windows zip & smoke check
+        run: |
+          set -euo pipefail
+          sidra check
+          sidra test
+
+          mkdir -p build stage dist
+          sidra build --target native --release -o build/tamp.exe
+          test -s build/tamp.exe
+          ./build/tamp.exe --smoke
+
+          cp build/tamp.exe stage/tamp.exe
+          cp LICENSE README.md stage/
+          python - << 'PY'
+          import os, zipfile
+          with zipfile.ZipFile("dist/tamp-windows-x86_64.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for fn in ("tamp.exe", "LICENSE", "README.md"):
+                  zf.write(os.path.join("stage", fn), fn)
+          PY
+          ls -lh dist/tamp-windows-x86_64.zip
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamp-windows-x86_64
+          path: dist/tamp-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate and verify SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in tamp-macos-arm64.zip tamp-linux-x86_64.tar.gz tamp-windows-x86_64.zip; do
+            test -s "$f"
+          done
+          sha256sum tamp-macos-arm64.zip tamp-linux-x86_64.tar.gz tamp-windows-x86_64.zip > checksums.txt
+          sha256sum -c checksums.txt
+          cat checksums.txt
+          ls -lh
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamp-release-bundle
+          path: |
+            dist/tamp-macos-arm64.zip
+            dist/tamp-linux-x86_64.tar.gz
+            dist/tamp-windows-x86_64.zip
+            dist/checksums.txt
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+
+          cat > release-notes.md << EOF
+          ## Tamp ${TAG}
+
+          轻量级原生跨平台文本编辑器，基于纯 **Sidra** 与 **Carafe** GPU 引擎打造，专为大文件编辑、日志实时过滤、双端 Diff 与结构化数据浏览设计。
+          Lightweight native cross-platform text editor written in pure **Sidra** and powered by the **Carafe** GPU UI engine, built for multi-GB editing, live log filtering, side-by-side diff, and structured data inspection.
+
+          ### 核心特性 / Highlights
+          - **GB 级 `SumTree` 引擎 / GB-Scale `SumTree` Engine**：零拷贝 `mmap`、SIMD 索引、流式原子保存（`<4MB` 内存增量）、O(1) 结构共享撤销/重做，70 个 Z3 形式化验证内核（109 obligations, 0 orphan）。
+          - **10GB 实时可编辑过滤透镜 + `tail -f` / Editable Live Filter Lens + `tail -f`**：多线程 SIMD 字面量与线性 Thompson NFA 正则检索（无 ReDoS）、零拷贝投影直接编辑写回并支持单步撤销、无跳动历史浏览。
+          - **双 GB 级 120Hz 实时分屏 Diff / Dual-GB 120Hz Side-by-Side Diff**：并行行级 xxHash64 指纹、自适应 Histogram Diff、未变更上下文折叠、视口行内差异高亮与原位编辑增量重算。
+          - **500MB 单行压缩 JSON 虚拟树与零拷贝格式化 / Zero-AST SIMD JSON Tape & Virtual Pretty-Print**：不改写源文件字节即可虚拟格式化与 O(1) 折叠，支持 JSON / YAML / TOML 结构化视图。
+          - **80/20 Vim 模式、100k+ 多光标与 120Hz 矢量缩略图 / Vim Mode, 100k+ Multi-Select & 120Hz Minimap**。
+
+          ### 下载制品 / Downloads
+          | Platform | Archive | Notes |
+          | --- | --- | --- |
+          | macOS (Apple Silicon, macOS 14+) | \`tamp-macos-arm64.zip\` | \`Tamp.app\` (ad-hoc signed) |
+          | Linux (\`x86_64\`) | \`tamp-linux-x86_64.tar.gz\` | Native binary (requires X11, Cairo & Pango) |
+          | Windows (\`x86_64\`) | \`tamp-windows-x86_64.zip\` | \`tamp.exe\` (Direct3D 11 native) |
+          | Checksums | \`checksums.txt\` | SHA-256 verification |
+
+          ### 许可协议 / License
+          GNU Affero General Public License v3.0 (\`AGPL-3.0\`).
+          EOF
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "Tamp ${TAG}" --notes-file release-notes.md
+            gh release upload "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              dist/tamp-macos-arm64.zip \
+              dist/tamp-linux-x86_64.tar.gz \
+              dist/tamp-windows-x86_64.zip \
+              dist/checksums.txt \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              dist/tamp-macos-arm64.zip \
+              dist/tamp-linux-x86_64.tar.gz \
+              dist/tamp-windows-x86_64.zip \
+              dist/checksums.txt \
+              --title "Tamp ${TAG}" \
+              --notes-file release-notes.md
+          fi
