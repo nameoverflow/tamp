@@ -1,29 +1,31 @@
 // `tamp` Viewport-Virtualized Structured Tree View (`src/structured_view.sdr`)
-// Native JSON / YAML / TOML inspector with:
+// Wave 2B Zero-AST JSON Structural Tape + YAML / TOML Inspector:
 // - Strictly viewport-virtualized row canvas (`visibleLineRange` verified kernel)
+// - Zero-AST `JsonTape` mode for JSON (opens 100MB-500MB minified JSON instantaneously,
+//   materializing labels/summaries strictly for visible viewport rows!)
 // - Semantic type coloring (keys, strings, numbers, booleans, null, object/array counts)
 // - Breadcrumb path bar (`root.server.ports[0]`) + one-click Copy Path / Copy Value
-// - Real-time key/value search filter & Expand All / Collapse All
-// - Click any node to jump straight to its exact source line in the editor
+// - Real-time key/value search filter & Expand / Collapse
+// - Click any node to jump straight to its exact source byte offset (or line) in the editor
 // - Graceful `Ln:Col` error state when syntax is invalid
 
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
 use std.vec.{Vec, vecNew, vecLen, vecGet}
-use std.map.{Map, mapNew, mapInsert}
+use std.map.{Map, mapNew, mapInsert, mapClear}
 use std.str.intToStr
 use std.math.floor
 use carafe.geom.{Rect, rect, edgesZero, CursorPointer, clampFloat, maxFloat, roundInt}
 use carafe.color.{Color, hex, rgba}
-use carafe.text.{fontMono, fontSans, fontSansTabular}
+use carafe.text.{fontMono, fontSansTabular}
 use carafe.paint.{Painter, drawFillRect, drawQuad, drawTextRunEx}
 use carafe.async.copyText
 use carafe.reactive.Env
-use carafe.dsl.{Build, col, row, text, spacer, emptyBox, switchView, canvas}
+use carafe.dsl.{Build, col, row, text, emptyBox, switchView, canvas}
 use carafe.tree.{nodeEnsureOwner, markNodePaintDirty}
 use carafe.view.{
-    View, withNode, fill, fillW, growW, growH, width, height, padXY, padTRBL, gap,
-    alignMid, justifyBetween, bg, hoverBg, borderTRBL, radius, size, weight, mono, tabularNums,
+    View, withNode, fill, fillW, growW, growH, padXY, padTRBL, gap,
+    alignMid, bg, hoverBg, borderTRBL, radius, size, weight, mono,
     ink, noWrap, maxLines, cursor, onClick, onDrag, onDoubleTap, onWheel, testId
 }
 use carafe.signal.{Signal, signal, get, set, peek, effect, withOwner}
@@ -32,24 +34,38 @@ use carafe_ui.icon.{icon, iconSize, iconCopy, iconChevronsUpDown, iconChevronsDo
 use carafe_ui.ui.{IntoView, intoView, searchField, fieldStyle, fieldHeight, fieldFontSize, clearable, iconButton, iconBtnDim, iconBtnIconSize}
 use carafe_ui.theme.FieldSubtle
 use tamp.buffer_kernel.{visibleLineRange, clampScrollOffset, clampLineIndex}
+use tamp.buffer.{TextBuffer, bufLen, bufText, bufLineCount, bufOffsetToLineCol}
+use tamp.highlight.LineHighlightCache
+use tamp.json_tape.{
+    JsonTape, VirtualPrettyState, vpSyncTape, vpLastError, tapeLen, tapeCollectChildrenVec,
+    tapeTagAt, tapeIsContainerOpenTag
+}
 use tamp.structured.{
-    StructuredFormat, formatLabel, SValKind, SKObj, SKArr, SKStr, SKNum, SKBool, SKNull,
-    SNode, SParseError, FlatTreeRow,
-    parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
+    StructuredFormat, FmtJson, FmtNone, formatLabel,
+    SValKind, SKObj, SKArr, SKStr, SKNum, SKBool, SKNull,
+    SNode, SParseError, FlatTreeRow, TapeTreeRow,
+    parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes,
+    flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
 }
 
 pub data StructuredViewState {
     parsedVersion: Cell Int,
     parsedFormat: Cell StructuredFormat,
+    isTapeMode: Cell Bool,
+    activeTape: Cell (Option JsonTape),
     treeResult: Cell (Result SNode SParseError),
+    tapeErr: Cell (Option SParseError),
     expanded: Cell (Map Int Bool),
+    childCountCache: Cell (Map Int Int),
     filterQuery: Signal String,
     flatRows: Cell (Vec FlatTreeRow),
+    tapeRows: Cell (Vec TapeTreeRow),
     flatFilterSnap: Cell String,
     selectedNodeId: Signal Int,
     selectedPath: Signal String,
     selectedValue: Signal String,
     selectedLine: Signal Int,
+    selectedByteOff: Signal Int,
     totalNodeCount: Signal Int,
     scrollY: Cell Float,
     lastRect: Cell Rect,
@@ -58,16 +74,22 @@ pub data StructuredViewState {
 
 pub def structuredStateNew(): StructuredViewState = StructuredViewState {
     parsedVersion: cell (-1),
-    parsedFormat: cell tamp.structured.FmtNone,
+    parsedFormat: cell FmtNone,
+    isTapeMode: cell false,
+    activeTape: cell None,
     treeResult: cell Err(SParseError { line: 1, col: 1, message: "not parsed" }),
+    tapeErr: cell None,
     expanded: cell mapNew(),
+    childCountCache: cell mapNew(),
     filterQuery: signal(""),
     flatRows: cell vecNew(),
+    tapeRows: cell vecNew(),
     flatFilterSnap: cell "",
     selectedNodeId: signal(-1),
     selectedPath: signal("root"),
     selectedValue: signal(""),
     selectedLine: signal(1),
+    selectedByteOff: signal(0),
     totalNodeCount: signal(0),
     scrollY: cell 0.0,
     lastRect: cell rect(0.0, 0.0, 480.0, 600.0),
@@ -78,70 +100,165 @@ def bumpTreePaint(st: StructuredViewState): Void = {
     set(st.paintTick, peek(st.paintTick) + 1)
 }
 
-def rebuildFlatRows(st: StructuredViewState): Void = {
+def clampTreeScroll(st: StructuredViewState, rowCount: Int): Void = {
+    let rowH = 26;
+    let r = @(st.lastRect);
+    let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
+    let totalH = rowCount * rowH + 16;
+    st.scrollY <- intToFloat(clampScrollOffset(roundInt(@(st.scrollY)), totalH, vpH))
+}
+
+def rebuildFlatRows(st: StructuredViewState, buf: TextBuffer): Void = {
     let q = peek(st.filterQuery);
     st.flatFilterSnap <- q;
-    match @(st.treeResult) {
-        Ok(root) -> {
-            let rows = flattenStructuredTree(root, @(st.expanded), q);
-            st.flatRows <- rows;
-            let rowH = 26;
-            let r = @(st.lastRect);
-            let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
-            let totalH = vecLen(rows) * rowH + 16;
-            st.scrollY <- intToFloat(clampScrollOffset(roundInt(@(st.scrollY)), totalH, vpH));
-            bumpTreePaint(st)
-        },
-        Err(_) -> {
-            st.flatRows <- vecNew();
-            bumpTreePaint(st)
-        },
+    if (@(st.isTapeMode)) {
+        match @(st.activeTape) {
+            Some(t) -> {
+                let rows = flattenTapeTree(t, buf, @(st.expanded), q);
+                st.tapeRows <- rows;
+                clampTreeScroll(st, vecLen(rows));
+                bumpTreePaint(st)
+            },
+            None -> {
+                st.tapeRows <- vecNew();
+                bumpTreePaint(st)
+            },
+        }
+    } else {
+        match @(st.treeResult) {
+            Ok(root) -> {
+                let rows = flattenStructuredTree(root, @(st.expanded), q);
+                st.flatRows <- rows;
+                clampTreeScroll(st, vecLen(rows));
+                bumpTreePaint(st)
+            },
+            Err(_) -> {
+                st.flatRows <- vecNew();
+                bumpTreePaint(st)
+            },
+        }
     }
 }
 
-/// Ensure structured parse & flattened row list are up to date for `(docVersion, fmt)`.
-pub def syncStructuredState(
+/// Zero-AST JSON Tape + YAML/TOML structured state sync (shares `JsonTape` with Virtual Pretty-Print!).
+pub def syncStructuredStateBuf(
     st: StructuredViewState,
+    buf: TextBuffer,
     docVersion: Int,
     fmt: StructuredFormat,
-    srcFn: () -> String
+    vpPretty: VirtualPrettyState,
+    hlCache: LineHighlightCache
 ): Void = {
     let q = peek(st.filterQuery);
     if (@(st.parsedVersion) != docVersion || @(st.parsedFormat) != fmt) {
-        let res = parseStructured(fmt, srcFn());
         st.parsedVersion <- docVersion;
         st.parsedFormat <- fmt;
-        st.treeResult <- res;
-        match res {
-            Ok(root) -> {
-                set(st.totalNodeCount, countStructuredNodes(root));
-                set(st.selectedPath, root.path);
-                set(st.selectedLine, root.line)
-            },
-            Err(_) -> {
-                set(st.totalNodeCount, 0)
-            },
-        };
-        rebuildFlatRows(st)
+        st.childCountCache <- mapNew();
+        if (fmt == FmtJson) {
+            st.isTapeMode <- true;
+            match vpSyncTape(vpPretty, buf, hlCache, "json") {
+                Some(t) -> {
+                    st.activeTape <- Some(t);
+                    st.tapeErr <- None;
+                    set(st.totalNodeCount, tapeLen(t));
+                    set(st.selectedPath, "root");
+                    set(st.selectedLine, 1);
+                    set(st.selectedByteOff, 0);
+                    rebuildFlatRows(st, buf)
+                },
+                None -> {
+                    st.activeTape <- None;
+                    let pe = match vpLastError(vpPretty) {
+                        Some(te) -> {
+                            let (ln0, col0) = bufOffsetToLineCol(buf, te.offset);
+                            SParseError { line: ln0 + 1, col: col0 + 1, message: te.message }
+                        },
+                        None -> SParseError { line: 1, col: 1, message: "invalid JSON syntax" },
+                    };
+                    st.tapeErr <- Some(pe);
+                    set(st.totalNodeCount, 0);
+                    st.tapeRows <- vecNew();
+                    bumpTreePaint(st)
+                },
+            }
+        } else {
+            st.isTapeMode <- false;
+            st.activeTape <- None;
+            st.tapeErr <- None;
+            let src = if (bufLen(buf) <= 16777216) bufText(buf)
+                      else "# File exceeds 16MB YAML/TOML structured-view cap";
+            let res = parseStructured(fmt, src);
+            st.treeResult <- res;
+            match res {
+                Ok(root) -> {
+                    set(st.totalNodeCount, countStructuredNodes(root));
+                    set(st.selectedPath, root.path);
+                    set(st.selectedLine, root.line)
+                },
+                Err(_) -> set(st.totalNodeCount, 0),
+            };
+            rebuildFlatRows(st, buf)
+        }
     } else if (@(st.flatFilterSnap) != q) {
-        rebuildFlatRows(st)
+        rebuildFlatRows(st, buf)
     }
 }
 
-def toggleNodeExpand(st: StructuredViewState, rowItem: FlatTreeRow): Void = {
+def toggleFlatNodeExpand(st: StructuredViewState, buf: TextBuffer, rowItem: FlatTreeRow): Void = {
     if (rowItem.hasChildren) {
         mapInsert(@(st.expanded), rowItem.nodeId, !rowItem.isExpanded);
-        rebuildFlatRows(st)
+        rebuildFlatRows(st, buf)
     }
 }
 
-def setAllExpanded(st: StructuredViewState, flag: Bool): Void = {
-    match @(st.treeResult) {
-        Ok(root) -> {
-            st.expanded <- setAllStructuredExpanded(root, flag);
-            rebuildFlatRows(st)
-        },
-        Err(_) -> (),
+def toggleTapeNodeExpand(st: StructuredViewState, buf: TextBuffer, r: TapeTreeRow): Void = {
+    if (r.hasChildren) {
+        mapInsert(@(st.expanded), r.rowId, !r.isExpanded);
+        rebuildFlatRows(st, buf)
+    }
+}
+
+def setAllExpandedBuf(st: StructuredViewState, buf: TextBuffer, flag: Bool): Void = {
+    if (@(st.isTapeMode)) {
+        let m: Map Int Bool = mapNew();
+        mapInsert(m, 0, true);
+        if (flag) {
+            // Safe bounded expand for huge JSON files: expand root + up to 256 top-level children
+            match @(st.activeTape) {
+                Some(t) -> {
+                    let kids = tapeCollectChildrenVec(t, 0, 0, 256);
+                    let kn = vecLen(kids);
+                    let i = cell 0;
+                    while (@i < kn) {
+                        match vecGet(kids, @i) {
+                            Some(cIdx) if (tapeIsContainerOpenTag(tapeTagAt(t, cIdx))) -> mapInsert(m, cIdx, true),
+                            _ -> (),
+                        };
+                        i <- @i + 1
+                    }
+                },
+                None -> (),
+            }
+        };
+        st.expanded <- m;
+        rebuildFlatRows(st, buf)
+    } else {
+        match @(st.treeResult) {
+            Ok(root) -> {
+                st.expanded <- setAllStructuredExpanded(root, flag);
+                rebuildFlatRows(st, buf)
+            },
+            Err(_) -> (),
+        }
+    }
+}
+
+def formatCompactByteTag(off: Int): String = {
+    if (off < 1024) "@" + intToStr(off) + "B"
+    else if (off < 1048576) "@" + intToStr(off / 1024) + "K"
+    else {
+        let mb10 = (off * 10) / 1048576;
+        "@" + intToStr(mb10 / 10) + "." + intToStr(mb10 % 10) + "M"
     }
 }
 
@@ -154,7 +271,7 @@ def valKindColor(kind: SValKind, isDark: Bool): Color = match kind {
     SKNull -> if (isDark) hex(0xF87171) else hex(0xDC2626),
 }
 
-def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState): Void = {
+def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState, buf: TextBuffer): Void = {
     st.lastRect <- bounds;
     let th = peekTheme();
     let isDark = th.colors.isDark;
@@ -169,68 +286,126 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState): Void = {
 
     drawFillRect(p, bounds, bgCol);
 
-    let rows = @(st.flatRows);
-    let total = vecLen(rows);
     let rowH = 26.0;
     let rowHInt = 26;
     let sy = @(st.scrollY);
     let vpHInt = if (bounds.h > 0.0) roundInt(bounds.h) else 0;
-    let (firstRow, endRow) = visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, total, 2);
-
     let selId = peek(st.selectedNodeId);
     let keyFont = fontMono(12.5);
     let valFont = fontMono(12.5);
     let tagFont = fontSansTabular(11.0);
 
-    let i = cell firstRow;
-    while (@i < endRow) {
-        match vecGet(rows, @i) {
-            Some(r) -> {
-                let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
-                if (r.nodeId == selId) {
-                    drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
-                };
-                // Subtle indent guides
-                let d = cell 1;
-                while (@d <= r.depth) {
-                    let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
-                    drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
-                    d <- @d + 1
-                };
-                let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
-                // Expand/collapse indicator
-                if (r.hasChildren) {
-                    let glyph = if (r.isExpanded) "▾" else "▸";
-                    drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
-                };
-                let keyX = xBase + 16.0;
-                let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
-                let kc = if (isArrIdx) idxCol else keyCol;
-                let keyDisplay = r.key;
-                let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
-                drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, keyDisplay, false);
+    let totalRows = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
+    let (firstRow, endRow) = visibleLineRange(roundInt(maxFloat(sy - 6.0, 0.0)), vpHInt, rowHInt, totalRows, 2);
 
-                let sepX = keyX + keyW + 2.0;
-                drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+    if (@(st.isTapeMode)) {
+        match @(st.activeTape) {
+            Some(tape) -> {
+                let rows = @(st.tapeRows);
+                let cache = @(st.childCountCache);
+                let singleLine = bufLineCount(buf) <= 2;
+                let i = cell firstRow;
+                while (@i < endRow) {
+                    match vecGet(rows, @i) {
+                        Some(r) -> {
+                            let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
+                            if (r.rowId == selId) {
+                                drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                            };
+                            let dMax = if (r.depth > 20) 20 else r.depth;
+                            let d = cell 1;
+                            while (@d <= dMax) {
+                                let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
+                                drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
+                                d <- @d + 1
+                            };
+                            let xBase = bounds.x + 12.0 + intToFloat(dMax) * 16.0;
+                            if (r.hasChildren) {
+                                let glyph = if (r.isExpanded) "▾" else "▸";
+                                drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                            };
+                            let (keyDisplay, kind, summary, _) = tapeRowDisplayInfo(tape, buf, r, cache, 120);
+                            let keyX = xBase + 16.0;
+                            let isArrIdx = strLen(keyDisplay) > 0 && (strByteAt(keyDisplay, 0) & 255) == 91;
+                            let kc = if (isArrIdx) idxCol else keyCol;
+                            let keyW = intToFloat(strLen(keyDisplay)) * 7.6;
+                            drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 64.0, 40.0), keyFont, kc, keyDisplay, false);
 
-                let valX = sepX + 12.0;
-                let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
-                let vc = valKindColor(r.kind, isDark);
-                let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
-                drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+                            let sepX = keyX + keyW + 2.0;
+                            drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
 
-                // Quiet right-aligned source line tag `L12`
-                let lineTag = "L" + intToStr(r.line);
-                let tagW = intToFloat(strLen(lineTag)) * 6.5;
-                drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
+                            let valX = sepX + 12.0;
+                            let maxValW = maxFloat(bounds.x + bounds.w - valX - 60.0, 20.0);
+                            let vc = valKindColor(kind, isDark);
+                            let sumDisplay = if (strLen(summary) > 120) strSlice(summary, 0, 117) + "..." else summary;
+                            drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+
+                            let locTag = if (r.isBucket) ""
+                                         else if (singleLine) formatCompactByteTag(r.srcByteOffset)
+                                         else {
+                                             let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
+                                             "L" + intToStr(ln0 + 1)
+                                         };
+                            if (strLen(locTag) > 0) {
+                                let tagW = intToFloat(strLen(locTag)) * 6.5;
+                                drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, locTag, false)
+                            }
+                        },
+                        None -> (),
+                    };
+                    i <- @i + 1
+                }
             },
             None -> (),
-        };
-        i <- @i + 1
+        }
+    } else {
+        let rows = @(st.flatRows);
+        let i = cell firstRow;
+        while (@i < endRow) {
+            match vecGet(rows, @i) {
+                Some(r) -> {
+                    let y = bounds.y + 6.0 + intToFloat(@i) * rowH - sy;
+                    if (r.nodeId == selId) {
+                        drawFillRect(p, rect(bounds.x, y, bounds.w, rowH), selBg)
+                    };
+                    let d = cell 1;
+                    while (@d <= r.depth) {
+                        let gx = bounds.x + 12.0 + intToFloat(@d - 1) * 16.0 + 5.0;
+                        drawFillRect(p, rect(gx, y, 1.0, rowH), guideCol);
+                        d <- @d + 1
+                    };
+                    let xBase = bounds.x + 12.0 + intToFloat(r.depth) * 16.0;
+                    if (r.hasChildren) {
+                        let glyph = if (r.isExpanded) "▾" else "▸";
+                        drawTextRunEx(p, xBase, y + 6.0, 16.0, tagFont, chevCol, glyph, false)
+                    };
+                    let keyX = xBase + 16.0;
+                    let isArrIdx = strLen(r.key) > 0 && (strByteAt(r.key, 0) & 255) == 91;
+                    let kc = if (isArrIdx) idxCol else keyCol;
+                    let keyW = intToFloat(strLen(r.key)) * 7.6;
+                    drawTextRunEx(p, keyX, y + 5.5, maxFloat(bounds.w - (keyX - bounds.x) - 56.0, 40.0), keyFont, kc, r.key, false);
+
+                    let sepX = keyX + keyW + 2.0;
+                    drawTextRunEx(p, sepX, y + 5.5, 16.0, keyFont, colonCol, ":", false);
+
+                    let valX = sepX + 12.0;
+                    let maxValW = maxFloat(bounds.x + bounds.w - valX - 52.0, 20.0);
+                    let vc = valKindColor(r.kind, isDark);
+                    let sumDisplay = if (strLen(r.summary) > 120) strSlice(r.summary, 0, 117) + "..." else r.summary;
+                    drawTextRunEx(p, valX, y + 5.5, maxValW, valFont, vc, sumDisplay, false);
+
+                    let lineTag = "L" + intToStr(r.line);
+                    let tagW = intToFloat(strLen(lineTag)) * 6.5;
+                    drawTextRunEx(p, bounds.x + bounds.w - tagW - 14.0, y + 6.5, tagW + 10.0, tagFont, lineTagCol, lineTag, false)
+                },
+                None -> (),
+            };
+            i <- @i + 1
+        }
     };
 
     // Minimalist scrollbar thumb
-    let totalH = intToFloat(total) * rowH + 16.0;
+    let totalH = intToFloat(totalRows) * rowH + 16.0;
     if (totalH > bounds.h && bounds.h > 32.0) {
         let trackH = bounds.h - 12.0;
         let ratio = clampFloat(bounds.h / totalH, 0.05, 1.0);
@@ -243,13 +418,24 @@ def paintTreeCanvas(p: Painter, bounds: Rect, st: StructuredViewState): Void = {
     }
 }
 
+def currentParseError(st: StructuredViewState): Option SParseError =
+    if (@(st.isTapeMode)) @(st.tapeErr)
+    else match @(st.treeResult) {
+        Err(e) -> Some(e),
+        Ok(_) -> None,
+    }
+
 /// Build the full Structured View panel (header toolbar + filter + breadcrumb + virtualized tree or error state).
+/// Uses Zero-AST `JsonTape` for JSON (instant 100MB-500MB open) and AST inspector for YAML/TOML.
 pub def structuredPanelView(
     stFn: () -> StructuredViewState,
+    bufFn: () -> TextBuffer,
+    vpPrettyFn: () -> VirtualPrettyState,
+    hlCacheFn: () -> LineHighlightCache,
     fmtFn: () -> StructuredFormat,
     docVersionFn: () -> Int,
-    srcFn: () -> String,
     onJumpLine: (Int) -> Void,
+    onJumpByte: (Int) -> Void,
     onNotify: (String) -> Void
 ): View / {Build, Env} = {
     col([
@@ -262,11 +448,11 @@ pub def structuredPanelView(
                 |> clearable
                 |> intoView
                 |> growW(1.0),
-            iconButton(iconChevronsUpDown(), () -> setAllExpanded(stFn(), true))
+            iconButton(iconChevronsUpDown(), () -> setAllExpandedBuf(stFn(), bufFn(), true))
                 |> iconBtnDim(26.0)
                 |> iconBtnIconSize(13.0)
                 |> intoView,
-            iconButton(iconChevronsDownUp(), () -> setAllExpanded(stFn(), false))
+            iconButton(iconChevronsDownUp(), () -> setAllExpandedBuf(stFn(), bufFn(), false))
                 |> iconBtnDim(26.0)
                 |> iconBtnIconSize(13.0)
                 |> intoView,
@@ -329,18 +515,19 @@ pub def structuredPanelView(
                 let st = stFn();
                 let _ = get(st.filterQuery);
                 let _ = get(st.paintTick);
-                let _ = docVersionFn();
-                syncStructuredState(st, docVersionFn(), fmtFn(), srcFn);
-                match @(st.treeResult) {
-                    Ok(_) -> 0,
-                    Err(_) -> 1,
+                let ver = docVersionFn();
+                syncStructuredStateBuf(st, bufFn(), ver, fmtFn(), vpPrettyFn(), hlCacheFn());
+                match currentParseError(st) {
+                    None -> 0,
+                    Some(_) -> 1,
                 }
             },
             mode -> if (mode == 0) {
                 let cv = canvas((p, bounds) -> {
                     let st = stFn();
-                    syncStructuredState(st, docVersionFn(), fmtFn(), srcFn);
-                    paintTreeCanvas(p, bounds, st)
+                    let buf = bufFn();
+                    syncStructuredStateBuf(st, buf, docVersionFn(), fmtFn(), vpPrettyFn(), hlCacheFn());
+                    paintTreeCanvas(p, bounds, st, buf)
                 });
                 withNode(cv, n -> {
                     let own = nodeEnsureOwner(n);
@@ -361,26 +548,56 @@ pub def structuredPanelView(
                     |> onDrag(
                         (lx, ly) -> {
                             let st = stFn();
-                            let rows = @(st.flatRows);
-                            let n = vecLen(rows);
-                            if (n > 0) {
-                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                                let idx = clampLineIndex(rawIdx, n);
-                                match vecGet(rows, idx) {
-                                    Some(r) -> {
-                                        set(st.selectedNodeId, r.nodeId);
-                                        set(st.selectedPath, r.path);
-                                        set(st.selectedValue, r.rawValue);
-                                        set(st.selectedLine, r.line);
-                                        let chevEnd = 12.0 + intToFloat(r.depth) * 16.0 + 18.0;
-                                        if (r.hasChildren && lx <= chevEnd) {
-                                            toggleNodeExpand(st, r)
-                                        } else {
-                                            onJumpLine(r.line);
-                                            bumpTreePaint(st)
-                                        }
-                                    },
-                                    None -> (),
+                            let buf = bufFn();
+                            if (@(st.isTapeMode)) {
+                                let rows = @(st.tapeRows);
+                                let n = vecLen(rows);
+                                if (n > 0) {
+                                    let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                                    let idx = clampLineIndex(rawIdx, n);
+                                    match (vecGet(rows, idx), @(st.activeTape)) {
+                                        (Some(r), Some(tape)) -> {
+                                            set(st.selectedNodeId, r.rowId);
+                                            let chevEnd = 12.0 + intToFloat(if (r.depth > 20) 20 else r.depth) * 16.0 + 18.0;
+                                            if (r.isBucket || (r.hasChildren && lx <= chevEnd)) {
+                                                toggleTapeNodeExpand(st, buf, r)
+                                            } else {
+                                                let path = tapeBuildBreadcrumbPath(tape, buf, r.tapeIdx);
+                                                let (_, _, _, rawVal) = tapeRowDisplayInfo(tape, buf, r, @(st.childCountCache), 4096);
+                                                let (ln0, _) = bufOffsetToLineCol(buf, r.srcByteOffset);
+                                                set(st.selectedPath, path);
+                                                set(st.selectedValue, rawVal);
+                                                set(st.selectedLine, ln0 + 1);
+                                                set(st.selectedByteOff, r.srcByteOffset);
+                                                onJumpByte(r.srcByteOffset);
+                                                bumpTreePaint(st)
+                                            }
+                                        },
+                                        _ -> (),
+                                    }
+                                }
+                            } else {
+                                let rows = @(st.flatRows);
+                                let n = vecLen(rows);
+                                if (n > 0) {
+                                    let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                                    let idx = clampLineIndex(rawIdx, n);
+                                    match vecGet(rows, idx) {
+                                        Some(r) -> {
+                                            set(st.selectedNodeId, r.nodeId);
+                                            set(st.selectedPath, r.path);
+                                            set(st.selectedValue, r.rawValue);
+                                            set(st.selectedLine, r.line);
+                                            let chevEnd = 12.0 + intToFloat(r.depth) * 16.0 + 18.0;
+                                            if (r.hasChildren && lx <= chevEnd) {
+                                                toggleFlatNodeExpand(st, buf, r)
+                                            } else {
+                                                onJumpLine(r.line);
+                                                bumpTreePaint(st)
+                                            }
+                                        },
+                                        None -> (),
+                                    }
                                 }
                             }
                         },
@@ -388,14 +605,28 @@ pub def structuredPanelView(
                     )
                     |> onDoubleTap((_, ly) -> {
                         let st = stFn();
-                        let rows = @(st.flatRows);
-                        let n = vecLen(rows);
-                        if (n > 0) {
-                            let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
-                            let idx = clampLineIndex(rawIdx, n);
-                            match vecGet(rows, idx) {
-                                Some(r) -> toggleNodeExpand(st, r),
-                                None -> (),
+                        let buf = bufFn();
+                        if (@(st.isTapeMode)) {
+                            let rows = @(st.tapeRows);
+                            let n = vecLen(rows);
+                            if (n > 0) {
+                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                                let idx = clampLineIndex(rawIdx, n);
+                                match vecGet(rows, idx) {
+                                    Some(r) -> toggleTapeNodeExpand(st, buf, r),
+                                    None -> (),
+                                }
+                            }
+                        } else {
+                            let rows = @(st.flatRows);
+                            let n = vecLen(rows);
+                            if (n > 0) {
+                                let rawIdx = roundInt(floor((ly + @(st.scrollY) - 6.0) / 26.0));
+                                let idx = clampLineIndex(rawIdx, n);
+                                match vecGet(rows, idx) {
+                                    Some(r) -> toggleFlatNodeExpand(st, buf, r),
+                                    None -> (),
+                                }
                             }
                         }
                     })
@@ -403,7 +634,8 @@ pub def structuredPanelView(
                         let st = stFn();
                         let r = @(st.lastRect);
                         let vpH = if (r.h > 1.0) roundInt(r.h) else 500;
-                        let totalH = vecLen(@(st.flatRows)) * 26 + 16;
+                        let total = if (@(st.isTapeMode)) vecLen(@(st.tapeRows)) else vecLen(@(st.flatRows));
+                        let totalH = total * 26 + 16;
                         let next = clampScrollOffset(roundInt(@(st.scrollY) + dy), totalH, vpH);
                         st.scrollY <- intToFloat(next);
                         bumpTreePaint(st);
@@ -419,9 +651,9 @@ pub def structuredPanelView(
                             |> weight(600)
                             |> ink(T.ink),
                     ]) |> gap(8.0) |> alignMid,
-                    text(() -> match @((stFn()).treeResult) {
-                        Err(e) -> "Line " + intToStr(e.line) + ", Col " + intToStr(e.col) + " — " + e.message,
-                        Ok(_) -> "",
+                    text(() -> match currentParseError(stFn()) {
+                        Some(e) -> "Line " + intToStr(e.line) + ", Col " + intToStr(e.col) + " — " + e.message,
+                        None -> "",
                     })
                         |> size(12.5)
                         |> mono
@@ -439,9 +671,9 @@ pub def structuredPanelView(
                         |> radius(5.0)
                         |> hoverBg(T.surfaceHover)
                         |> cursor(CursorPointer)
-                        |> onClick(() -> match @((stFn()).treeResult) {
-                            Err(e) -> onJumpLine(e.line),
-                            Ok(_) -> (),
+                        |> onClick(() -> match currentParseError(stFn()) {
+                            Some(e) -> onJumpLine(e.line),
+                            None -> (),
                         }),
                 ])
                     |> fill

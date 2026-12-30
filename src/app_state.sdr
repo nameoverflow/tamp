@@ -37,9 +37,15 @@ use tamp.structured.{
     StructuredFormat, FmtJson, FmtYaml, FmtToml, FmtNone, detectStructuredFormat
 }
 use tamp.highlight.{LineHighlightCache, lineHighlightCacheNew, detectLanguage}
+use tamp.json_tape.{
+    VirtualPrettyState, virtualPrettyStateNew, vpIsActive, vpCurrentTape, vpSyncTape,
+    vpDisplayLineCount, vpFoldTopLevelChildren, vpUnfoldAll,
+    vpSrcByteToDisplayLineCol, vpDisplayPointToSrcByte, bufSaveFormattedJsonStreamingAtomic
+}
 use tamp.editor_view.{
     EditorViewport, editorViewportNew, editorBumpPaint, editorEnsureCaretVisible,
-    editorRevealLineCentered, editorViewportLineCount
+    editorEnsureCaretVisibleEx, editorRevealLineCentered, editorRevealByteCentered,
+    editorViewportLineCount
 }
 use tamp.structured_view.{StructuredViewState, structuredStateNew}
 
@@ -64,6 +70,7 @@ pub data TabDoc {
     viewMode: Signal ViewMode,
     buf: TextBuffer,
     vp: EditorViewport,
+    vpPretty: VirtualPrettyState,
     hlCache: LineHighlightCache,
     structured: StructuredViewState,
     dirty: Signal Bool,
@@ -132,6 +139,7 @@ def makeTabDocWithBuf(id: Int, title: String, path: String, buf: TextBuffer): Ta
         viewMode: signal(ModeSource),
         buf: buf,
         vp: editorViewportNew(),
+        vpPretty: virtualPrettyStateNew(),
         hlCache: lineHighlightCacheNew(),
         structured: structuredStateNew(),
         dirty: signal(false),
@@ -258,6 +266,95 @@ pub def appToggleMinimap(app: AppState): Void = {
         Some(tab) -> editorBumpPaint(tab.vp),
         None -> (),
     }
+}
+
+/// Toggle zero-copy Virtual Pretty-Print mode (Raw <-> Virtual Pretty) on JSON documents
+/// without modifying a single byte of the underlying buffer!
+pub def appToggleVirtualPretty(app: AppState): Bool = match appActiveTab(app) {
+    None -> false,
+    Some(tab) -> {
+        let cur = peek(tab.vpPretty.enabled);
+        if (cur) {
+            set(tab.vpPretty.enabled, false);
+            tab.vp.scrollY <- 0.0;
+            tab.vp.scrollX <- 0.0;
+            editorBumpPaint(tab.vp);
+            appNotify(app, "Switched to Raw view (source untouched)");
+            false
+        } else {
+            if (peek(tab.lang) != "json") { set(tab.lang, "json") };
+            if (peek(tab.structuredFmt) != FmtJson) { set(tab.structuredFmt, FmtJson) };
+            match vpSyncTape(tab.vpPretty, tab.buf, tab.hlCache, "json") {
+                Some(_) -> {
+                    set(tab.vpPretty.enabled, true);
+                    tab.vp.scrollY <- 0.0;
+                    tab.vp.scrollX <- 0.0;
+                    editorEnsureCaretVisibleEx(tab.buf, tab.vp, tab.vpPretty);
+                    appNotifySuccess(app, "Virtual Pretty-Print enabled (" + intToStr(vpDisplayLineCount(tab.vpPretty)) + " virtual lines, 0 bytes modified)");
+                    true
+                },
+                None -> {
+                    appNotifyError(app, "Virtual Pretty-Print requires valid JSON");
+                    false
+                },
+            }
+        }
+    },
+}
+
+pub def appFoldJsonTopLevel(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        if (!peek(tab.vpPretty.enabled)) {
+            let _ = appToggleVirtualPretty(app);
+            ()
+        };
+        let n = vpFoldTopLevelChildren(tab.vpPretty);
+        editorBumpPaint(tab.vp);
+        appNotify(app, "Folded " + intToStr(n) + " top-level JSON containers")
+    },
+}
+
+pub def appUnfoldJsonAll(app: AppState): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        vpUnfoldAll(tab.vpPretty);
+        editorBumpPaint(tab.vp);
+        appNotify(app, "Unfolded all JSON containers")
+    },
+}
+
+/// Stream-save the active JSON document formatted (2-space indented, <128KB peak RAM delta).
+/// Normal `Cmd/Ctrl+S` (`appSaveActive`) saves the buffer as-is, preserving minified compressed format!
+pub def appSaveFormattedJson(app: AppState): Bool = match appActiveTab(app) {
+    None -> false,
+    Some(tab) -> {
+        let p = peek(tab.filePath);
+        if (strLen(p) == 0) {
+            appNotifyError(app, "Save the file with a path first (Cmd/Ctrl+S)");
+            false
+        } else {
+            match bufSaveFormattedJsonStreamingAtomic(tab.buf, p) {
+                Err(msg) -> {
+                    appNotifyError(app, "Formatted save failed: " + msg);
+                    false
+                },
+                Ok(_) -> {
+                    let _ = setEq(tab.dirty, false);
+                    appNotifySuccess(app, "Saved formatted JSON to " + peek(tab.title));
+                    true
+                },
+            }
+        }
+    },
+}
+
+pub def appJumpToByte(app: AppState, byteOff: Int, flashHighlight: Bool): Void = match appActiveTab(app) {
+    None -> (),
+    Some(tab) -> {
+        editorRevealByteCentered(tab.buf, tab.vp, tab.vpPretty, byteOff, flashHighlight);
+        appSyncTabMetrics(app, tab)
+    },
 }
 
 pub def appSelectNextOccurrence(app: AppState): Void = match appActiveTab(app) {
@@ -631,10 +728,15 @@ pub def appHandleGlobalShortcut(app: AppState, key: String, shift: Bool, ctrlOnl
         true
     } else if (key == "p" || key == "P") {
         app.chordCmdK <- false;
-        let next = !peek(app.paletteOpen);
-        set(app.paletteOpen, next);
-        app.editorActive <- !next;
-        true
+        if (shift) {
+            let _ = appToggleVirtualPretty(app);
+            true
+        } else {
+            let next = !peek(app.paletteOpen);
+            set(app.paletteOpen, next);
+            app.editorActive <- !next;
+            true
+        }
     } else if (key == "f" || key == "F") {
         app.chordCmdK <- false;
         appOpenFind(app);
@@ -779,10 +881,35 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                     bufMoveRight(buf, shift);
                     true
                 } else if (key == "ArrowUp") {
-                    bufMoveVertical(buf, -1, shift);
+                    if (vpIsActive(tab.vpPretty)) {
+                        match vpCurrentTape(tab.vpPretty) {
+                            Some(tape) -> {
+                                let (dl, dc) = vpSrcByteToDisplayLineCol(tab.vpPretty, tape, bufCursor(buf));
+                                let targetL = if (dl > 0) dl - 1 else 0;
+                                let off = vpDisplayPointToSrcByte(tab.vpPretty, tape, buf, targetL, dc);
+                                bufSetSelection(buf, if (shift) bufCursor(buf) else off, off)
+                            },
+                            None -> bufMoveVertical(buf, -1, shift),
+                        }
+                    } else {
+                        bufMoveVertical(buf, -1, shift)
+                    };
                     true
                 } else if (key == "ArrowDown") {
-                    bufMoveVertical(buf, 1, shift);
+                    if (vpIsActive(tab.vpPretty)) {
+                        match vpCurrentTape(tab.vpPretty) {
+                            Some(tape) -> {
+                                let lc = vpDisplayLineCount(tab.vpPretty);
+                                let (dl, dc) = vpSrcByteToDisplayLineCol(tab.vpPretty, tape, bufCursor(buf));
+                                let targetL = if (dl + 1 < lc) dl + 1 else lc - 1;
+                                let off = vpDisplayPointToSrcByte(tab.vpPretty, tape, buf, targetL, dc);
+                                bufSetSelection(buf, if (shift) bufCursor(buf) else off, off)
+                            },
+                            None -> bufMoveVertical(buf, 1, shift),
+                        }
+                    } else {
+                        bufMoveVertical(buf, 1, shift)
+                    };
                     true
                 } else if (key == "Home") {
                     bufMoveHome(buf, shift);
@@ -791,10 +918,35 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                     bufMoveEnd(buf, shift);
                     true
                 } else if (key == "PageUp" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 172)) {
-                    bufMoveVertical(buf, -24, shift);
+                    if (vpIsActive(tab.vpPretty)) {
+                        match vpCurrentTape(tab.vpPretty) {
+                            Some(tape) -> {
+                                let (dl, dc) = vpSrcByteToDisplayLineCol(tab.vpPretty, tape, bufCursor(buf));
+                                let targetL = if (dl > 24) dl - 24 else 0;
+                                let off = vpDisplayPointToSrcByte(tab.vpPretty, tape, buf, targetL, dc);
+                                bufSetSelection(buf, off, off)
+                            },
+                            None -> bufMoveVertical(buf, -24, shift),
+                        }
+                    } else {
+                        bufMoveVertical(buf, -24, shift)
+                    };
                     true
                 } else if (key == "PageDown" || (strLen(key) == 3 && (strByteAt(key, 0) & 255) == 239 && (strByteAt(key, 1) & 255) == 156 && (strByteAt(key, 2) & 255) == 173)) {
-                    bufMoveVertical(buf, 24, shift);
+                    if (vpIsActive(tab.vpPretty)) {
+                        match vpCurrentTape(tab.vpPretty) {
+                            Some(tape) -> {
+                                let lc = vpDisplayLineCount(tab.vpPretty);
+                                let (dl, dc) = vpSrcByteToDisplayLineCol(tab.vpPretty, tape, bufCursor(buf));
+                                let targetL = if (dl + 24 < lc) dl + 24 else lc - 1;
+                                let off = vpDisplayPointToSrcByte(tab.vpPretty, tape, buf, targetL, dc);
+                                bufSetSelection(buf, off, off)
+                            },
+                            None -> bufMoveVertical(buf, 24, shift),
+                        }
+                    } else {
+                        bufMoveVertical(buf, 24, shift)
+                    };
                     true
                 } else if (key == "F3") {
                     appFindNext(app, if (shift) -1 else 1);
@@ -802,7 +954,7 @@ pub def appHandleEditorKeyEx(app: AppState, key: String, shift: Bool, ctrlOnly: 
                 } else false;
 
                 if (handled) {
-                    editorEnsureCaretVisible(buf, tab.vp);
+                    editorEnsureCaretVisibleEx(buf, tab.vp, tab.vpPretty);
                     appSyncTabMetrics(app, tab)
                 };
                 handled
@@ -826,7 +978,7 @@ pub def appHandleEditorText(app: AppState, txt: String): Void = {
                 bufSetPreedit(tab.buf, "");
                 bufInsertText(tab.buf, txt);
                 vimRecordInsertText(app.vim, txt);
-                editorEnsureCaretVisible(tab.buf, tab.vp);
+                editorEnsureCaretVisibleEx(tab.buf, tab.vp, tab.vpPretty);
                 appSyncTabMetrics(app, tab)
             },
             None -> (),
@@ -861,7 +1013,7 @@ pub def appHandleEditorCommit(app: AppState, committed: String): Void = {
                 tab.vp.highlightLine <- -1;
                 bufInsertText(tab.buf, committed);
                 vimRecordInsertText(app.vim, committed);
-                editorEnsureCaretVisible(tab.buf, tab.vp);
+                editorEnsureCaretVisibleEx(tab.buf, tab.vp, tab.vpPretty);
                 appSyncTabMetrics(app, tab)
             } else {
                 editorBumpPaint(tab.vp)

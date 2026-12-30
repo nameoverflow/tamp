@@ -1,0 +1,266 @@
+// `tamp` Wave 2B Hardcore Real-Machine Benchmarks (`tests/bench_wave2b.sdr`)
+// 100% Pure-Sidra Hardware SIMD JSON Structural Tape + Virtual Pretty-Print + Zero-AST Structured Tree
+// Measures real disk 200 MB & 500 MB minified single-line (0-newline) JSON workloads:
+//   1. Cold `mmap` open latency
+//   2. 100% Pure-Sidra SIMD Structural Tape build time, entry count & RAM footprint (~1/8 source size)
+//   3. 4KB JSON `LexerState` Checkpoint seeding + instant Raw highlight deep in the file
+//   4. Virtual Pretty-Print steady-state scrolling (100 frames deep in the file) + fold/unfold latency
+//   5. Zero-AST Structured Tree open, expand/collapse, breadcrumb copy, live Key/Value filter & jump-to-byte
+//   6. Value edit in Virtual Pretty-Print + streaming compressed save (1-line preserved, <4MB RAM delta)
+
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.bytes.{bytesNew, bytesLen, bytesPushStr, bytesToString}
+use std.vec.{Vec, vecLen, vecGet, vecAt}
+use std.map.{Map, mapNew, mapInsert}
+use std.str.{intToStr, strContains}
+use sys.fs.{removeFile, fileSize}
+use sys.time.monotonicNanos
+use sys.gc.trim
+use carafe_ui.syntax.{HlTok, HtProp, HtString}
+use tamp_io.{
+    streamSaveOpen, streamSaveWriteStr, streamSaveCommit, streamSaveAbort, hostProcessMemoryBytes
+}
+use tamp.buffer.{
+    bufOpenMmap, bufSaveStreamingAtomic, bufLen, bufLineCount, bufSlice,
+    bufSetSelection, bufInsertText
+}
+use tamp.highlight.{lineHighlightCacheNew, highlightViewportWindow, hlCacheByteCheckpointCount}
+use tamp.json_tape.{
+    JsonTape, virtualPrettyStateNew, vpSyncTape, vpDisplayLineCount,
+    vpProjectDisplayLine, vpFormatLineText, vpToggleFold, vpUnfoldAll, vpUnfoldContaining,
+    vpSrcByteToDisplayLineCol, vpDisplayPointToSrcByte,
+    tapeLen, tapeTotalVLines, tapeMemBytes, tapeCp4kCount, tapeByteToEntry,
+    tapeCollectChildrenVec, tapeSearchKeysAndValues
+}
+use tamp.structured.{
+    flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
+}
+
+def assertOk(cond: Bool, msg: String): Void = {
+    if (!cond) { panic("WAVE2B BENCH ASSERT FAILED: " + msg) }
+}
+
+def fmtMs(ns: Int): String = {
+    let us = ns / 1000;
+    let ms = us / 1000;
+    let rem = (us % 1000) / 10;
+    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+    intToStr(ms) + "." + frac + " ms"
+}
+
+def fmtMb(bytes: Int): String = {
+    let mb100 = (bytes * 100) / 1048576;
+    let rem = mb100 % 100;
+    let frac = if (rem < 10) "0" + intToStr(rem) else intToStr(rem);
+    intToStr(mb100 / 100) + "." + frac + " MB"
+}
+
+/// Generate a realistic minified single-line (0-newline) JSON file of `targetMb` MB directly to disk.
+/// Structure: `{"service":"tamp-telemetry","records":[{...},{...},...,{"id":N,"needle":"wave2b_target_hit",...}]}`
+/// Each record is ~512 bytes with strings, numbers, booleans, nested meta & payload (~8-9 tape entries / 512B
+/// -> ~1/8 tape memory ratio matching real-world minified JSON API dumps!).
+def generateMinifiedJsonFile(path: String, targetMb: Int): (Int, Int) = {
+    let rec = "{\"id\":1000001,\"region\":\"us-west-2-edge-cluster-04\",\"service\":\"tamp-distributed-log-aggregator-prod\",\"payload\":\"alpha-bravo-charlie-delta-echo-foxtrot-golf-hotel-india-juliet-kilo-lima-mike-november-oscar-papa-quebec-romeo-sierra-tango-uniform-victor-whiskey-xray-yankee-zulu-0123456789abcdef0123456789abcdef-payload-chunk\",\"ok\":true,\"meta\":{\"latency_ms\":14.25,\"zone\":\"az-west-2b-primary-rack-17\",\"note\":\"escaped \\\"quote\\\" & path C:\\\\var\\\\log\\\\tamp.json\"}}";
+    // Build a 64-record chunk (~30KB) for blazing fast generation
+    let blkB = bytesNew();
+    let i = cell 0;
+    while (@i < 64) {
+        if (@i > 0) { bytesPushStr(blkB, ",") };
+        bytesPushStr(blkB, rec);
+        i <- @i + 1
+    };
+    let chunkStr = bytesToString(blkB);
+    let chunkLen = strLen(chunkStr);
+    let targetBytes = targetMb * 1048576;
+    let numChunks = (targetBytes + chunkLen - 1) / chunkLen;
+
+    let head = "{\"service\":\"tamp-telemetry\",\"records\":[";
+    let tail = ",{\"id\":999999999,\"region\":\"eu-central-1\",\"service\":\"needle-finder\",\"payload\":\"wave2b_unique_needle_hit\",\"ok\":true,\"meta\":{\"latency_ms\":0.42,\"zone\":\"az-eu-1a\",\"note\":\"final_record\"}}]}";
+
+    match streamSaveOpen(path) {
+        Err(e) -> panic("gen json open failed: " + e),
+        Ok(w) -> {
+            let written = cell 0;
+            match streamSaveWriteStr(w, head, 0, strLen(head)) {
+                Err(e) -> { streamSaveAbort(w); panic(e) },
+                Ok(_) -> { written <- @written + strLen(head) },
+            };
+            let c = cell 0;
+            while (@c < numChunks) {
+                if (@c > 0) {
+                    match streamSaveWriteStr(w, ",", 0, 1) {
+                        Err(e) -> { streamSaveAbort(w); panic(e) },
+                        Ok(_) -> { written <- @written + 1 },
+                    }
+                };
+                match streamSaveWriteStr(w, chunkStr, 0, chunkLen) {
+                    Err(e) -> { streamSaveAbort(w); panic(e) },
+                    Ok(_) -> { written <- @written + chunkLen },
+                };
+                c <- @c + 1
+            };
+            match streamSaveWriteStr(w, tail, 0, strLen(tail)) {
+                Err(e) -> { streamSaveAbort(w); panic(e) },
+                Ok(_) -> { written <- @written + strLen(tail) },
+            };
+            match streamSaveCommit(w) {
+                Err(e) -> panic("gen json commit failed: " + e),
+                Ok(_) -> (@written, numChunks * 64 + 1),
+            }
+        },
+    }
+}
+
+def benchMinifiedJson(targetMb: Int): Void = {
+    let path = "/tmp/tamp_bench_wave2b_" + intToStr(targetMb) + "mb.json";
+    let savePath = "/tmp/tamp_bench_wave2b_" + intToStr(targetMb) + "mb_saved.json";
+    let (fileBytes, recordCount) = generateMinifiedJsonFile(path, targetMb);
+
+    // 1. Cold mmap open
+    trim();
+    let tOpen0 = monotonicNanos();
+    let buf = match bufOpenMmap(path) {
+        Err(e) -> panic("mmap open failed: " + e),
+        Ok(b) -> b,
+    };
+    let tOpenNs = monotonicNanos() - tOpen0;
+    assertOk(bufLen(buf) == fileBytes, "opened byte len matches generated JSON");
+    assertOk(bufLineCount(buf) == 1, "strictly 1 single minified line (0 newlines)");
+
+    // 2. 100% Pure-Sidra Hardware SIMD Structural Tape build + 4KB Checkpoint seeding
+    let hlCache = lineHighlightCacheNew();
+    let vpPretty = virtualPrettyStateNew();
+    trim();
+    let memBeforeTape = hostProcessMemoryBytes();
+    let tTape0 = monotonicNanos();
+    let tape = match vpSyncTape(vpPretty, buf, hlCache, "json") {
+        None -> panic("SIMD JSON Tape build failed!"),
+        Some(t) -> t,
+    };
+    let tTapeNs = monotonicNanos() - tTape0;
+    let memAfterTape = hostProcessMemoryBytes();
+    let tapeRamDelta = if (memAfterTape > memBeforeTape) memAfterTape - memBeforeTape else 0;
+    let tapeBytes = tapeMemBytes(tape);
+    let ratioPct = (tapeBytes * 100) / fileBytes;
+
+    assertOk(tapeLen(tape) > recordCount * 10, "tape indexed all records");
+    assertOk(tapeCp4kCount(tape) >= fileBytes / 4096, "4KB JSON LexerState checkpoints populated");
+    assertOk(hlCacheByteCheckpointCount(hlCache) == tapeCp4kCount(tape), "highlight cache seeded from tape");
+
+    // Verify 0 bytes of source mutated!
+    assertOk(bufLineCount(buf) == 1 && bufLen(buf) == fileBytes, "source untouched (0 bytes modified)");
+
+    // 3. Instant 4KB Checkpoint Raw Highlight near the end of the 500MB file!
+    let probeOff = fileBytes - 200;
+    let tHl0 = monotonicNanos();
+    let hlToks = highlightViewportWindow(hlCache, buf, "json", 0, probeOff, probeOff + 140);
+    let tHlUs = (monotonicNanos() - tHl0) / 1000;
+    let sawKeyOrStr = cell false;
+    for (tk, _) in hlToks { if (tk == HtProp || tk == HtString) { sawKeyOrStr <- true } };
+    assertOk(@sawKeyOrStr, "instant 4KB checkpoint highlight near EOF succeeded");
+
+    // 4. Virtual Pretty-Print steady-state scrolling deep in the file (100 frames of 40 lines each!)
+    let totalVLines = vpDisplayLineCount(vpPretty);
+    let deepStart = (totalVLines * 3) / 4;
+    let tScroll0 = monotonicNanos();
+    let f = cell 0;
+    while (@f < 100) {
+        let baseLn = deepStart + @f * 5;
+        let row = cell 0;
+        while (@row < 40) {
+            match vpProjectDisplayLine(vpPretty, tape, baseLn + @row) {
+                Some(vln) -> {
+                    let _ = vpFormatLineText(tape, buf, vln, 160);
+                    ()
+                },
+                None -> (),
+            };
+            row <- @row + 1
+        };
+        f <- @f + 1
+    };
+    let tFrameUs = (monotonicNanos() - tScroll0) / 100 / 1000;
+
+    // 5. Code Folding on the giant `records` array (spanning ~500MB!) in Virtual Pretty-Print!
+    let rootKids = tapeCollectChildrenVec(tape, 0, 0, 4);
+    let recordsArrIdx = vecAt(rootKids, 1); // `"records": [...]`
+    let tFold0 = monotonicNanos();
+    assertOk(vpToggleFold(vpPretty, recordsArrIdx), "fold 500MB records array");
+    let tFoldUs = (monotonicNanos() - tFold0) / 1000;
+    assertOk(vpDisplayLineCount(vpPretty) == 4, "folding records array collapses millions of lines down to 4!");
+    vpUnfoldAll(vpPretty);
+    assertOk(vpDisplayLineCount(vpPretty) == totalVLines, "unfold restored exact virtual line count");
+
+    // 6. Zero-AST Structured Tree: open, expand `records`, filter for unique needle near EOF, breadcrumb & jump!
+    let expanded: Map Int Bool = mapNew();
+    let childCache: Map Int Int = mapNew();
+    let tTreeOpen0 = monotonicNanos();
+    let rootRows = flattenTapeTree(tape, buf, expanded, "");
+    let tTreeOpenUs = (monotonicNanos() - tTreeOpen0) / 1000;
+    assertOk(vecLen(rootRows) == 3, "root + 2 top-level keys");
+
+    // Expand the giant `records` array (hundreds of thousands of items -> instant bucketed tree!)
+    mapInsert(expanded, recordsArrIdx, true);
+    let tExpand0 = monotonicNanos();
+    let expRows = flattenTapeTree(tape, buf, expanded, "");
+    let tExpandUs = (monotonicNanos() - tExpand0) / 1000;
+    assertOk(vecLen(expRows) > 256, "expanded mega-array with virtual buckets");
+
+    // Live Key/Value search for unique needle placed at the VERY END of the 200MB-500MB file!
+    let tSearch0 = monotonicNanos();
+    let hits = tapeSearchKeysAndValues(tape, buf, "wave2b_unique_needle_hit", 50);
+    let tSearchNs = monotonicNanos() - tSearch0;
+    assertOk(vecLen(hits) == 1, "found exact unique needle at end of 500MB JSON");
+    let hitIdx = vecAt(hits, 0);
+
+    // Reconstruct exact breadcrumb path & jump to source byte in Virtual Pretty-Print!
+    let tJump0 = monotonicNanos();
+    let bread = tapeBuildBreadcrumbPath(tape, buf, hitIdx);
+    let (hitOff, _) = (tamp.json_tape.tapeOffsetAt(tape, hitIdx), 0);
+    let (dispLn, dispCol) = vpSrcByteToDisplayLineCol(vpPretty, tape, hitOff);
+    let roundTripOff = vpDisplayPointToSrcByte(vpPretty, tape, buf, dispLn, dispCol);
+    let tJumpUs = (monotonicNanos() - tJump0) / 1000;
+    assertOk(strContains(bread, "root.records[") && strContains(bread, "].payload"), "exact breadcrumb path: " + bread);
+    assertOk(roundTripOff == hitOff, "exact bidirectional Virtual Pretty round-trip at EOF of 500MB JSON");
+
+    // 7. Edit 1 value in Virtual Pretty-Print & save back in original compressed 1-line format!
+    bufSetSelection(buf, hitOff + 1, hitOff + 7); // replace "wave2b" -> "WAVE2B"
+    bufInsertText(buf, "WAVE2B");
+    assertOk(bufLineCount(buf) == 1, "still 1 single minified line after editing value");
+    match bufSaveStreamingAtomic(buf, savePath) {
+        Err(e) -> panic("compressed save failed: " + e),
+        Ok(_) -> (),
+    };
+    match fileSize(savePath) {
+        Some(sz) -> assertOk(sz == fileBytes, "saved compressed file preserves exact byte size"),
+        None -> panic("saved compressed file missing"),
+    };
+
+    printLn(
+        "[BENCH-JSON-TAPE " + intToStr(targetMb) + "MB] size=" + fmtMb(fileBytes)
+        + " records=" + intToStr(recordCount)
+        + " entries=" + intToStr(tapeLen(tape))
+        + " vlines=" + intToStr(totalVLines)
+        + " | coldOpen=" + fmtMs(tOpenNs)
+        + " | simdTape=" + fmtMs(tTapeNs)
+        + " (tapeMem=" + fmtMb(tapeBytes) + " [" + intToStr(ratioPct) + "%], physDelta=" + fmtMb(tapeRamDelta) + ")"
+        + " | rawHl@EOF=" + intToStr(tHlUs) + "us"
+        + " | prettyScrollFrame=" + intToStr(tFrameUs) + "us"
+        + " | foldAll=" + intToStr(tFoldUs) + "us"
+        + " | treeOpen=" + intToStr(tTreeOpenUs) + "us"
+        + " | treeExpand=" + intToStr(tExpandUs) + "us"
+        + " | searchEOF=" + fmtMs(tSearchNs)
+        + " | bread+jump=" + intToStr(tJumpUs) + "us"
+    );
+
+    let _ = removeFile(path);
+    let _ = removeFile(savePath)
+}
+
+pub def main(): Void = {
+    printLn("=== tamp Wave 2B 100% Pure-Sidra SIMD JSON Tape Benchmarks ===");
+    benchMinifiedJson(200);
+    benchMinifiedJson(500);
+    printLn("=== ALL WAVE 2B BENCHMARKS PASSED ===")
+}

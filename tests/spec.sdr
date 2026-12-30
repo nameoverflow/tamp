@@ -14,9 +14,9 @@
 use std.option.{Option, Some, None}
 use std.result.{Ok, Err}
 use std.bytes.{bytesNew, bytesPushStr, bytesToString}
-use std.vec.{Vec, vecLen, vecGet}
+use std.vec.{Vec, vecLen, vecGet, vecAt}
 use std.control.len
-use std.map.mapNew
+use std.map.{Map, mapNew, mapInsert}
 use std.str.{intToStr, strContains}
 use sys.fs.{writeFile, removeFile, readFile}
 use sys.time.monotonicNanos
@@ -33,6 +33,22 @@ use tamp.sumtree_kernel.{
     checkpointBlockAlign4K, checkpointWindowScanBounds, clipTokenToWindow,
     packLexerState, lexerStateMode, lexerStateFlags, lexerStateDepth,
     advanceMultiCursorOffset, clampCursorWindow
+}
+use tamp.json_tape_kernel.{
+    tapePackEntry, tapeEntryTag, tapeEntryOffset, tapeEntryPayload,
+    tapeNextSiblingIdx, tapeSkipSubtreeBound, tapeClampDepth, tapeDepthStep,
+    tapeSparseBlockIndex, tapeVirtualLineContribution,
+    tapeFoldHiddenLines, tapeDisplayToUnfoldedVLine,
+    virtualColToSourceByte, sourceByteToVirtualCol
+}
+use tamp.json_tape.{
+    buildJsonTapeFromBuffer, tapeLen, tapeTotalVLines, tapeTagAt, tapeOffsetAt, tapePayloadAt,
+    tapeSkipSubtree, tapeFindObjectKey, tapeCountChildren, tapeCollectChildrenVec,
+    tapeSearchKeysAndValues, tapeSliceTokenCapped, tapeReadUnquotedString,
+    tapeCp4kCount, tapeCp4kStateAt, tapeVLineToEntry, tapeEntryToVLine, tapeByteToEntry,
+    virtualPrettyStateNew, vpSyncTape, vpDisplayLineCount, vpProjectDisplayLine,
+    vpFormatLineText, vpToggleFold, vpFoldTopLevelChildren, vpUnfoldAll, vpUnfoldContaining,
+    vpDisplayPointToSrcByte, vpSrcByteToDisplayLineCol, bufSaveFormattedJsonStreamingAtomic
 }
 use tamp.buffer.{
     Selection, bufFromString, bufOpenMmap, bufSaveStreamingAtomic, bufIsMmapBacked,
@@ -59,7 +75,8 @@ use tamp.vim.{
 use tamp.editor_view.{editorMinimapWidth, editorVisibleCursorRange}
 use tamp.structured.{
     StructuredFormat, FmtJson, FmtYaml, FmtToml,
-    detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes
+    detectStructuredFormat, parseStructured, flattenStructuredTree, setAllStructuredExpanded, countStructuredNodes,
+    flattenTapeTree, tapeBuildBreadcrumbPath, tapeRowDisplayInfo
 }
 use tamp.highlight.{
     detectLanguage, lineHighlightCacheNew, highlightVisibleLine, highlightViewportWindow,
@@ -68,8 +85,9 @@ use tamp.highlight.{
 use tamp.app_state.{
     ModeSource, ModeStructured, ModeSplit,
     appStateNew, appActiveTab, appOpenVirtual, appSetViewMode, appHandleEditorText,
-    appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appOpenFind, appFindNext,
-    appReplaceAll, appToggleTheme, appToggleVimMode, appToggleMinimap,
+    appHandleEditorKey, appHandleEditorKeyEx, appJumpToLine, appJumpToByte,
+    appOpenFind, appFindNext, appReplaceAll, appToggleTheme, appToggleVimMode,
+    appToggleMinimap, appToggleVirtualPretty, appFoldJsonTopLevel, appUnfoldJsonAll,
     appSelectNextOccurrence, appSplitSelectionIntoLines
 }
 use tamp.app_ui.tampAppView
@@ -845,6 +863,196 @@ def testWave2aSumTreeMmapCheckpointsMultiCursor(): Void = {
     check(nc == 115 && nd == 12, "advanceMultiCursorOffset exact")
 }
 
+def testWave2bJsonTapeVirtualPrettyAndStructured(): Void = {
+    // 1. Pure-Sidra SIMD JSON Structural Tape: escapes, 64B boundary backslashes, empty containers, O(1) skip
+    let sample = "{\"a\":1,\"esc\":\"hi \\\"quote\\\" \\\\\\\"end\\\\\",\"emptyObj\":{},\"emptyArr\":[],\"nested\":{\"arr\":[10,true,false,null,\"deep_val\"],\"tail\":42}}";
+    let buf = bufFromString(sample);
+    let origLen = bufLen(buf);
+    check(bufLineCount(buf) == 1, "minified single-line JSON");
+
+    let tape = match buildJsonTapeFromBuffer(buf) {
+        Err(e) -> panic("SIMD tape build failed: " + e.message + " @" + intToStr(e.offset)),
+        Ok(t) -> t,
+    };
+    check(tapeLen(tape) > 15, "tape indexed all entries");
+    check(tapeCountChildren(tape, 0) == 5, "root object has 5 direct keys");
+    // O(1) skip entire nested subtree via verified `tapeSkipSubtree` & `tapeFindObjectKey`
+    match tapeFindObjectKey(tape, buf, 0, "nested") {
+        None -> panic("missing nested key"),
+        Some(nestedIdx) -> {
+            check(tapeTagAt(tape, nestedIdx) == 0, "nested is OBJ_OPEN");
+            let afterNested = tapeSkipSubtree(tape, nestedIdx);
+            check(afterNested == tapePayloadAt(tape, nestedIdx) + 1, "O(1) subtree skip exact");
+            match tapeFindObjectKey(tape, buf, nestedIdx, "arr") {
+                None -> panic("missing arr key"),
+                Some(arrIdx) -> {
+                    check(tapeCountChildren(tape, arrIdx) == 5, "arr has 5 elements");
+                    let elems = tapeCollectChildrenVec(tape, arrIdx, 0, 10);
+                    let deepIdx = vecAt(elems, 4);
+                    check(tapeReadUnquotedString(tape, buf, deepIdx, 64) == "deep_val", "exact deep string slice");
+                    let bread = tapeBuildBreadcrumbPath(tape, buf, deepIdx);
+                    check(bread == "root.nested.arr[4]", "exact breadcrumb path: " + bread)
+                },
+            }
+        },
+    };
+
+    // 2. Invalid JSON reports exact error without crashing
+    let badBuf = bufFromString("{\"ok\": [1, 2, }");
+    match buildJsonTapeFromBuffer(badBuf) {
+        Ok(_) -> panic("expected invalid JSON error"),
+        Err(e) -> check(e.code != 0 && e.offset > 10, "caught mismatched bracket at exact offset"),
+    };
+
+    // 3. 64-byte SIMD & 4KB Checkpoint boundary backslash escape accuracy!
+    // Build a >8KB single-line JSON with `\"` straddling exact byte 4095/4096 AND `\\"` straddling 63/64!
+    let jb = bytesNew();
+    bytesPushStr(jb, "{\"pad\":\""); // 8 bytes
+    let pi = cell 0;
+    while (@pi < 4087) { bytesPushStr(jb, "x"); pi <- @pi + 1 }; // byte 4095 is next!
+    // Byte 4095 = '\', Byte 4096 = '"' -> escaped quote straddling exact 4KB boundary!
+    bytesPushStr(jb, "\\\"after4k\",\"afterKey\":12345}");
+    let j4kBuf = bufFromString(bytesToString(jb));
+    let j4kHl = lineHighlightCacheNew();
+    let j4kVp = virtualPrettyStateNew();
+    let j4kTape = match vpSyncTape(j4kVp, j4kBuf, j4kHl, "json") {
+        None -> panic("4K boundary JSON tape failed"),
+        Some(t) -> t,
+    };
+    check(tapeCp4kCount(j4kTape) >= 2, "4KB JSON checkpoints emitted");
+    // Checkpoint 1 (byte 4096) MUST have mode=1 (LS_STR_DOUBLE) and FLAG_ESCAPE=1!
+    let cp1 = tapeCp4kStateAt(j4kTape, 1);
+    check(lexerStateMode(cp1) == 1 && (lexerStateFlags(cp1) & 1) == 1, "4KB checkpoint captured in_string + escape across 4095/4096");
+    check(hlCacheByteCheckpointCount(j4kHl) == tapeCp4kCount(j4kTape), "highlight cache seeded from SIMD tape");
+    let toksAfter4k = highlightViewportWindow(j4kHl, j4kBuf, "json", 0, 4097, 4104);
+    let allStr = cell true;
+    for (tk, _) in toksAfter4k { if (tk != HtString) { allStr <- false } };
+    check(@allStr, "seeded 4KB checkpoint highlighted bytes after 4096 as HtString");
+
+    // 4. Virtual Pretty-Print: 0 source bytes mutated, bidirectional mapping, code folding, edit + save compressed & formatted!
+    let vp = virtualPrettyStateNew();
+    let hl = lineHighlightCacheNew();
+    let syncedTape = match vpSyncTape(vp, buf, hl, "json") {
+        None -> panic("vpSyncTape failed"),
+        Some(t) -> t,
+    };
+    check(bufLen(buf) == origLen && bufLineCount(buf) == 1 && !bufIsDirty(buf), "Virtual Pretty mutated 0 source bytes");
+    let fullVLines = vpDisplayLineCount(vp);
+    check(fullVLines >= 14, "projected multi-line virtual view from 1-line JSON");
+    match vpProjectDisplayLine(vp, syncedTape, 0) {
+        Some(ln0) -> check(vpFormatLineText(syncedTape, buf, ln0, 120) == "{", "vLine 0 is '{'"),
+        None -> panic("missing vLine 0"),
+    };
+    match vpProjectDisplayLine(vp, syncedTape, 1) {
+        Some(ln1) -> {
+            check(vpFormatLineText(syncedTape, buf, ln1, 120) == "  \"a\": 1,", "vLine 1 is indented key-val with comma");
+            // Exact bidirectional round-trip on BOTH key and value columns!
+            let keyByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.keyColStart + 1);
+            let (rtL1, rtC1) = vpSrcByteToDisplayLineCol(vp, syncedTape, keyByte);
+            check(rtL1 == 1 && rtC1 == ln1.keyColStart + 1, "bidirectional round-trip on key column");
+            let valByte = vpDisplayPointToSrcByte(vp, syncedTape, buf, 1, ln1.valColStart);
+            let (rtL2, rtC2) = vpSrcByteToDisplayLineCol(vp, syncedTape, valByte);
+            check(rtL2 == 1 && rtC2 == ln1.valColStart, "bidirectional round-trip on value column")
+        },
+        None -> panic("missing vLine 1"),
+    };
+
+    // Code folding & auto-unfold on jump
+    let foldedTop = vpFoldTopLevelChildren(vp);
+    check(foldedTop == 1, "folded 1 non-empty top-level child ('nested')");
+    check(vpDisplayLineCount(vp) < fullVLines, "display line count shrank after fold");
+    let deepHits = tapeSearchKeysAndValues(syncedTape, buf, "deep_val", 10);
+    check(vecLen(deepHits) == 1, "zero-AST search found deep_val");
+    let deepHitIdx = vecAt(deepHits, 0);
+    check(vpUnfoldContaining(vp, deepHitIdx), "auto-unfolded container enclosing search hit");
+    check(vpDisplayLineCount(vp) == fullVLines, "unfolded back to full line count");
+
+    // Edit value `"tail":42` -> `"tail":999` in underlying buffer -> save compressed (1 line) AND save formatted (multi-line)!
+    match tapeFindObjectKey(syncedTape, buf, 0, "nested") {
+        Some(nIdx) -> match tapeFindObjectKey(syncedTape, buf, nIdx, "tail") {
+            Some(tIdx) -> {
+                let tOff = tapeOffsetAt(syncedTape, tIdx);
+                let tLen = tapePayloadAt(syncedTape, tIdx);
+                bufSetSelection(buf, tOff, tOff + tLen);
+                bufInsertText(buf, "999")
+            },
+            None -> panic("missing tail"),
+        },
+        None -> panic("missing nested"),
+    };
+    check(bufLineCount(buf) == 1, "edited buffer stays 1-line compressed");
+    // Rebuild tape over edited SumTree pieces (streaming piece-by-piece SIMD!)
+    match vpSyncTape(vp, buf, hl, "json") {
+        None -> panic("streaming tape rebuild over edited SumTree failed"),
+        Some(editedTape) -> {
+            let hits999 = tapeSearchKeysAndValues(editedTape, buf, "999", 10);
+            check(vecLen(hits999) == 1, "edited value indexed by streaming SumTree SIMD tape")
+        },
+    };
+    let tmpComp = "tamp_spec_wave2b_comp.json";
+    let tmpFmt = "tamp_spec_wave2b_fmt.json";
+    match bufSaveStreamingAtomic(buf, tmpComp) {
+        Err(e) -> panic("compressed save failed: " + e),
+        Ok(_) -> (),
+    };
+    match readFile(tmpComp) {
+        Ok(s) -> check(!strContains(s, "\n") && strContains(s, "\"tail\":999"), "compressed save preserved 1-line format with edit"),
+        Err(e) -> panic(e),
+    };
+    match bufSaveFormattedJsonStreamingAtomic(buf, tmpFmt) {
+        Err(e) -> panic("formatted save failed: " + e),
+        Ok(_) -> (),
+    };
+    match readFile(tmpFmt) {
+        Ok(s) -> check(strContains(s, "\n") && strContains(s, "  \"nested\": {\n") && strContains(s, "\"tail\": 999"), "formatted save emitted 2-space pretty JSON"),
+        Err(e) -> panic(e),
+    };
+    let _ = removeFile(tmpComp);
+    let _ = removeFile(tmpFmt);
+
+    // 5. Zero-AST Tape Structured Tree: flatten, expand, filter, lazy row display, UI smoke toggle!
+    let expMap: Map Int Bool = mapNew();
+    let cacheMap: Map Int Int = mapNew();
+    let tNow = match vpSyncTape(vp, buf, hl, "json") { Some(t) -> t, None -> panic("missing tape") };
+    let rows0 = flattenTapeTree(tNow, buf, expMap, "");
+    check(vecLen(rows0) == 6, "root + 5 top-level keys");
+    let filteredRows = flattenTapeTree(tNow, buf, expMap, "deep_val");
+    check(vecLen(filteredRows) == 1, "live tape filter found 1 match");
+    match vecGet(filteredRows, 0) {
+        Some(r) -> {
+            let (_, _, sum, rawV) = tapeRowDisplayInfo(tNow, buf, r, cacheMap, 128);
+            check(rawV == "deep_val" && sum == "\"deep_val\"", "lazy row display info exact")
+        },
+        None -> panic("missing filtered row"),
+    };
+
+    // UI smoke: open minified JSON tab -> click `tamp-pretty-toggle` -> click `tamp-mode-split` -> render cleanly!
+    installCarafeThemeBridge();
+    let app = appStateNew();
+    let _ = appOpenVirtual(app, "minified.json", sample);
+    let tUi = testerNewDsl(1160.0, 760.0, () -> tampAppView(app, (s, _) -> intToFloat(strLen(s)) * 8.0, () -> false));
+    let _ = testerStep(tUi);
+    check(testerClickTag(tUi, "tamp-pretty-toggle"), "clicked Virtual Pretty toggle pill");
+    let _ = testerStep(tUi);
+    match appActiveTab(app) {
+        Some(tab) -> check(peek(tab.vpPretty.enabled), "Virtual Pretty enabled via UI pill"),
+        None -> panic("missing tab"),
+    };
+    check(testerClickTag(tUi, "tamp-mode-split"), "switched to Split mode with Zero-AST JSON Tape tree");
+    let _ = testerStep(tUi);
+    let _ = testerScrollAt(tUi, 300.0, 300.0, 0.0, 60.0);
+    let _ = testerStep(tUi);
+
+    // Verify SMT kernel direct sanity
+    let pe = tapePackEntry(5, 123456, 42);
+    check(tapeEntryTag(pe) == 5 && tapeEntryOffset(pe) == 123456 && tapeEntryPayload(pe) == 42, "tapePackEntry round-trip");
+    check(tapeNextSiblingIdx(3, 0, 10, 20) == 11 && tapeSkipSubtreeBound(3, 10, 20) == 11, "subtree skip kernels");
+    check(tapeClampDepth(5000, 4096) == 4096 && tapeDepthStep(1, -1, 4096) == 0, "depth clamp kernels");
+    let (sb, ss) = tapeSparseBlockIndex(130);
+    check(sb == 2 && ss == 128 && tapeVirtualLineContribution(4, false) == 0, "sparse block & vline kernels");
+    check(tapeFoldHiddenLines(5, 25) == 20 && tapeDisplayToUnfoldedVLine(6, 20, 100) == 26, "fold kernels")
+}
+
 pub def main(): Void = {
     testPieceTableCore();
     testUndoRedo();
@@ -855,6 +1063,7 @@ pub def main(): Void = {
     testCodeMinimapGeometry();
     testStructuredJsonYamlToml();
     testWave2aSumTreeMmapCheckpointsMultiCursor();
+    testWave2bJsonTapeVirtualPrettyAndStructured();
     testLargeFilePerformance();
     testHeadlessUiSmoke();
     printLn("tamp tests: ALL PASS")

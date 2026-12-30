@@ -6,7 +6,7 @@
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
 use std.list.listRev
-use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush}
+use std.vec.{Vec, vecNew, vecLen, vecGet, vecAt, vecPush}
 use std.map.{Map, mapNew, mapGet, mapInsert}
 use std.bytes.{bytesNew, bytesPushByte, bytesPushStr, bytesToString}
 use std.str.{intToStr, floatToStr, strTrim, strStartsWith, strEndsWith, strContains, isIdentContByte, isSpaceByte}
@@ -14,6 +14,13 @@ use std.codec.{Value, VNull, VBool, VInt, VFloat, VStr, VArr, VObj}
 use json
 use toml
 use tamp.yaml_parser.{YamlVal, YObj, YArr, YStr, YNum, YBool, YNull, YamlNode, parseYaml}
+use tamp.buffer.TextBuffer
+use tamp.json_tape.{
+    JsonTape, tapeLen, tapeTagAt, tapeOffsetAt, tapePayloadAt,
+    tapeIsContainerOpenTag, tapeCountChildren, tapeCollectChildrenVec,
+    tapeSliceTokenCapped, tapeReadUnquotedString, tapeAncestorChain,
+    tapeSearchKeysAndValues
+}
 
 pub data StructuredFormat {
     FmtJson,
@@ -608,4 +615,269 @@ pub def countStructuredNodes(root: SNode): Int = {
         total <- @total + countStructuredNodes(c)
     };
     @total
+}
+
+// ============================================================================
+// Wave 2B: Zero-AST JSON Structural Tape Tree Engine (100MB-500MB Instant!)
+// ============================================================================
+
+/// Ultra-lightweight visible row descriptor pointing directly into flat `JsonTape`
+/// (ZERO AST objects, ZERO eager string allocations; strings are sliced lazily for visible rows only!).
+pub data TapeTreeRow {
+    rowId: Int,
+    tapeIdx: Int,
+    keyTapeIdx: Int,
+    depth: Int,
+    arrOrd: Int,
+    hasChildren: Bool,
+    isExpanded: Bool,
+    isBucket: Bool,
+    bucketStart: Int,
+    bucketCount: Int,
+    srcByteOffset: Int,
+} : Eq
+
+def isTapeNodeExpanded(rowId: Int, depth: Int, expanded: Map Int Bool): Bool =
+    match mapGet(expanded, rowId) {
+        Some(v) -> v,
+        None -> depth == 0, // Default: root expanded, children collapsed for instant 500MB open
+    }
+
+def tapeContainerHasKids(t: JsonTape, idx: Int): Bool = {
+    let tag = tapeTagAt(t, idx);
+    if (!tapeIsContainerOpenTag(tag)) false
+    else tapePayloadAt(t, idx) > idx + 1
+}
+
+def makeBucketRowId(containerIdx: Int, bucketStart: Int): Int =
+    -((containerIdx + 1) * 1000000 + bucketStart + 1)
+
+def emitTapeContainerChildren(
+    t: JsonTape,
+    containerIdx: Int,
+    depth: Int,
+    expanded: Map Int Bool,
+    out: Vec TapeTreeRow
+): Void = {
+    let isObj = tapeTagAt(t, containerIdx) == 0;
+    let totalKids = tapeCountChildren(t, containerIdx);
+    if (totalKids <= 2048) {
+        let kids = tapeCollectChildrenVec(t, containerIdx, 0, totalKids);
+        let kn = vecLen(kids);
+        let i = cell 0;
+        while (@i < kn) {
+            let vIdx = vecAt(kids, @i);
+            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+            let ord = if (isObj) -1 else @i;
+            emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+            i <- @i + 1
+        }
+    } else {
+        // Mega-container (>2048 direct children, e.g. 500MB root array of 1M items):
+        // Show first 256 items immediately + virtual collapsible range buckets!
+        let headCnt = 256;
+        let headKids = tapeCollectChildrenVec(t, containerIdx, 0, headCnt);
+        let hn = vecLen(headKids);
+        let i = cell 0;
+        while (@i < hn) {
+            let vIdx = vecAt(headKids, @i);
+            let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+            let ord = if (isObj) -1 else @i;
+            emitTapeNodeRec(t, vIdx, kIdx, depth, ord, expanded, out);
+            i <- @i + 1
+        };
+        let rem = totalKids - headCnt;
+        let bucketSize = if (rem > 262144) 16384 else if (rem > 32768) 4096 else 1024;
+        let bStart = cell headCnt;
+        let bucketCap = cell 0;
+        while (@bStart < totalKids && @bucketCap < 2048) {
+            let bs = @bStart;
+            let left = totalKids - bs;
+            let bc = if (left > bucketSize) bucketSize else left;
+            let bId = makeBucketRowId(containerIdx, bs);
+            let bExp = match mapGet(expanded, bId) { Some(v) -> v, None -> false };
+            vecPush(out, TapeTreeRow {
+                rowId: bId,
+                tapeIdx: containerIdx,
+                keyTapeIdx: -1,
+                depth: depth,
+                arrOrd: bs,
+                hasChildren: true,
+                isExpanded: bExp,
+                isBucket: true,
+                bucketStart: bs,
+                bucketCount: bc,
+                srcByteOffset: tapeOffsetAt(t, containerIdx),
+            });
+            if (bExp) {
+                let sliceKids = tapeCollectChildrenVec(t, containerIdx, bs, if (bc > 2048) 2048 else bc);
+                let sn = vecLen(sliceKids);
+                let si = cell 0;
+                while (@si < sn) {
+                    let vIdx = vecAt(sliceKids, @si);
+                    let kIdx = if (isObj && vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                    let ord = if (isObj) -1 else bs + @si;
+                    emitTapeNodeRec(t, vIdx, kIdx, depth + 1, ord, expanded, out);
+                    si <- @si + 1
+                }
+            };
+            bStart <- bs + bc;
+            bucketCap <- @bucketCap + 1
+        }
+    }
+}
+
+def emitTapeNodeRec(
+    t: JsonTape,
+    valIdx: Int,
+    keyIdx: Int,
+    depth: Int,
+    arrOrd: Int,
+    expanded: Map Int Bool,
+    out: Vec TapeTreeRow
+): Void = {
+    let hasKids = tapeContainerHasKids(t, valIdx);
+    let exp = if (!hasKids) false else isTapeNodeExpanded(valIdx, depth, expanded);
+    let srcOff = if (keyIdx >= 0) tapeOffsetAt(t, keyIdx) else tapeOffsetAt(t, valIdx);
+    vecPush(out, TapeTreeRow {
+        rowId: valIdx,
+        tapeIdx: valIdx,
+        keyTapeIdx: keyIdx,
+        depth: depth,
+        arrOrd: arrOrd,
+        hasChildren: hasKids,
+        isExpanded: exp,
+        isBucket: false,
+        bucketStart: 0,
+        bucketCount: 0,
+        srcByteOffset: srcOff,
+    });
+    if (hasKids && exp) {
+        emitTapeContainerChildren(t, valIdx, depth + 1, expanded, out)
+    }
+}
+
+/// Flatten ONLY expanded branches (or live Key/Value search hits) of a `JsonTape` into
+/// lightweight `TapeTreeRow` descriptors with ZERO AST allocation!
+pub def flattenTapeTree(
+    t: JsonTape,
+    buf: TextBuffer,
+    expanded: Map Int Bool,
+    filterQuery: String
+): Vec TapeTreeRow = {
+    let out: Vec TapeTreeRow = vecNew();
+    if (tapeLen(t) <= 0) out
+    else {
+        let q = strTrim(filterQuery);
+        if (strLen(q) > 0) {
+            let hits = tapeSearchKeysAndValues(t, buf, q, 500);
+            let hn = vecLen(hits);
+            let i = cell 0;
+            while (@i < hn) {
+                let vIdx = vecAt(hits, @i);
+                let kIdx = if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) vIdx - 1 else -1;
+                let hasKids = tapeContainerHasKids(t, vIdx);
+                let srcOff = if (kIdx >= 0) tapeOffsetAt(t, kIdx) else tapeOffsetAt(t, vIdx);
+                vecPush(out, TapeTreeRow {
+                    rowId: vIdx,
+                    tapeIdx: vIdx,
+                    keyTapeIdx: kIdx,
+                    depth: 0,
+                    arrOrd: -1,
+                    hasChildren: hasKids,
+                    isExpanded: false,
+                    isBucket: false,
+                    bucketStart: 0,
+                    bucketCount: 0,
+                    srcByteOffset: srcOff,
+                });
+                i <- @i + 1
+            };
+            out
+        } else {
+            emitTapeNodeRec(t, 0, -1, 0, -1, expanded, out);
+            out
+        }
+    }
+}
+
+/// Reconstruct the exact JSON breadcrumb path (`root.records[42].meta.zone`) for ANY Tape index!
+pub def tapeBuildBreadcrumbPath(t: JsonTape, buf: TextBuffer, targetIdx: Int): String = {
+    if (targetIdx <= 0) "root"
+    else {
+        let chain = tapeAncestorChain(t, targetIdx);
+        let cn = vecLen(chain);
+        let path = cell "root";
+        let i = cell 1;
+        while (@i < cn) {
+            match vecGet(chain, @i) {
+                Some((vIdx, arrOrd)) -> {
+                    if (arrOrd >= 0) {
+                        path <- childPathIndex(@path, arrOrd)
+                    } else if (vIdx > 0 && tapeTagAt(t, vIdx - 1) == 4) {
+                        let k = tapeReadUnquotedString(t, buf, vIdx - 1, 128);
+                        path <- childPathKey(@path, k)
+                    }
+                },
+                None -> (),
+            };
+            i <- @i + 1
+        };
+        @path
+    }
+}
+
+/// Lazily materialize `(keyLabel, SValKind, summary, rawValue)` for a single visible `TapeTreeRow`
+/// (strictly called only for the ~25 rows visible in the viewport or on user click!).
+pub def tapeRowDisplayInfo(
+    t: JsonTape,
+    buf: TextBuffer,
+    r: TapeTreeRow,
+    childCountCache: Map Int Int,
+    rawCap: Int
+): (String, SValKind, String, String) = {
+    if (r.isBucket) {
+        let lbl = "[" + intToStr(r.bucketStart) + ".." + intToStr(r.bucketStart + r.bucketCount - 1) + "]";
+        let k = SKArr(r.bucketCount);
+        (lbl, k, sValSummary(k), sValRawValue(k))
+    } else {
+        let keyLabel = if (r.tapeIdx == 0) "root"
+                       else if (r.keyTapeIdx >= 0) tapeReadUnquotedString(t, buf, r.keyTapeIdx, 96)
+                       else if (r.arrOrd >= 0) "[" + intToStr(r.arrOrd) + "]"
+                       else "#" + intToStr(r.tapeIdx);
+        let tag = tapeTagAt(t, r.tapeIdx);
+        let kind = if (tag == 0) {
+            let cnt = match mapGet(childCountCache, r.tapeIdx) {
+                Some(c) -> c,
+                None -> {
+                    let c = tapeCountChildren(t, r.tapeIdx);
+                    mapInsert(childCountCache, r.tapeIdx, c);
+                    c
+                },
+            };
+            SKObj(cnt)
+        } else if (tag == 2) {
+            let cnt = match mapGet(childCountCache, r.tapeIdx) {
+                Some(c) -> c,
+                None -> {
+                    let c = tapeCountChildren(t, r.tapeIdx);
+                    mapInsert(childCountCache, r.tapeIdx, c);
+                    c
+                },
+            };
+            SKArr(cnt)
+        } else if (tag == 5) {
+            let s = tapeReadUnquotedString(t, buf, r.tapeIdx, rawCap);
+            SKStr(s)
+        } else if (tag == 6) {
+            SKNum(tapeSliceTokenCapped(t, buf, r.tapeIdx, rawCap))
+        } else if (tag == 7) {
+            SKBool(true)
+        } else if (tag == 8) {
+            SKBool(false)
+        } else {
+            SKNull
+        };
+        (keyLabel, kind, sValSummary(kind), sValRawValue(kind))
+    }
 }

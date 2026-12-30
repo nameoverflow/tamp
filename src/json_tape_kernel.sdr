@@ -1,0 +1,198 @@
+// `tamp` Verified JSON Structural Tape & Virtual Pretty-Print Kernels (`src/json_tape_kernel.sdr`)
+// Spec-First SMT-verified pure invariants for:
+// 1. Compact 64-bit Tape entry lossless bit-packing (`tag: 4b`, `byteOff: 32b`, `payload: 27b`, sign-bit 0)
+// 2. O(1) subtree skip & container jump index bounds (strict forward progress, zero OOB)
+// 3. Nesting depth clamping & monotonic step transitions (`[0, maxDepth]`)
+// 4. 64-entry sparse virtual-line block alignment & per-entry virtual-line contribution
+// 5. Bidirectional mapping invariants: Virtual Pretty-Print `(displayLine, col) <-> srcByteOffset`
+// 6. Code folding hidden-line accounting & folded display-line projection bounds
+// Every `verified def` here is called directly by production code (`sidra verify --check-wired`).
+
+/// Pack a compact 64-bit JSON Structural Tape entry:
+/// - bits `[0..26]`  (27 bits): `payload` (`jump_idx` for `{`/`}`/`[`/`]`, `tok_len` for keys/values, max 134,217,727)
+/// - bits `[27..58]` (32 bits): `byteOff` (source byte offset up to 4 GB = 4,294,967,295)
+/// - bits `[59..62]` (4 bits):  `tag` (`0..15`)
+/// - bit  `63`       (1 bit):   always `0` (strictly non-negative signed 64-bit `Int`)
+/// Proves lossless round-trip extraction with zero bitfield interference.
+pub verified def tapePackEntry(tag: Int, byteOff: Int, payload: Int): Int
+    requires tag >= 0 && tag <= 15
+        && byteOff >= 0 && byteOff <= 4294967295
+        && payload >= 0 && payload <= 134217727
+    ensures e -> e >= 0
+        && ((e >>> 59) & 15) == tag
+        && ((e >>> 27) & 4294967295) == byteOff
+        && (e & 134217727) == payload
+= ((tag & 15) << 59) | ((byteOff & 4294967295) << 27) | (payload & 134217727)
+
+pub verified def tapeEntryTag(entry: Int): Int
+    requires entry >= 0
+    ensures t -> t >= 0 && t <= 15 && t == ((entry >>> 59) & 15)
+= (entry >>> 59) & 15
+
+pub verified def tapeEntryOffset(entry: Int): Int
+    requires entry >= 0
+    ensures off -> off >= 0 && off <= 4294967295 && off == ((entry >>> 27) & 4294967295)
+= (entry >>> 27) & 4294967295
+
+pub verified def tapeEntryPayload(entry: Int): Int
+    requires entry >= 0
+    ensures p -> p >= 0 && p <= 134217727 && p == (entry & 134217727)
+= entry & 134217727
+
+/// O(1) subtree skip step when iterating siblings inside a container bounded by `limitIdx`.
+/// Tag `0` (`OBJ_OPEN`) and tag `2` (`ARR_OPEN`) jump directly to `payload + 1` whenever
+/// `payload` is a valid matching close index in `(curIdx, limitIdx)`; all other tags advance by `+1`.
+/// Proves strict forward progress (`next > curIdx`) and exact upper bound (`next <= limitIdx`).
+pub verified def tapeNextSiblingIdx(curIdx: Int, tag: Int, payload: Int, limitIdx: Int): Int
+    requires curIdx >= 0 && curIdx < limitIdx && limitIdx <= 134217727
+        && tag >= 0 && tag <= 15 && payload >= 0
+    ensures next -> next > curIdx && next <= limitIdx
+        && ((tag == 0 || tag == 2) && payload > curIdx && payload < limitIdx ==> next == payload + 1)
+= if ((tag == 0 || tag == 2) && payload > curIdx && payload < limitIdx) payload + 1
+  else curIdx + 1
+
+/// Validate a container jump pair `(openIdx, closeIdx)` within `[0, tapeLen)` and return the
+/// index immediately following the closed container (`closeIdx + 1`).
+pub verified def tapeSkipSubtreeBound(openIdx: Int, closeIdx: Int, tapeLen: Int): Int
+    requires openIdx >= 0 && openIdx < closeIdx && closeIdx < tapeLen && tapeLen <= 134217727
+    ensures next -> next == closeIdx + 1 && next > openIdx && next <= tapeLen
+= closeIdx + 1
+
+/// Clamp JSON nesting depth strictly into `[0, maxDepth]`.
+pub verified def tapeClampDepth(depth: Int, maxDepth: Int): Int
+    requires maxDepth >= 0 && maxDepth <= 4096
+    ensures d -> d >= 0 && d <= maxDepth
+= if (depth < 0) 0 else if (depth > maxDepth) maxDepth else depth
+
+/// Advance nesting depth by `delta` (`-1`, `0`, or `+1`) with clamped `[0, maxDepth]` safety.
+pub verified def tapeDepthStep(depth: Int, delta: Int, maxDepth: Int): Int
+    requires depth >= 0 && depth <= maxDepth && maxDepth >= 0 && maxDepth <= 4096
+        && delta >= -1 && delta <= 1
+    ensures d -> d >= 0 && d <= maxDepth
+        && (delta == 1 && depth < maxDepth ==> d == depth + 1)
+        && (delta == -1 && depth > 0 ==> d == depth - 1)
+        && (delta == 0 ==> d == depth)
+= tapeClampDepth(depth + delta, maxDepth)
+
+/// Align a Tape entry index down to its 64-entry sparse virtual-line checkpoint block.
+/// Proves bounded local scan distance `tapeIdx - blkStart < 64`.
+pub verified def tapeSparseBlockIndex(tapeIdx: Int): (Int, Int)
+    requires tapeIdx >= 0 && tapeIdx <= 134217727
+    ensures res -> {
+        let (blk, start) = res;
+        blk >= 0 && start == blk * 64 && start <= tapeIdx && tapeIdx - start < 64
+    }
+= {
+    let blk = tapeIdx >>> 6;
+    (blk, blk << 6)
+}
+
+/// Exact per-entry virtual pretty-print line contribution:
+/// - `tag == 4` (`TAPE_KEY`) contributes `0` (shares line with its immediately following value)
+/// - `isEmptyClose` (`}` or `]` immediately following its matching `{` or `[`) contributes `0`
+/// - Every other entry contributes `1`.
+pub verified def tapeVirtualLineContribution(tag: Int, isEmptyClose: Bool): Int
+    requires tag >= 0 && tag <= 15
+    ensures c -> (c == 0 || c == 1)
+        && (tag == 4 ==> c == 0)
+        && (isEmptyClose ==> c == 0)
+= if (tag == 4 || isEmptyClose) 0 else 1
+
+/// Compute the number of hidden virtual lines inside a folded container spanning
+/// `[openVLine .. closeVLine]`. Strictly non-negative; `0` for empty single-line containers.
+pub verified def tapeFoldHiddenLines(openVLine: Int, closeVLine: Int): Int
+    requires openVLine >= 0 && closeVLine >= openVLine && closeVLine <= 134217727
+    ensures h -> h >= 0 && h == closeVLine - openVLine && openVLine + h == closeVLine
+= closeVLine - openVLine
+
+/// Map a folded visible display line plus cumulative `hiddenBefore` skipped lines onto a valid
+/// unfolded virtual line index strictly within `[0, totalVLines - 1]`.
+pub verified def tapeDisplayToUnfoldedVLine(
+    displayLine: Int,
+    hiddenBefore: Int,
+    totalVLines: Int
+): Int
+    requires totalVLines >= 1 && totalVLines <= 134217727
+        && displayLine >= 0 && displayLine < totalVLines
+        && hiddenBefore >= 0 && hiddenBefore < totalVLines
+    ensures v -> v >= 0 && v < totalVLines
+        && (displayLine + hiddenBefore < totalVLines ==> v == displayLine + hiddenBefore)
+= {
+    let raw = displayLine + hiddenBefore;
+    if (raw >= totalVLines) totalVLines - 1 else raw
+}
+
+/// Map a virtual pretty-print column `col` on a projected line to its exact underlying source
+/// byte offset in `[0, docLen]`.
+/// - Columns inside the optional key range `[keyColStart, keyColStart + keySrcLen]` map
+///   bijectively onto `[keySrcStart, keySrcStart + keySrcLen]`.
+/// - Columns inside the value range `[valColStart, valColStart + valSrcLen]` map
+///   bijectively onto `[valSrcStart, valSrcStart + valSrcLen]`.
+/// - Columns in leading indent or trailing punctuation clamp cleanly to the nearest valid source byte.
+pub verified def virtualColToSourceByte(
+    col: Int,
+    hasKey: Bool,
+    keyColStart: Int,
+    keySrcStart: Int,
+    keySrcLen: Int,
+    valColStart: Int,
+    valSrcStart: Int,
+    valSrcLen: Int,
+    docLen: Int
+): Int
+    requires docLen >= 0 && docLen <= 4294967295
+        && col >= -134217728 && col <= 4294967295
+        && keyColStart >= 0 && keyColStart <= 16384
+        && keySrcStart >= 0 && keySrcStart <= 4294967295
+        && keySrcLen >= 0 && keySrcLen <= 134217727 && keySrcStart + keySrcLen <= docLen
+        && valColStart >= 0 && valColStart <= 134217727
+        && valSrcStart >= 0 && valSrcStart <= 4294967295
+        && valSrcLen >= 0 && valSrcLen <= 134217727 && valSrcStart + valSrcLen <= docLen
+        && (!hasKey || keyColStart + keySrcLen < valColStart)
+    ensures b -> b >= 0 && b <= docLen
+        && (hasKey && col >= keyColStart && col <= keyColStart + keySrcLen
+            ==> b == keySrcStart + (col - keyColStart))
+        && (col >= valColStart && col <= valColStart + valSrcLen
+            ==> b == valSrcStart + (col - valColStart))
+= if (hasKey && col < keyColStart) keySrcStart
+  else if (hasKey && col <= keyColStart + keySrcLen) keySrcStart + (col - keyColStart)
+  else if (col < valColStart) valSrcStart
+  else if (col <= valColStart + valSrcLen) valSrcStart + (col - valColStart)
+  else valSrcStart + valSrcLen
+
+/// Inverse mapping: map an underlying source byte offset `srcByte` belonging to a projected
+/// virtual line back to its exact virtual pretty-print column (`>= 0`).
+/// Together with `virtualColToSourceByte`, proves exact bidirectional round-trip identity
+/// on both key and value byte spans!
+pub verified def sourceByteToVirtualCol(
+    srcByte: Int,
+    hasKey: Bool,
+    keyColStart: Int,
+    keySrcStart: Int,
+    keySrcLen: Int,
+    valColStart: Int,
+    valSrcStart: Int,
+    valSrcLen: Int
+): Int
+    requires srcByte >= 0 && srcByte <= 4294967295
+        && keyColStart >= 0 && keyColStart <= 16384
+        && keySrcStart >= 0 && keySrcStart <= 4294967295
+        && keySrcLen >= 0 && keySrcLen <= 134217727 && keySrcStart + keySrcLen <= 4294967295
+        && valColStart >= 0 && valColStart <= 134217727
+        && valSrcStart >= 0 && valSrcStart <= 4294967295
+        && valSrcLen >= 0 && valSrcLen <= 134217727 && valSrcStart + valSrcLen <= 4294967295
+        && (!hasKey || (keyColStart + keySrcLen < valColStart && keySrcStart + keySrcLen < valSrcStart))
+    ensures col -> col >= 0
+        && (hasKey && srcByte >= keySrcStart && srcByte <= keySrcStart + keySrcLen
+            ==> col == keyColStart + (srcByte - keySrcStart))
+        && (srcByte >= valSrcStart && srcByte <= valSrcStart + valSrcLen
+            ==> col == valColStart + (srcByte - valSrcStart))
+= if (hasKey && srcByte >= keySrcStart && srcByte <= keySrcStart + keySrcLen) {
+      keyColStart + (srcByte - keySrcStart)
+  } else if (srcByte < valSrcStart) {
+      valColStart
+  } else if (srcByte <= valSrcStart + valSrcLen) {
+      valColStart + (srcByte - valSrcStart)
+  } else {
+      valColStart + valSrcLen
+  }

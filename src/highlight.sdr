@@ -905,6 +905,32 @@ pub def hlCacheByteCheckpointCount(cache: LineHighlightCache): Int = vecLen(@(ca
 pub def hlCacheLineCheckpointCount(cache: LineHighlightCache): Int = vecLen(@(cache.lineCpStates))
 pub def hlCacheCachedLineCount(cache: LineHighlightCache): Int = mapLen(@(cache.lineTokens))
 
+/// Seed 4KB byte-block checkpoints directly from an external SIMD scanner (e.g. JSON Structural Tape)
+/// so scrolling to 450MB in a 500MB single-line JSON gets instant O(1) 4KB checkpoint highlighting
+/// with zero warmup scan!
+pub def hlCacheSeedByteCheckpoints(
+    cache: LineHighlightCache,
+    docVer: Int,
+    lang: String,
+    lineIdx: Int,
+    cpCount: Int,
+    cpStateAt: (Int) -> Int
+): Void = {
+    if (cpCount > 0) {
+        cache.version <- docVer;
+        cache.lang <- lang;
+        cache.longLineIdx <- lineIdx;
+        cache.longLineEntryState <- lexerStateInitial();
+        let v: Vec Int = vecNew();
+        let i = cell 0;
+        while (@i < cpCount) {
+            vecPush(v, cpStateAt(@i));
+            i <- @i + 1
+        };
+        cache.byteCpStates <- v
+    }
+}
+
 def resetCache(cache: LineHighlightCache, ver: Int, lang: String): Void = {
     cache.version <- ver;
     cache.lang <- lang;

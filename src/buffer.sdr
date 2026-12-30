@@ -9,11 +9,11 @@
 
 use std.option.{Option, Some, None}
 use std.result.{Result, Ok, Err}
-use std.bytes.{Bytes, bytesNew, bytesLen, bytesGet, bytesPushByte, bytesPushStr, bytesToString, bytesSliceToString}
+use std.bytes.{Bytes, ImmBytes, bytesNew, bytesLen, bytesGet, bytesPushByte, bytesPushStr, bytesToString, bytesSliceToString}
 use std.vec.{Vec, vecNew, vecLen, vecGet, vecPush}
 use std.list.listRev
 use std.str.isIdentContByte
-use sys.fs.{readFile, fileSize}
+use sys.fs.{readFile, fileSize, mmapBytes}
 use tamp_io.{
     MmapFile, mmapFileOpen, mmapFileLen, mmapFileByteAt, mmapFileSliceToString,
     mmapFileCopyIntoBytes, mmapFileScanChunksSimd, mmapFileReadChunkStat,
@@ -70,6 +70,7 @@ pub data UndoEntry {
 
 pub data TextBuffer {
     orig: OrigBacking,
+    origImm: Option ImmBytes,
     addBuf: Bytes,
     root: Cell SumNode,
     version: Cell Int,
@@ -230,11 +231,12 @@ def sliceSubPiece(buf: TextBuffer, p: Piece, relLo: Int, relHi: Int): Piece = {
     }
 }
 
-def makeBufferFromBacking(orig: OrigBacking, root: SumNode): TextBuffer = {
+def makeBufferFromBacking(orig: OrigBacking, origImm: Option ImmBytes, root: SumNode): TextBuffer = {
     let initSels: Vec Selection = vecNew();
     vecPush(initSels, Selection { anchor: 0, cursor: 0 });
     TextBuffer {
         orig: orig,
+        origImm: origImm,
         addBuf: bytesNew(),
         root: cell root,
         version: cell 0,
@@ -275,7 +277,7 @@ pub def bufFromString(initial: String): TextBuffer = {
         off <- @off + clen
     };
     let root = sumTreeFromPiecesVec(ps);
-    makeBufferFromBacking(OrigStr(initial), root)
+    makeBufferFromBacking(OrigStr(initial), None, root)
 }
 
 /// Open a file directly via zero-copy read-only `mmap` + bulk NEON/AVX2/SSE2 SIMD 64KB chunk scan.
@@ -283,9 +285,13 @@ pub def bufOpenMmap(path: String): Result TextBuffer String = {
     match mmapFileOpen(path) {
         Err(msg) -> Err(msg),
         Ok(mf) -> {
+            let immOpt = match mmapBytes(path) {
+                Ok(ib) -> Some(ib),
+                Err(_) -> None,
+            };
             let total = mmapFileLen(mf);
             if (total == 0) {
-                Ok(makeBufferFromBacking(OrigMmap(mf), SumEmpty))
+                Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, SumEmpty))
             } else {
                 let chunkSize = 65536;
                 let (cnt, nlBuf, u16Buf) = mmapFileScanChunksSimd(mf, chunkSize);
@@ -308,7 +314,7 @@ pub def bufOpenMmap(path: String): Result TextBuffer String = {
                     ci <- @ci + 1
                 };
                 let root = sumTreeFromPiecesVec(ps);
-                Ok(makeBufferFromBacking(OrigMmap(mf), root))
+                Ok(makeBufferFromBacking(OrigMmap(mf), immOpt, root))
             }
         },
     }
@@ -383,6 +389,8 @@ pub def bufSelectionsVec(buf: TextBuffer): Vec Selection = @(buf.selections)
 pub def bufSelectionCount(buf: TextBuffer): Int = vecLen(@(buf.selections))
 pub def bufHasMultiCursor(buf: TextBuffer): Bool = vecLen(@(buf.selections)) > 1
 pub def bufIsMmapBacked(buf: TextBuffer): Bool = match buf.orig { OrigMmap(_) -> true, OrigStr(_) -> false }
+pub def bufIsUnmodifiedOrig(buf: TextBuffer): Bool = @(buf.version) == 0
+pub def bufForEachPiece(buf: TextBuffer, f: (Piece, Int) -> Bool): Bool = sumTreeForEachPiece(@(buf.root), f)
 
 pub def bufSelections(buf: TextBuffer): List Selection = {
     let v = @(buf.selections);

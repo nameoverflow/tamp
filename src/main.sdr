@@ -23,7 +23,7 @@ use std.vec.{vecLen, vecGet}
 use tamp.platform.{cliFileArgs, cliHasVimFlag, cliSelectPattern, hostAltHeld, hostCtrlOnlyHeld}
 use tamp.buffer.{Selection, bufFindAll, bufSetSelections}
 use tamp.vim.{vimSetEnabled, vimShouldAllowIme}
-use tamp.editor_view.editorCaretScreenRect
+use tamp.editor_view.editorCaretScreenRectEx
 use tamp.app_state.{
     AppState, appStateNew, appActiveTab, appOpenPath, appSyncTabMetrics,
     appHandleGlobalShortcut, appHandleEditorKeyEx, appHandleEditorText,
@@ -241,7 +241,7 @@ pub def carafe_ime_caret_rect(u16Pos: Int32, field: Int32): Float = match (@appR
         if (isCarafeInputFocused(rt)) runtimeImeCaretRect(rt, i32ToInt(u16Pos), i32ToInt(field))
         else match appActiveTab(app) {
             Some(tab) -> {
-                let (sx, sy, sh) = editorCaretScreenRect(tab.buf, tab.vp, hostMeasureMono);
+                let (sx, sy, sh) = editorCaretScreenRectEx(tab.buf, tab.vp, tab.vpPretty, hostMeasureMono);
                 let f = i32ToInt(field);
                 if (f == 0) sx else if (f == 1) sy else sh
             },
