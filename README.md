@@ -1,71 +1,90 @@
-# tamp
+# Tamp
 
-A lightweight, native cross-platform (macOS / Linux / Windows) desktop text editor written in pure **Sidra** and powered by the **Carafe** GPU UI engine — built for instant cold startup, 120Hz viewport-virtualized editing of large files, minimalist visual clarity, and native structured views for **JSON / YAML / TOML**.
+A fast, lightweight native text editor for **macOS**, **Linux**, and **Windows** — built to open, search, diff, and edit multi-gigabyte files at 120 Hz without freezing or blowing up memory.
 
-## Features
+![Tamp split source and structured JSON view](assets/tamp-editor.png)
 
-- **GB-Scale Persistent B-Tree `SumTree` Engine** (`byteLen`, `newlines`, `utf16Len`) with O(log N) edit/query, continuous typing coalescing, O(1) structural-sharing Undo/Redo snapshots, zero-copy read-only `mmap` (>4MB) + ARM64 NEON / x86 AVX2+SSE2 SIMD 64KB chunk indexing, streaming zero-bloat atomic save (<4MB peak RAM delta), zero-line-materialization viewport slicing (`sliceViewportWindow`), and 70 SMT-verified (`sidra verify --check-wired`, 109 obligations, 0 orphan) kernels.
-- **10GB Log / JSONL Editable Live Filter Lens + `tail -f`**: 100% pure-Sidra multithreaded `mmap` 64-byte hardware SIMD chunked search (`15.3 GB/s` literal, `22.3 GB/s` SIMD-prefiltered linear Thompson NFA regex — immune to ReDoS), compact `u64` Projected Line Table (`8 B/hit`, zero text copy), direct live editing & Multi-Select batch replace inside Filter Lens (`Cmd/Ctrl+Shift+F`) writing straight back to the SumTree with single-step Undo, and live `tail -f` (`--tail` or Command Palette) with incremental `ReadFd`/`mmapBytes` append, POSIX truncation/inode-rotation recovery, and 0 px viewport jump when browsing history.
-- **Dual-GB 120Hz Real-Time Side-by-Side Diff** (`--diff <left> <right>` or Command Palette): parallel line-level xxHash64 fingerprinting (`3.6 GB/s`, ~76 MB per 10M lines), adaptive linear/incremental Histogram Diff (`~29 ms` on 512MB×2 / 8.66M×2 lines), synchronized 120Hz side-by-side scrolling (`2 µs/frame`) with viewport-only word/character intra-line diff, Prev/Next difference (`F7`/`Shift+F7`), clickable unchanged-context collapse, and direct in-place editing on either pane with `<0.5 ms` incremental Hunk re-diff.
-- **500MB Minified JSON: Pure-Sidra Hardware SIMD Structural Tape + Virtual Pretty-Print + Zero-AST Structured Tree**: 100% pure-Sidra `std.simd` (`U8x16` + `prefixXor`) flat Tape index (zero AST object tree, O(1) subtree skip, emitting 4KB JSON `LexerState` checkpoints + 64-entry sparse virtual-line checkpoints), zero-copy **Virtual Pretty-Print** (`Cmd/Ctrl+Shift+P` or Raw/Pretty pill) with indent guides and O(1) code folding without mutating a single byte of the source file, direct value editing with choice of compressed save (`Cmd/Ctrl+S`) or streaming atomic pretty-formatted save, and instant 500MB Structured Tree browsing with virtual mega-array buckets, 2.5 GB/s pure-Sidra SIMD Key/Value filtering, breadcrumb copy, and exact source-byte jump.
-- **120Hz Viewport-Virtualized GPU Canvas + Dual-Checkpoint Highlighting + Vector Code Minimap**: renders strictly visible lines and horizontal byte windows with muted `tabularNums` line numbers, 64-line sparse + 4KB byte-block state-machine Checkpoint highlighting with localized Early-Stop & lookahead clipping (16+ languages, accurate even 50MB deep into a single line), CJK IME support, and a `74px` 120Hz GPU vector minimap (`Cmd/Ctrl+M`).
-- **80/20 Vim Mode** (`--vim`, status bar `VIM` toggle, or Command Palette): `Normal` (Block Cursor) / `Insert` / `Visual` (`v`/`V`) / `Command-line` (`:w`, `:q`, `:wq`, `:q!`, `:<line>`, `/<term>`, `n`/`N`), `[count]` + `h/j/k/l`/`w/b/e`/`0/^/$`/`gg/G`/`%`/`f/F/t/T` + `;`/`,`/`Ctrl+d`/`Ctrl+u`/`{`/`}`, operators `d/c/y/>/<` × motions & text objects (`iw/aw/i"/a"/i'/a'/i(/a(/i[/a[/i{/a{`), `dd/yy/cc/D/C/Y`, `i/I/a/A/o/O`, `x/X`, `r<ch>`, `J`, `p/P`, `u`/`Ctrl+r`, `.` dot-repeat, and system clipboard sync.
-- **100,000+ Cursor Vectorized Multi-Select**: `Cmd/Ctrl+D` (select word / add next occurrence), `Cmd/Ctrl+K` then `Cmd/Ctrl+D` (skip & add next), `Cmd/Ctrl+Shift+L` (split selection into line-end cursors), `Alt/Option+Click` (toggle cursor), `Esc` (collapse to primary), backed by single-pass O(P + K) SumTree rebuild, O(1) structural-sharing Undo/Redo, and O(log K) viewport cursor clipping.
-- **Native JSON / YAML / TOML Structured View**: toggle seamlessly between **Source / Structured / Split** (`Cmd/Ctrl+1/2/3`), expand/collapse nodes, inspect `root.a.b[0]` breadcrumbs, filter keys/values in real time, copy path or value, click any node to jump straight to its source line, and view exact `Ln:Col` diagnostics when syntax is invalid.
-- **Keyboard-First Editing**:
-  - `Cmd/Ctrl+P` — Command Palette
-  - `Cmd/Ctrl+Shift+P` — Toggle JSON Virtual Pretty-Print (Zero-Copy)
-  - `Cmd/Ctrl+D` / `Cmd/Ctrl+K → Cmd/Ctrl+D` / `Cmd/Ctrl+Shift+L` — Multi-Select
-  - `Cmd/Ctrl+M` — Toggle Code Minimap
-  - `Cmd/Ctrl+O` / `Cmd/Ctrl+S` / `Cmd/Ctrl+N` / `Cmd/Ctrl+W` — Open / Save / New Tab / Close Tab
-  - `Cmd/Ctrl+F` / `F3` — Inline Find & Replace
-  - `Cmd/Ctrl+Shift+F` — Editable Live Filter Lens (Literal / Regex)
-  - `F7` / `Shift+F7` — Next / Previous Difference (in Side-by-Side Diff)
-  - `Cmd/Ctrl+G` — Go to Line
-  - `Cmd/Ctrl+1` / `2` / `3` — Source / Structured / Split view
-  - `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` — Undo / Redo
-  - `Cmd/Ctrl+A` / `C` / `X` / `V` — Select All / Copy / Cut / Paste
-  - `Tab` / `Shift+Tab` — Indent / Outdent, `Enter` — Auto-indent
+## Built for Files Other Editors Can't Open
+
+Measured on real multi-GB workloads (Apple Silicon, Release build):
+
+| Workload | What Tamp Does | Measured Result |
+| --- | --- | --- |
+| **1 GB log file** | Cold open, mid-file edit, and atomic save to disk | **681 ms** open · **+1.96 MB** RAM · **46 µs** edit · zero-growth streaming save |
+| **10 GB live filter & `tail -f`** | Literal/regex search, edit matches in place, follow growing logs | **15–22 GB/s** search · direct write-back with undo · **0 px** scroll jump while reading history |
+| **Dual 512 MB side-by-side diff** | 1 GB total file comparison with live editing on either pane | **28 ms** diff · **120 Hz** synced scroll · **< 0.5 ms** live edit recompute |
+| **500 MB–2 GB minified JSON** | Virtual pretty-print and collapsible tree without modifying the file | Instant formatting & folding on disk-unchanged single-line JSON |
+| **100,000+ cursors** | Multi-select and batch replace across massive files | **120 Hz** multi-cursor editing · Vim mode · GPU minimap |
+
+![Tamp side-by-side diff view](assets/tamp-diff.png)
+
+## Highlights
+
+- **Multi-GB editing without OOM** — memory-mapped opening, incremental syntax highlighting (accurate even 50 MB into a single line), instant undo/redo, and crash-safe atomic saves that never duplicate the file in memory.
+- **Editable Filter Lens + `tail -f`** — filter 10 GB logs by literal text or regex, edit or batch-replace matching lines directly inside the filtered view, and tail live logs without losing your scroll position.
+- **120 Hz Side-by-Side Diff** — compare gigabyte files side by side with inline word/character highlights, collapsible unchanged context, `F7`/`Shift+F7` hunk navigation, and live in-place editing.
+- **Structured JSON / YAML / TOML View** — switch between **Source**, **Structured**, and **Split** (`Cmd/Ctrl+1/2/3`), toggle zero-copy virtual pretty-print (`Cmd/Ctrl+Shift+P`), filter keys/values, copy paths or values, and jump straight to the exact source line.
+- **Keyboard-first editing** — built-in **Vim mode** (`--vim` or status bar toggle), **Sublime-style multi-select** (`Cmd/Ctrl+D`, `Cmd/Ctrl+Shift+L`, `Alt+Click`), **Command Palette** (`Cmd/Ctrl+P`), **GPU minimap** (`Cmd/Ctrl+M`), and full CJK IME support.
 
 ## Download
 
-Prebuilt native binaries for **macOS (Apple Silicon)**, **Linux (`x86_64`)**, and **Windows (`x86_64`)** are published on [GitHub Releases](https://github.com/nameoverflow/tamp/releases):
+Prebuilt native binaries for **macOS (Apple Silicon)**, **Linux (`x86_64`)**, and **Windows (`x86_64`)** are available on [GitHub Releases](https://github.com/nameoverflow/tamp/releases):
 
-- **macOS (`arm64`)**: `tamp-macos-arm64.zip` (`Tamp.app`, ad-hoc signed; macOS 14+)
-- **Linux (`x86_64`)**: `tamp-linux-x86_64.tar.gz` (requires X11, Cairo & Pango runtime libraries)
-- **Windows (`x86_64`)**: `tamp-windows-x86_64.zip` (`tamp.exe`, Direct3D 11 native)
+- **macOS (`arm64`)** — `tamp-macos-arm64.zip` (`Tamp.app`, macOS 14+, ad-hoc signed)
+- **Linux (`x86_64`)** — `tamp-linux-x86_64.tar.gz` (requires X11, Cairo, and Pango runtime libraries)
+- **Windows (`x86_64`)** — `tamp-windows-x86_64.zip` (`tamp.exe`, native Direct3D 11)
 
-Verify downloads against `checksums.txt` (`sha256sum -c checksums.txt` / `shasum -a 256 -c checksums.txt`).
-
-## Usage
+Verify any archive against `checksums.txt`:
 
 ```sh
-# Open a blank scratch tab
-./build/tamp
-
-# Open one or more files directly from the command line
-./build/tamp config.toml package.json deploy.yaml
-
-# Open a large log file directly in Editable Filter Lens + live tail -f
-./build/tamp --tail --filter ERROR /var/log/app.jsonl
-
-# Compare two large files side-by-side at 120Hz
-./build/tamp --diff old.log new.log
+sha256sum -c checksums.txt   # Linux
+shasum -a 256 -c checksums.txt  # macOS
 ```
 
-## Build & Verify
+## Quick CLI Usage
 
 ```sh
-# Typecheck, static Z3 verification, and unit/perf/UI tests
-MACOSX_DEPLOYMENT_TARGET=14.0 sidra check
-MACOSX_DEPLOYMENT_TARGET=14.0 sidra verify --check-wired --timeout 15000
-MACOSX_DEPLOYMENT_TARGET=14.0 sidra test
+# Open a blank window or one or more files
+tamp
+tamp config.json deploy.yaml
 
-# Build optimized Release binary (and optional macOS Tamp.app)
-MACOSX_DEPLOYMENT_TARGET=14.0 make release
+# Live-filter a large log file and follow new lines as they arrive
+tamp --filter ERROR --tail /var/log/app.log
+
+# Compare two files side by side
+tamp --diff old.log new.log
+
+# Start directly in Vim mode
+tamp --vim server.toml
+```
+
+### Key Shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Command Palette | `Cmd/Ctrl+P` |
+| Editable Filter Lens | `Cmd/Ctrl+Shift+F` |
+| Find & Replace | `Cmd/Ctrl+F` / `F3` |
+| Next / Previous Diff | `F7` / `Shift+F7` |
+| Virtual Pretty-Print (JSON) | `Cmd/Ctrl+Shift+P` |
+| Source / Structured / Split | `Cmd/Ctrl+1` / `2` / `3` |
+| Multi-Select (Next / All Lines / Click) | `Cmd/Ctrl+D` / `Cmd/Ctrl+Shift+L` / `Alt+Click` |
+| Toggle Minimap | `Cmd/Ctrl+M` |
+| Go to Line | `Cmd/Ctrl+G` |
+
+## Build from Source
+
+Requires the [Sidra](https://github.com/sidra-lang/sidra.sdr) toolchain (`v0.10.0`+) and `clang` (plus `libx11-dev libcairo2-dev libpango1.0-dev` on Linux):
+
+```sh
+# Build optimized release binary
+MACOSX_DEPLOYMENT_TARGET=14.0 sidra build --target native --release -o build/tamp
+
+# Optional: package macOS Tamp.app bundle
 MACOSX_DEPLOYMENT_TARGET=14.0 make app
 
-# Run headless native smoke test
+# Run test suite and headless smoke check
+MACOSX_DEPLOYMENT_TARGET=14.0 sidra test
 ./build/tamp --smoke
 ```
 

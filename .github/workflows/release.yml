@@ -350,29 +350,27 @@ jobs:
             TAG="${{ inputs.tag }}"
           fi
 
-          cat > release-notes.md << EOF
-          ## Tamp ${TAG}
+          printf '## Tamp %s\n\n' "${TAG}" > release-notes.md
+          cat >> release-notes.md << 'EOF'
+          First official cross-platform release of **Tamp** — a lightweight native text editor for macOS, Linux, and Windows built to open, search, diff, and edit multi-gigabyte files at 120 Hz.
 
-          轻量级原生跨平台文本编辑器，基于纯 **Sidra** 与 **Carafe** GPU 引擎打造，专为大文件编辑、日志实时过滤、双端 Diff 与结构化数据浏览设计。
-          Lightweight native cross-platform text editor written in pure **Sidra** and powered by the **Carafe** GPU UI engine, built for multi-GB editing, live log filtering, side-by-side diff, and structured data inspection.
+          ### Highlights
+          - **1 GB+ files without freezing or OOM**: 681 ms cold open on 1 GB logs (+1.96 MB RAM), 46 µs mid-file edits, instant undo/redo, and zero-memory-growth atomic saves.
+          - **10 GB live filter & `tail -f`**: 15–22 GB/s literal and regex search, edit or batch-replace filtered matches in place with single-step undo, and follow growing logs with 0 px scroll jump while reading history.
+          - **Dual 512 MB (1 GB total) side-by-side diff**: 28 ms diff with 120 Hz synchronized scrolling, inline word/character highlights, collapsible unchanged context, and < 0.5 ms live edit recompute.
+          - **500 MB–2 GB minified JSON support**: instant zero-copy virtual pretty-print, code folding, and structured tree inspection for JSON, YAML, and TOML without modifying the file on disk.
+          - **Keyboard-first editing**: 100,000+ cursor multi-select, built-in Vim mode, Command Palette, GPU minimap, and full CJK IME support.
 
-          ### 核心特性 / Highlights
-          - **GB 级 `SumTree` 引擎 / GB-Scale `SumTree` Engine**：零拷贝 `mmap`、SIMD 索引、流式原子保存（`<4MB` 内存增量）、O(1) 结构共享撤销/重做，70 个 Z3 形式化验证内核（109 obligations, 0 orphan）。
-          - **10GB 实时可编辑过滤透镜 + `tail -f` / Editable Live Filter Lens + `tail -f`**：多线程 SIMD 字面量与线性 Thompson NFA 正则检索（无 ReDoS）、零拷贝投影直接编辑写回并支持单步撤销、无跳动历史浏览。
-          - **双 GB 级 120Hz 实时分屏 Diff / Dual-GB 120Hz Side-by-Side Diff**：并行行级 xxHash64 指纹、自适应 Histogram Diff、未变更上下文折叠、视口行内差异高亮与原位编辑增量重算。
-          - **500MB 单行压缩 JSON 虚拟树与零拷贝格式化 / Zero-AST SIMD JSON Tape & Virtual Pretty-Print**：不改写源文件字节即可虚拟格式化与 O(1) 折叠，支持 JSON / YAML / TOML 结构化视图。
-          - **80/20 Vim 模式、100k+ 多光标与 120Hz 矢量缩略图 / Vim Mode, 100k+ Multi-Select & 120Hz Minimap**。
-
-          ### 下载制品 / Downloads
+          ### Downloads
           | Platform | Archive | Notes |
           | --- | --- | --- |
-          | macOS (Apple Silicon, macOS 14+) | \`tamp-macos-arm64.zip\` | \`Tamp.app\` (ad-hoc signed) |
-          | Linux (\`x86_64\`) | \`tamp-linux-x86_64.tar.gz\` | Native binary (requires X11, Cairo & Pango) |
-          | Windows (\`x86_64\`) | \`tamp-windows-x86_64.zip\` | \`tamp.exe\` (Direct3D 11 native) |
-          | Checksums | \`checksums.txt\` | SHA-256 verification |
+          | macOS (Apple Silicon, macOS 14+) | `tamp-macos-arm64.zip` | `Tamp.app` (ad-hoc signed) |
+          | Linux (`x86_64`) | `tamp-linux-x86_64.tar.gz` | Native binary (requires X11, Cairo & Pango) |
+          | Windows (`x86_64`) | `tamp-windows-x86_64.zip` | `tamp.exe` (Direct3D 11 native) |
+          | Checksums | `checksums.txt` | SHA-256 verification |
 
-          ### 许可协议 / License
-          GNU Affero General Public License v3.0 (\`AGPL-3.0\`).
+          ### License
+          GNU Affero General Public License v3.0 (`AGPL-3.0`).
           EOF
 
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then

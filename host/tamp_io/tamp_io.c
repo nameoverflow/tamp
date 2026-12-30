@@ -296,8 +296,51 @@ typedef struct TampMmap {
 #if defined(_WIN32)
     HANDLE hFile;
     HANDLE hMap;
+    struct TampMmap *next;
 #endif
 } TampMmap;
+
+#if defined(_WIN32)
+typedef struct TampWinDeferredDel {
+    wchar_t *path;
+    struct TampWinDeferredDel *next;
+} TampWinDeferredDel;
+
+static SRWLOCK g_win_mmap_lock = SRWLOCK_INIT;
+static TampMmap *g_win_mmaps = NULL;
+static TampWinDeferredDel *g_win_deferred_dels = NULL;
+static int g_win_atexit_registered = 0;
+
+static void tamp_win_sweep_deferred_locked(void) {
+    TampWinDeferredDel **pp = &g_win_deferred_dels;
+    while (*pp) {
+        TampWinDeferredDel *node = *pp;
+        if (DeleteFileW(node->path) || GetLastError() == ERROR_FILE_NOT_FOUND) {
+            *pp = node->next;
+            free(node->path);
+            free(node);
+        } else {
+            pp = &node->next;
+        }
+    }
+}
+
+static void tamp_win_atexit_cleanup(void) {
+    AcquireSRWLockExclusive(&g_win_mmap_lock);
+    TampMmap *m = g_win_mmaps;
+    while (m) {
+        if (m->data) { UnmapViewOfFile(m->data); m->data = NULL; }
+        if (m->hMap) { CloseHandle(m->hMap); m->hMap = NULL; }
+        if (m->hFile && m->hFile != INVALID_HANDLE_VALUE) {
+            CloseHandle(m->hFile);
+            m->hFile = INVALID_HANDLE_VALUE;
+        }
+        m = m->next;
+    }
+    tamp_win_sweep_deferred_locked();
+    ReleaseSRWLockExclusive(&g_win_mmap_lock);
+}
+#endif
 
 void *tamp_mmap_open(const char *path, int64_t *out_len, int32_t *out_err) {
     if (out_len) *out_len = 0;
@@ -373,9 +416,18 @@ void *tamp_mmap_open(const char *path, int64_t *out_len, int32_t *out_err) {
         if (out_err) *out_err = (int32_t)GetLastError();
         return NULL;
     }
-    m->hFile = hf;
+    CloseHandle(hf);
+    m->hFile = INVALID_HANDLE_VALUE;
     m->hMap = hmap;
     m->data = (const uint8_t *)view;
+    AcquireSRWLockExclusive(&g_win_mmap_lock);
+    if (!g_win_atexit_registered) {
+        g_win_atexit_registered = 1;
+        atexit(tamp_win_atexit_cleanup);
+    }
+    m->next = g_win_mmaps;
+    g_win_mmaps = m;
+    ReleaseSRWLockExclusive(&g_win_mmap_lock);
     if (out_len) *out_len = m->len;
     return (void *)m;
 #else
@@ -425,9 +477,20 @@ void tamp_mmap_free(void *raw) {
     if (!raw) return;
     TampMmap *m = (TampMmap *)raw;
 #if defined(_WIN32)
+    AcquireSRWLockExclusive(&g_win_mmap_lock);
+    TampMmap **pp = &g_win_mmaps;
+    while (*pp) {
+        if (*pp == m) {
+            *pp = m->next;
+            break;
+        }
+        pp = &((*pp)->next);
+    }
     if (m->data) { UnmapViewOfFile(m->data); m->data = NULL; }
     if (m->hMap) { CloseHandle(m->hMap); m->hMap = NULL; }
     if (m->hFile && m->hFile != INVALID_HANDLE_VALUE) { CloseHandle(m->hFile); m->hFile = INVALID_HANDLE_VALUE; }
+    tamp_win_sweep_deferred_locked();
+    ReleaseSRWLockExclusive(&g_win_mmap_lock);
 #else
     if (m->data && m->len > 0) {
         munmap((void *)m->data, (size_t)m->len);
@@ -775,9 +838,58 @@ int32_t tamp_save_commit(void *writer) {
             MultiByteToWideChar(CP_UTF8, 0, w->tmp_path, -1, w1, wlen1);
             MultiByteToWideChar(CP_UTF8, 0, w->target_path, -1, w2, wlen2);
             if (!MoveFileExW(w1, w2, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                w->last_err = (int32_t)GetLastError();
-                rc = -1;
-                DeleteFileW(w1);
+                DWORD err1 = GetLastError();
+                int recovered = 0;
+                /* On Windows, MoveFileExW(REPLACE_EXISTING) returns ERROR_ACCESS_DENIED (5)
+                 * or ERROR_SHARING_VIOLATION (32) when the target file has an active memory-mapped
+                 * view in our process. NTFS permits renaming a mapped file opened with
+                 * FILE_SHARE_DELETE, so rename the old target aside, move the new file into
+                 * place, and defer deletion of the renamed backing file until unmap / exit. */
+                if (err1 == ERROR_ACCESS_DENIED || err1 == ERROR_SHARING_VIOLATION) {
+                    const char *ls = strrchr(w->target_path, '/');
+                    const char *lbs = strrchr(w->target_path, '\\');
+                    if (lbs && (!ls || lbs > ls)) ls = lbs;
+                    size_t dlen = ls ? (size_t)(ls - w->target_path + 1) : 0;
+                    char *old_u8 = (char *)malloc(dlen + 64);
+                    if (old_u8) {
+                        if (dlen > 0) memcpy(old_u8, w->target_path, dlen);
+                        snprintf(old_u8 + dlen, 64, ".tamp.old.%lu.%llu",
+                                 (unsigned long)GetCurrentProcessId(),
+                                 (unsigned long long)(g_tamp_tmp_seq++));
+                        int wold_len = MultiByteToWideChar(CP_UTF8, 0, old_u8, -1, NULL, 0);
+                        wchar_t *w_old = (wold_len > 0) ? (wchar_t *)malloc((size_t)wold_len * sizeof(wchar_t)) : NULL;
+                        if (w_old) {
+                            MultiByteToWideChar(CP_UTF8, 0, old_u8, -1, w_old, wold_len);
+                            if (MoveFileExW(w2, w_old, 0)) {
+                                if (MoveFileExW(w1, w2, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                                    recovered = 1;
+                                    if (!DeleteFileW(w_old)) {
+                                        SetFileAttributesW(w_old, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY);
+                                        TampWinDeferredDel *dn = (TampWinDeferredDel *)malloc(sizeof(TampWinDeferredDel));
+                                        if (dn) {
+                                            dn->path = w_old;
+                                            w_old = NULL;
+                                            AcquireSRWLockExclusive(&g_win_mmap_lock);
+                                            dn->next = g_win_deferred_dels;
+                                            g_win_deferred_dels = dn;
+                                            ReleaseSRWLockExclusive(&g_win_mmap_lock);
+                                        }
+                                    }
+                                } else {
+                                    err1 = GetLastError();
+                                    MoveFileExW(w_old, w2, 0);
+                                }
+                            }
+                            free(w_old);
+                        }
+                        free(old_u8);
+                    }
+                }
+                if (!recovered) {
+                    w->last_err = (int32_t)err1;
+                    rc = -1;
+                    DeleteFileW(w1);
+                }
             }
         } else {
             rc = -1;
