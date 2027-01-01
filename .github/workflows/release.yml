@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SIDRA_VERSION: ${{ inputs.sidra_version || 'v0.10.0' }}
+  SIDRA_VERSION: ${{ inputs.sidra_version || 'v0.11.0' }}
 
 jobs:
   build-macos:
@@ -87,6 +87,7 @@ jobs:
           APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          sidra fmt --check
           sidra check
           sidra verify --check-wired --timeout 15000
           sidra test
@@ -218,6 +219,7 @@ jobs:
       - name: Check, verify, test, package Linux tarball & smoke check
         run: |
           set -euo pipefail
+          sidra fmt --check
           sidra check
           sidra verify --check-wired --timeout 15000
           sidra test
@@ -301,6 +303,7 @@ jobs:
       - name: Check, test, package Windows zip & smoke check
         run: |
           set -euo pipefail
+          sidra fmt --check
           sidra check
           sidra test
 
